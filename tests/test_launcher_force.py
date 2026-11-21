@@ -142,3 +142,27 @@ def test_list_profiles_skips_unsanitized_names(monkeypatch, tmp_path: Path) -> N
             sys.path.remove(str(tmp_path))
     assert "a_b" in profiles
     assert "a.b" not in profiles
+
+
+def test_duplicate_preserves_settings_bytes(monkeypatch, tmp_path: Path) -> None:
+    """読めない文字や改行を含む設定も、複製時にはそのまま残す。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(launcher, "APP_DIR", str(tmp_path))
+    monkeypatch.setattr(launcher.tksimple, "askstring", lambda *a, **k: "backup")
+    source = tmp_path / "settings.source.ini"
+    body = b"[General Setting]\r\ncom_port_name = COM1\r\n; \xff\xfe\r\n"
+    source.write_bytes(body)
+    status: dict = {}
+    window = SimpleNamespace(
+        selected_profile=lambda: "source",
+        master=None,
+        refresh=lambda: None,
+        status=SimpleNamespace(config=lambda **kw: status.update(kw)),
+    )
+
+    launcher.LauncherWindow.on_duplicate(window)
+
+    assert (tmp_path / "settings.backup.ini").read_bytes() == body
+    assert source.read_bytes() == body
+    assert "backup を作成しました" in status["text"]
