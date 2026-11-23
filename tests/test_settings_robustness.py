@@ -44,20 +44,34 @@ def make_settings(path: Path) -> Settings.GuiSettings:
     return settings
 
 
-def test_load_invalid_utf8_falls_back_to_defaults(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"[General Setting]\nis_show_realtime = false\ncom_port_name = \xff\xfe\n",
+        b"[General Setting]\nis_show_realtime = false\n[broken",
+        b"[General Setting]\nis_show_realtime = false\nis_show_realtime = true\n",
+    ],
+    ids=["invalid-utf8", "invalid-syntax", "duplicate-option"],
+)
+def test_load_unreadable_ini_backs_up_before_defaults(
+    tmp_path: Path, raw: bytes
+) -> None:
     path = tmp_path / "settings.ini"
-    # 途中に不正なバイト列を置き、ファイル全体が UTF-8 として読めない状況にする。
-    path.write_bytes(
-        b"[General Setting]\n"
-        b"is_show_realtime = false\n"
-        b"com_port_name = \xff\xfe\n"
-        b"[Window]\n"
-        b"log_sash_ratio = 0.2\n"
-    )
+    path.write_bytes(raw)
     settings = make_settings(path)
 
     settings.load()  # UnicodeDecodeError を漏らさない
     settings._complete_missing()
+    backups = list(tmp_path.glob("settings.ini.invalid-*.bak"))
+    assert [backup.read_bytes() for backup in backups] == [raw]
+
+    # 再度壊れた場合も以前の退避を上書きしない。
+    second_raw = raw + b"\n# second"
+    path.write_bytes(second_raw)
+    settings.load()
+    settings._complete_missing()
+    saved_bytes = [p.read_bytes() for p in tmp_path.glob("settings.ini.invalid-*.bak")]
+    assert sorted(saved_bytes) == sorted([raw, second_raw])
 
     general = settings.setting["General Setting"]
     assert general.getboolean("is_show_realtime") is True  # 既定へ戻る
@@ -67,6 +81,26 @@ def test_load_invalid_utf8_falls_back_to_defaults(tmp_path: Path) -> None:
     reloaded.read(path, encoding="utf-8")
     assert reloaded.getboolean("General Setting", "is_show_realtime") is True
     assert reloaded["Window"]["log_sash_ratio"] == "0.6"
+
+
+def test_backup_failure_leaves_unreadable_ini_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.ini"
+    raw = b"[General Setting]\ncom_port_name = COM42\n[broken"
+    path.write_bytes(raw)
+    settings = make_settings(path)
+
+    def fail_backup(*_args: Any, **_kwargs: Any) -> Any:
+        raise PermissionError("backup denied")
+
+    monkeypatch.setattr(Settings.tempfile, "NamedTemporaryFile", fail_backup)
+    with pytest.raises(PermissionError, match="backup denied"):
+        settings.load()
+        settings._complete_missing()
+
+    assert path.read_bytes() == raw
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize(("section", "key"), BOOL_KEYS)
