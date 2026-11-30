@@ -3,6 +3,8 @@
 
 import configparser
 import os
+import shutil
+import tempfile
 import tkinter as tk
 from typing import Any
 
@@ -314,6 +316,19 @@ class GuiSettings:
         try:
             loaded = self.setting.read(self.setting_path, encoding="utf-8")
         except (configparser.Error, OSError, UnicodeDecodeError) as exc:
+            # 補完処理が元ファイルを書き換える前に、生バイトを退避する。
+            # 退避できない場合は例外を伝播し、元の設定を上書きしない。
+            with (
+                open(self.setting_path, "rb") as source,
+                tempfile.NamedTemporaryFile(
+                    dir=os.path.dirname(os.path.abspath(self.setting_path)),
+                    prefix=os.path.basename(self.setting_path) + ".invalid-",
+                    suffix=".bak",
+                    delete=False,
+                ) as backup,
+            ):
+                shutil.copyfileobj(source, backup)
+            logger.warning(f"読み込めない設定ファイルを退避しました: {backup.name}")
             logger.error(f"設定ファイルを読めないため既定値を使います: {exc}")
             self.setting.clear()
             return
