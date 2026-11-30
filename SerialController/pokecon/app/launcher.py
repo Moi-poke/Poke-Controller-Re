@@ -693,9 +693,10 @@ class LauncherWindow(ttk.Frame):
             return
 
         try:
-            with open(settings_path(source), encoding="utf-8") as file:
+            # 複製は設定を解釈せず、文字コードと改行をそのまま残す。
+            with open(settings_path(source), "rb") as file:
                 body = file.read()
-            with open(settings_path(profile), "w", encoding="utf-8") as file:
+            with open(settings_path(profile), "wb") as file:
                 file.write(body)
         except OSError as error:
             tkmsg.showerror("複製できませんでした", str(error))
