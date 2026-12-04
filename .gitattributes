@@ -1,6 +1,9 @@
 # 改行は LF に統一する（混在しているとパッチ適用や差分が壊れる）。
 * text=auto eol=lf
 
+# Windows バッチは CRLF を維持する（UTF-8 日本語表示や行解析のため）
+*.bat text eol=crlf
+
 # バイナリは変換しない
 *.dll binary
 *.png binary
