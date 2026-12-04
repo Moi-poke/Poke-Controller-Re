@@ -39,6 +39,7 @@ class PokeController_Menubar(tk.Menu):
         self.serial_monitor: SerialMonitor | None = None
         self.input_log_config: InputLogConfig | None = None
         self.display_settings: Any | None = None
+        self.gemini_decision_dialog: Any | None = None
 
         # 見出しは一般的なデスクトップアプリの並び（OBS 等の国内向け訳と同じ）。
         # (F) などは Alt キーから辿るための下線位置。
@@ -226,6 +227,7 @@ class PokeController_Menubar(tk.Menu):
         m.add_command(
             label="Discord通知の設定...", command=self.open_discord_notify_setting
         )
+        m.add_command(label="Gemini 画面判定...", command=self.OpenGeminiDecision)
         m.add_command(label="HidHide 設定...", command=self.OpenHidHideSetup)
 
         m = self.menu_help
@@ -422,6 +424,7 @@ class PokeController_Menubar(tk.Menu):
             "key_config",
             "input_log_config",
             "display_settings",
+            "gemini_decision_dialog",
         ):
             window = getattr(self, name, None)
             if window is None:
@@ -511,6 +514,36 @@ class PokeController_Menubar(tk.Menu):
     def open_discord_notify_setting(self) -> None:
         webhook = DiscordNotify.Discord_Notify()
         DiscordNotify.WebhookGUI(self.root, webhook=webhook)
+
+    def _captureCurrentFrameForTool(self) -> Any:
+        camera = self.camera
+        if camera is None:
+            return None
+        try:
+            return camera.readFrame()
+        except Exception:
+            return None
+
+    def OpenGeminiDecision(self) -> None:
+        """Gemini Decision 1 のライブ画面判定・API キー設定ダイアログを開く。"""
+        logger.debug("Open GeminiDecisionDialog")
+        from pokecon.ui.gemini_decision_dialog import GeminiDecisionDialog
+
+        dialog = self.gemini_decision_dialog
+        if dialog is not None and self._alive(dialog):
+            dialog.lift()
+            dialog.focus_force()
+            return
+        self.gemini_decision_dialog = None
+        self.gemini_decision_dialog = GeminiDecisionDialog(
+            self.root,
+            frame_provider=self._captureCurrentFrameForTool,
+            on_close=self.closingGeminiDecision,
+        )
+
+    def closingGeminiDecision(self) -> None:
+        logger.debug("Close GeminiDecisionDialog")
+        self.gemini_decision_dialog = None
 
     def OpenScriptInstall(self) -> None:
         """配布zipを選んで導入する。実手順は ui.script_pack_dialogs。"""

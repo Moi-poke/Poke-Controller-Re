@@ -126,6 +126,7 @@ venv.bak/
 # mypy
 .mypy_cache/
 SerialController/discord.yml
+SerialController/gemini.yml
 
 # ローカル生成: プロファイル別設定・単一起動ロック・起動エラーログ
 SerialController/settings.*.ini
