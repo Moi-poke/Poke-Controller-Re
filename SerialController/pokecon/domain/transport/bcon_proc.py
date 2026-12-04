@@ -622,9 +622,19 @@ def _default_spawn(entry: Any, cfg: dict) -> tuple[Any, Any, Any]:
         env = dict(os.environ)
         path_key = "PYTHONPATH"
         env[path_key] = controller_dir + os.pathsep + env.get(path_key, "")
+        child_exe = sys.executable
+        if (
+            sys.platform == "win32"
+            and os.path.basename(child_exe).lower() == "pythonw.exe"
+        ):
+            # ランチャー経由では pythonw.exe で動くため、子には同階層の python.exe を使う
+            # （CREATE_NO_WINDOW を付けるのでコンソール窓は出ない）。
+            candidate = os.path.join(os.path.dirname(child_exe), "python.exe")
+            if os.path.isfile(candidate):
+                child_exe = candidate
         proc = subprocess.Popen(
             [
-                sys.executable,
+                child_exe,
                 "-m",
                 "pokecon.domain.transport.bcon_proc_child",
                 str(port),
@@ -634,6 +644,7 @@ def _default_spawn(entry: Any, cfg: dict) -> tuple[Any, Any, Any]:
             cwd=controller_dir,
             env=env,
             stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
             creationflags=(
                 subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0

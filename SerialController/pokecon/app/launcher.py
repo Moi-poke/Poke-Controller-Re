@@ -421,6 +421,7 @@ def launch(profile: str, force: bool = False) -> int:
     )
     kwargs: dict[str, Any] = {
         "cwd": APP_DIR,
+        "stdin": subprocess.DEVNULL,
         "stdout": log_file,
         "stderr": subprocess.STDOUT,
     }
