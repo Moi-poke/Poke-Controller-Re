@@ -51,15 +51,19 @@ import cv2
 import numpy as np
 import pytest
 from gdi_source_readers import (
-    HARNESS_SOURCE,
+    HARNESS_SOURCES,
     SERIAL_CONTROLLER,
     class_method,
     class_node,
-    module_tree,
+    combined_module_tree,
     referenced_names,
 )
 
 CAMERA_SOURCE = SERIAL_CONTROLLER / "pokecon" / "domain" / "Camera.py"
+CAMERA_SOURCES = (
+    CAMERA_SOURCE,
+    *sorted((SERIAL_CONTROLLER / "pokecon" / "domain" / "camera").glob("*.py")),
+)
 
 # The readback the implementation must expose, and the single method a caller
 # reads it through. Both names are pinned: a rename is a source contract, so it
@@ -271,7 +275,7 @@ def _readback_of(
 
 
 def _camera_source() -> ast.Module:
-    return module_tree(CAMERA_SOURCE)
+    return combined_module_tree(CAMERA_SOURCES)
 
 
 def _harness_module() -> Any:
@@ -279,7 +283,7 @@ def _harness_module() -> Any:
 
 
 def _harness_function(name: str) -> ast.FunctionDef:
-    tree = module_tree(HARNESS_SOURCE)
+    tree = combined_module_tree(HARNESS_SOURCES)
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return node
@@ -290,7 +294,9 @@ def _harness_function(name: str) -> ast.FunctionDef:
 
 
 def _harness_camera_summary() -> ast.FunctionDef:
-    source = class_node(module_tree(HARNESS_SOURCE), "SyntheticFrameSource")
+    source = class_node(
+        combined_module_tree(HARNESS_SOURCES), "SyntheticFrameSource"
+    )
     return class_method(source, "camera_summary")
 
 
@@ -971,12 +977,14 @@ def _module_function(tree: ast.Module, name: str) -> ast.FunctionDef:
 
 def _source_line(function: ast.FunctionDef, needle: str) -> str:
     """The physical source line inside ``function`` that mentions ``needle``."""
-    lines = CAMERA_SOURCE.read_text(encoding="utf-8").splitlines()
+    src_idx = (function.lineno - 1) // 100_000
+    base_offset = src_idx * 100_000
+    lines = CAMERA_SOURCES[src_idx].read_text(encoding="utf-8").splitlines()
     for child in ast.walk(function):
         lineno = getattr(child, "lineno", None)
         if lineno is None or not (function.lineno <= lineno <= function.end_lineno):
             continue
-        text = lines[lineno - 1]
+        text = lines[lineno - base_offset - 1]
         if needle in text:
             return text
     raise AssertionError(f"{needle!r} is on no line of {function.name!r}")
