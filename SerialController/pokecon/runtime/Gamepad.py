@@ -272,6 +272,12 @@ class SwitchGamepadController:
         申告の計算を省いて True を返す（変化の取りこぼしは無い）。
         """
         if self.is_active is not None and not self.is_active():
+            if self._has_held():
+                try:
+                    self._release_all()
+                except Exception as e:
+                    logger.warning(f"ゲームパッドの解放で例外: {e}")
+            self._last_packet = None
             return False
         try:
             state = self.reader.read(self.pad_index)

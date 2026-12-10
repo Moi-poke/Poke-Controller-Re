@@ -106,11 +106,18 @@ class RAWINPUTHEADER(ctypes.Structure):
     ]
 
 
-class _RawMouseButtons(ctypes.Union):
+class _RawMouseButtonWords(ctypes.Structure):
     _fields_ = [
-        ("ulButtons", wintypes.ULONG),
         ("usButtonFlags", wintypes.USHORT),
         ("usButtonData", wintypes.USHORT),
+    ]
+
+
+class _RawMouseButtons(ctypes.Union):
+    _anonymous_ = ("s",)
+    _fields_ = [
+        ("ulButtons", wintypes.ULONG),
+        ("s", _RawMouseButtonWords),
     ]
 
 
@@ -513,10 +520,7 @@ class RawMouseCapture:
                 return
             self._enabled = enabled
             should_clip = enabled and self._clip_rect is not None
-        if should_clip:
-            self._set_clip(True)
-        else:
-            self._set_clip(False)
+            self._set_clip(should_clip)
         self._notify(enabled, reason or ("start" if enabled else "stop"))
 
     def stop(self) -> None:
@@ -524,23 +528,27 @@ class RawMouseCapture:
         self.set_enabled(False, "stop")
         if not IS_WINDOWS:
             return
-        thread = self._thread
+        with self._state_lock:
+            thread = self._thread
+            thread_id = self._thread_id
         if thread is None:
-            self._set_clip(False)
+            with self._state_lock:
+                self._set_clip(False)
             return
         if thread.is_alive() and thread is not threading.current_thread():
-            thread_id = self._thread_id
             if thread_id:
                 try:
                     _user32.PostThreadMessageW(thread_id, WM_QUIT, 0, 0)
                 except Exception:
                     pass
             thread.join(1.0)
-        self._set_clip(False)
+        with self._state_lock:
+            self._set_clip(False)
+            if not thread.is_alive():
+                self._thread = None
+                self._thread_id = 0
         if thread.is_alive():
             self._emit_log("マウス入力スレッドの停止がタイムアウトしました。")
-        self._thread = None
-        self._thread_id = 0
 
     def _foreground_ok(self) -> bool:
         """PokeConのトップレベルが前面にあるか。0指定なら検査しない。"""
@@ -695,6 +703,10 @@ class RawMouseCapture:
                     _user32.KillTimer(hwnd, FOCUS_TIMER_ID)
                     _user32.UnregisterHotKey(hwnd, HOTKEY_ID)
                     _user32.UnregisterHotKey(hwnd, RESET_HOTKEY_ID)
+                    remove_dev = RAWINPUTDEVICE(0x01, 0x02, 0x00000001, None)
+                    _user32.RegisterRawInputDevices(
+                        ctypes.byref(remove_dev), 1, ctypes.sizeof(RAWINPUTDEVICE)
+                    )
             except Exception:
                 pass
             self._set_clip(False)

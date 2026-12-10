@@ -265,14 +265,54 @@ class SwitchKeyboardController(Keyboard):
         _k, key_type = self._resolve_input(key)
         if _k is not None:
             return _k, key_type, self.key_map[_k]
-        raw = getattr(key, "char", None)
-        if raw is None:
-            raw = key
+        vk = getattr(key, "vk", None)
+        if isinstance(vk, int) and 96 <= vk <= 105:
+            raw: Any = f"Numpad.{vk - 96}"
+        else:
+            raw = getattr(key, "char", None)
+            if raw is None:
+                raw = key
         if raw in self.holding or raw in self.holdingDir:
             mapped = self._stale_map.get(raw)
             if mapped is not None:
                 return raw, type(mapped), mapped
         return None, None, None
+
+    def release_all(self) -> None:
+        """押下中のボタン・方向・ハットをすべて解放する（停止・フォーカス喪失時用）。"""
+        held_keys = list(self.holding)
+        held_dirs = list(self.holdingDir)
+        self.holding.clear()
+        self.holdingDir.clear()
+        for k in held_keys:
+            mapped = self._lookup(k)
+            self._stale_map.pop(k, None)
+            if mapped is None:
+                continue
+            try:
+                if isinstance(mapped, Hat):
+                    self.key.inputEnd(mapped, unset_hat=True)
+                else:
+                    self.key.inputEnd(mapped)
+            except Exception as e:
+                logger.warning(f"キーボード解放で例外 ({k}): {e}")
+        if held_dirs:
+            last_mapped = None
+            for k in held_dirs:
+                m = self._lookup(k)
+                self._stale_map.pop(k, None)
+                if m is not None:
+                    last_mapped = m
+            if last_mapped is not None:
+                try:
+                    self.key.inputEnd(last_mapped)
+                except Exception as e:
+                    logger.warning(f"キーボード方向解放で例外: {e}")
+
+    def stop(self) -> None:
+        """監視を止め、押下中のキーをすべて解放して中立へ戻す。"""
+        self.release_all()
+        super().stop()
 
     def on_press(self, key: Any) -> None:
         if key is None:

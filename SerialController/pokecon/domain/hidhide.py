@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,7 +27,9 @@ _HIDHIDE_CLI_CANDIDATES = (
     r"%ProgramFiles%\Nefarius Software Solutions\HidHide\x64\HidHideCLI.exe",
 )
 _CACHE_TTL_S = 5.0
+_cache_lock = threading.Lock()
 _cached: tuple[float, "HidHideStatus"] | None = None
+_refreshing = False
 
 
 @dataclass(frozen=True)
@@ -182,12 +185,16 @@ def detect_hidhide(
     """
     global _cached
     now = time.monotonic()
-    if not force and _cached is not None and now - _cached[0] <= _CACHE_TTL_S:
-        return _cached[1]
+    if not force:
+        with _cache_lock:
+            cached = _cached
+        if cached is not None and now - cached[0] <= _CACHE_TTL_S:
+            return cached[1]
     path = cli_path if cli_path is not None else find_cli()
     if not path or not os.path.isfile(path):
         status = HidHideStatus(installed=False)
-        _cached = (now, status)
+        with _cache_lock:
+            _cached = (now, status)
         return status
     try:
         if callable(runner):
@@ -223,11 +230,31 @@ def detect_hidhide(
             cli_path=path,
             error=f"{type(e).__name__}: {e}"[:300],
         )
-    if status.error:
-        _cached = None
-    else:
-        _cached = (now, status)
+    with _cache_lock:
+        if status.error:
+            _cached = None
+        else:
+            _cached = (time.monotonic(), status)
     return status
+
+
+def _trigger_async_refresh() -> None:
+    """期限切れキャッシュの更新を 1 本のバックグラウンドスレッドへ逃がす。"""
+    global _refreshing
+    with _cache_lock:
+        if _refreshing:
+            return
+        _refreshing = True
+
+    def _worker() -> None:
+        global _refreshing
+        try:
+            detect_hidhide(force=True)
+        finally:
+            with _cache_lock:
+                _refreshing = False
+
+    threading.Thread(target=_worker, name="HidHideProbe", daemon=True).start()
 
 
 def hidhide_ready(*, force: bool = False) -> bool:
@@ -235,7 +262,21 @@ def hidhide_ready(*, force: bool = False) -> bool:
     return detect_hidhide(force=force).ready
 
 
+def hidhide_ready_cached() -> bool:
+    """8ms ゲームパッドループ向けの非同期キャッシュ判定（CLI 同期ブロックを避ける）。"""
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _cached
+    if cached is not None:
+        if now - cached[0] > _CACHE_TTL_S:
+            _trigger_async_refresh()
+        return cached[1].ready
+    _trigger_async_refresh()
+    return False
+
+
 def clear_cache() -> None:
     """テスト・手動再検出用。"""
     global _cached
-    _cached = None
+    with _cache_lock:
+        _cached = None

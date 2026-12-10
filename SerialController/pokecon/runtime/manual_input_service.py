@@ -96,7 +96,7 @@ class ManualInputMixin:
             return message
         if self.gamepad is None:
             try:
-                from pokecon.domain.hidhide import hidhide_ready
+                from pokecon.domain.hidhide import hidhide_ready_cached
                 from pokecon.domain.pad_source import PadSource, sdl_debug_enabled
 
                 self.gamepad = SwitchGamepadController(
@@ -106,7 +106,7 @@ class ManualInputMixin:
                     on_display=self._gamepad_display,
                     deadzone=deadzone,
                     reader=PadSource(
-                        allow_sdl=sdl_debug_enabled(), allow_hid=hidhide_ready
+                        allow_sdl=sdl_debug_enabled(), allow_hid=hidhide_ready_cached
                     ),
                 )
                 self.gamepad.listen()
