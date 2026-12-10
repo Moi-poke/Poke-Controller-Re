@@ -688,28 +688,61 @@ class BconSessionMixin:
             self._logger.debug(f"set_baud_indexで例外: {e!r}", exc_info=True)
             return False
 
+    def _run_status_command(
+        self,
+        *,
+        frame_type: int,
+        payload: bytes,
+        row_note: str,
+        timeout: float,
+        default_timeout: float,
+        not_ready_action: str,
+        timeout_label: str,
+        send_fail_msg: str | None = None,
+        retry: bool = False,
+    ) -> bool:
+        """STATUS 応答を待つ会話コマンドの共通実行手順。"""
+        limit = parse_clamped_timeout(
+            timeout,
+            nan_value=default_timeout,
+            min_s=0.1,
+            max_s=5.0,
+            fallback=default_timeout,
+        )
+        assert limit is not None
+        if not self._ensure_rx_ready(not_ready_action):
+            return False
+        if retry:
+            if not self._send_until_status(frame_type, payload, limit, row_note):
+                self._gui(f"{timeout_label}({limit:.1f}s)。", False)
+                return False
+            return True
+        sent_ok, frame = self._send_and_wait_frame(
+            (T_STATUS,), frame_type, payload, row_note, limit
+        )
+        if not sent_ok:
+            if send_fail_msg:
+                self._gui(send_fail_msg, False)
+            return False
+        if frame is None:
+            self._gui(f"{timeout_label}({limit:.1f}s)。", False)
+            return False
+        return True
+
     def set_wired_mode(self, enable: bool, timeout: float = 1.0) -> bool:
         """WIRED_MODEを切り替える。失敗はFalse＋可視log。"""
         try:
             flag = bool(enable)
-            limit = parse_clamped_timeout(
-                timeout, nan_value=1.0, min_s=0.1, max_s=5.0, fallback=1.0
-            )
-            assert limit is not None
-            if not self._ensure_rx_ready("有線切替しません"):
-                return False
-            sent_ok, frame = self._send_and_wait_frame(
-                (T_STATUS,),
-                T_WIRED_MODE,
-                bytes([0x01 if flag else 0x00]),
-                "bcon:WIRED_MODE",
-                limit,
-            )
-            if not sent_ok:
-                self._gui("bconの有線切替送出に失敗しました。", False)
-                return False
-            if frame is None:
-                self._gui(f"bconの有線切替応答が来ませんでした({limit:.1f}s)。", False)
+            if not self._run_status_command(
+                frame_type=T_WIRED_MODE,
+                payload=bytes([0x01 if flag else 0x00]),
+                row_note="bcon:WIRED_MODE",
+                timeout=timeout,
+                default_timeout=1.0,
+                not_ready_action="有線切替しません",
+                send_fail_msg="bconの有線切替送出に失敗しました。",
+                timeout_label="bconの有線切替応答が来ませんでした",
+            ):
                 return False
             if flag:
                 note = (
@@ -740,24 +773,16 @@ class BconSessionMixin:
             if role_value not in (0, 1, 2):
                 self._gui(f"bconの種別切替は0-2で指定してください: {role!r}", False)
                 return False
-            limit = parse_clamped_timeout(
-                timeout, nan_value=1.0, min_s=0.1, max_s=5.0, fallback=1.0
-            )
-            assert limit is not None
-            if not self._ensure_rx_ready("種別切替しません"):
-                return False
-            sent_ok, frame = self._send_and_wait_frame(
-                (T_STATUS,),
-                T_EMULATE_MODE,
-                bytes([role_value]),
-                "bcon:EMULATE_MODE",
-                limit,
-            )
-            if not sent_ok:
-                self._gui("bconの種別切替送出に失敗しました。", False)
-                return False
-            if frame is None:
-                self._gui(f"bconの種別切替応答が来ませんでした({limit:.1f}s)。", False)
+            if not self._run_status_command(
+                frame_type=T_EMULATE_MODE,
+                payload=bytes([role_value]),
+                row_note="bcon:EMULATE_MODE",
+                timeout=timeout,
+                default_timeout=1.0,
+                not_ready_action="種別切替しません",
+                send_fail_msg="bconの種別切替送出に失敗しました。",
+                timeout_label="bconの種別切替応答が来ませんでした",
+            ):
                 return False
             name = EMULATE_ROLE_NAMES[role_value]
             note = (
@@ -804,19 +829,16 @@ class BconSessionMixin:
     def request_bootsel(self, timeout: float = 1.0) -> bool:
         """BOOTSEL突入を要求する。失敗はFalse＋可視log。"""
         try:
-            limit = parse_clamped_timeout(
-                timeout, nan_value=1.0, min_s=0.1, max_s=5.0, fallback=1.0
-            )
-            assert limit is not None
-            if not self._ensure_rx_ready("BOOTSEL要求しません"):
-                return False
-            if not self._send_until_status(
-                T_BOOTSEL,
-                bytes([BOOTSEL_MAGIC]),
-                limit,
-                "bcon:BOOTSEL",
+            if not self._run_status_command(
+                frame_type=T_BOOTSEL,
+                payload=bytes([BOOTSEL_MAGIC]),
+                row_note="bcon:BOOTSEL",
+                timeout=timeout,
+                default_timeout=1.0,
+                not_ready_action="BOOTSEL要求しません",
+                timeout_label="bconのBOOTSEL応答が来ませんでした",
+                retry=True,
             ):
-                self._gui(f"bconのBOOTSEL応答が来ませんでした({limit:.1f}s)。", False)
                 return False
             self._logger.info(
                 "bconへBOOTSEL突入を要求しました。約500ms後自発再起動"
@@ -831,19 +853,16 @@ class BconSessionMixin:
     def request_reconnect(self, timeout: float = 1.0) -> bool:
         """拒否されて待機状態に入った Pico を明示的に起こす。失敗はFalse＋log。"""
         try:
-            limit = parse_clamped_timeout(
-                timeout, nan_value=1.0, min_s=0.1, max_s=5.0, fallback=1.0
-            )
-            assert limit is not None
-            if not self._ensure_rx_ready("再接続要求しません"):
-                return False
-            if not self._send_until_status(
-                T_RECONNECT,
-                b"",
-                limit,
-                "bcon:RECONNECT",
+            if not self._run_status_command(
+                frame_type=T_RECONNECT,
+                payload=b"",
+                row_note="bcon:RECONNECT",
+                timeout=timeout,
+                default_timeout=1.0,
+                not_ready_action="再接続要求しません",
+                timeout_label="bconの再接続応答が来ませんでした",
+                retry=True,
             ):
-                self._gui(f"bconの再接続応答が来ませんでした({limit:.1f}s)。", False)
                 return False
             self._logger.info("bconへ再接続を要求しました。Picoが再接続を試みます。")
             return True
@@ -890,20 +909,16 @@ class BconSessionMixin:
     def send_beacon(self, timeout: float = 2.0) -> dict[str, int] | None:
         """BEACON_STARTを送り直後のSTATUS写しを返す。失敗・無応答はNone。"""
         try:
-            limit = parse_clamped_timeout(
-                timeout, nan_value=2.0, min_s=0.1, max_s=5.0, fallback=2.0
-            )
-            assert limit is not None
-            if not self._ensure_rx_ready("BEACONを送りません"):
-                return None
-            sent_ok, frame = self._send_and_wait_frame(
-                (T_STATUS,), T_BEACON_START, b"", "bcon:BEACON_START", limit
-            )
-            if not sent_ok:
-                self._gui("bconのBEACON送出に失敗しました。", False)
-                return None
-            if frame is None:
-                self._gui(f"bconのBEACON応答が来ませんでした({limit:.1f}s)。", False)
+            if not self._run_status_command(
+                frame_type=T_BEACON_START,
+                payload=b"",
+                row_note="bcon:BEACON_START",
+                timeout=timeout,
+                default_timeout=2.0,
+                not_ready_action="BEACONを送りません",
+                send_fail_msg="bconのBEACON送出に失敗しました。",
+                timeout_label="bconのBEACON応答が来ませんでした",
+            ):
                 return None
             return self.last_status()
         except Exception as e:
