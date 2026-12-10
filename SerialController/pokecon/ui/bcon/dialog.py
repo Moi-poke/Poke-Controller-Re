@@ -11,14 +11,12 @@ from typing import Any
 from pokecon.domain.bounded_queue import DropOldestQueue
 from pokecon.domain.ui_inbox import UiInbox
 from pokecon.runtime.serial_service import SerialService
+from pokecon.ui.bcon.controller import BconController
 from pokecon.ui.bcon.helpers import BCON_QUEUE_MAX, BCON_WINDOW_TITLE
-from pokecon.ui.bcon.layout_mixin import BconLayoutMixin
-from pokecon.ui.bcon.ops_mixin import BconOpsMixin
-from pokecon.ui.bcon.view_mixin import BconViewMixin
 
 
-class BconSetup(BconLayoutMixin, BconViewMixin, BconOpsMixin):
-    """bcon 設定の小窓。1 つだけ開く前提で使う。"""
+class BconSetup(BconController):
+    """bcon 設定の小窓／埋め込みタブ。1 つだけ開く前提で使う。"""
 
     def __init__(
         self,
@@ -33,13 +31,6 @@ class BconSetup(BconLayoutMixin, BconViewMixin, BconOpsMixin):
         success_dispatch: Callable[[Callable[[], None]], None] | None = None,
         viewport: Any = None,
     ) -> None:
-        """接続と会話の所有者はサービス。画面は写しと操作要求だけを扱う。
-
-        on_emulate_role は種別切替（ProCon / Joy-Con L / R）が成功した
-        あとに GUI スレッドで呼ぶ。仮想コントローラの形を合わせるために使う。
-        success_dispatch は成功後の処理を GUI スレッドへ渡す口（スレッド安全
-        であること）。渡さないときは自分の _poll で実行する。
-        """
         self._service = service
         self._command_busy = command_busy or (lambda: False)
         self._keyboard_enabled = keyboard_enabled or (lambda: True)
@@ -64,24 +55,19 @@ class BconSetup(BconLayoutMixin, BconViewMixin, BconOpsMixin):
         self._busy = False
         self._stop = False
         self._closed = False
-        # 常時計測の素朴な数え（H1/H2/H3 切り分け用・永置）。
-        # int/float/perf_counter だけで、per-frame の I/O はしない。
         self._poll_ticks = 0
         self._poll_drained_total = 0
         self._poll_last_drained = 0
         self._poll_last_ms = 0.0
         self._poll_max_ms = 0.0
         self._queue_max_qsize = 0
-        self._rx_counts: dict[int, int] = {}
-        self._rx_total = 0
-        self._rx_start_t = 0.0
         self._counters_log_t = 0.0
-        # 取込期限の保存証拠と after 予約。期限は要求秒数＋余白の壁時計。
         self._capture_saved_seen = False
         self._capture_deadline_id: Any = None
+        self._last_controls_key: Any = None
+        self._last_reason_key: Any = None
 
         if embedded:
-            # タブ枠は Notebook が持つ。close で枠ごと壊さず中身（_body）だけ壊す
             self.window = master
         else:
             self.window = tk.Toplevel(master)
@@ -96,17 +82,13 @@ class BconSetup(BconLayoutMixin, BconViewMixin, BconOpsMixin):
         if getattr(self, "_closed", False):
             return
         self._kb_cancel.set()
-        # 送信中ならそのジョブの finally が離鍵する。待たずに Tk を閉じる。
         if not self._kb_pending.is_set():
             self._service.run_bcon_operation("キー解放", self._release_keyboard)
         self.set_visible(False)
         self.inbox.close()
         self._closed = True
         self._stop = True
-        # 取込期限の予約を消す。閉じた後の期限表示は出さない。
         self._cancel_capture_deadline()
-        # 溜まった届けは捨てる。_poll は止まるため残すと 1 件漏れる。
-        # 使用中も戻す。残したまま閉じると次に開いた窓が塞がったままになる。
         try:
             while True:
                 self._queue.get_nowait()
@@ -115,7 +97,6 @@ class BconSetup(BconLayoutMixin, BconViewMixin, BconOpsMixin):
         except Exception:
             pass
         self._busy = False
-        # 埋め込みは枠（タブ）を残して中身だけ壊す。別窓は窓ごと壊す。
         target = self._body if getattr(self, "_embedded", False) else self.window
         try:
             if target.winfo_exists():
