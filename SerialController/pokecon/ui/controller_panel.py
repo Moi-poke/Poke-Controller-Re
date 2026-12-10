@@ -1071,6 +1071,10 @@ class ControllerPanelMixin:
     ) -> int:
         """列挙結果を一覧へ反映する（GUIスレッド専用）。"""
         try:
+            prev_names = getattr(self, "_gamepad_names", None)
+            prev_ids = getattr(self, "_gamepad_ids", None)
+            prev_index = getattr(self, "_last_gamepad_index", None)
+            initialized = getattr(self, "_gamepad_listing_initialized", False)
             self._gamepad_ids = dict(identities)
             self._gamepad_names = dict(names)
             current = self._gamepad_index()
@@ -1081,6 +1085,16 @@ class ControllerPanelMixin:
                 if not getattr(self, "_gamepad_skip_auto_restart", False):
                     self._restart_gamepad_at(current)
                 self._on_setting_changed()
+            elif (
+                initialized
+                and self._gamepad_names == prev_names
+                and self._gamepad_ids == prev_ids
+                and current == prev_index
+            ):
+                self._refresh_gamepad_deadzone_field()
+                return current
+            self._gamepad_listing_initialized = True
+            self._last_gamepad_index = current
             found = [i for i in range(4) if names.get(i)]
             if not found:
                 labels = ["パッドなし"]
@@ -1318,20 +1332,24 @@ class ControllerPanelMixin:
         if label is None:
             return
         try:
-            label.config(text=f"{value / 32767 * 100:.1f}%")
+            self._set_label_text(label, f"{value / 32767 * 100:.1f}%")
         except (tk.TclError, AttributeError):
             pass
 
     def _poll_gamepads(self) -> None:
         """抜き差しで一覧と状態行を追従させる画面側巡回（2秒毎）。"""
+        self._gamepad_after = None
+        if getattr(self, "_closing", False):
+            return
         try:
             self.refreshGamepads()
         except Exception:
             pass
-        try:
-            self._gamepad_after = self.root.after(2000, self._poll_gamepads)
-        except Exception:
-            self._gamepad_after = None
+        if not getattr(self, "_closing", False):
+            try:
+                self._gamepad_after = self.root.after(2000, self._poll_gamepads)
+            except Exception:
+                self._gamepad_after = None
 
     def _cancel_gamepad_patrol(self) -> None:
         """巡回の予約を取り消す。終了・破棄の前に呼ぶ。"""

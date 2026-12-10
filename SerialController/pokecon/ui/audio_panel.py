@@ -483,19 +483,28 @@ class AudioPanelMixin:
         self._audio_meter_after_id = None
 
     def _update_meter(self) -> None:
+        self._audio_meter_after_id = None
+        if getattr(self, "_closing", False):
+            return
         try:
             capture = self.audio_service.capture
             peak = capture.peak() if capture is not None else 0.0
-            self.audio_level.set(f"{peak:.2f}")
+            text = f"{peak:.2f}"
+            if text != getattr(self, "_last_audio_level", None):
+                self._last_audio_level = text
+                self.audio_level.set(text)
         except Exception as e:
             logger.debug(f"レベル表示を更新できません: {e}")
         finally:
             # 終了後に予約が残っていても再予約しない。
             # root 破棄後の after() は TclError になるため握る。
-            try:
-                self._schedule_meter()
-            except tk.TclError:
-                pass
+            if not getattr(self, "_closing", False):
+                try:
+                    self._audio_meter_after_id = self.root.after(
+                        METER_INTERVAL_MS, self._update_meter
+                    )
+                except tk.TclError:
+                    pass
 
     def reloadAudio(self) -> None:
         """入力を開き直す。"""

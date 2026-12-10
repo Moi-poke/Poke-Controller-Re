@@ -301,7 +301,8 @@ class PokeControllerApp:
         try:
             self.inbox.drain()
         finally:
-            self._inbox_after_id = self.root.after(16, self._pump_inbox)
+            if not self._closing:
+                self._inbox_after_id = self.root.after(16, self._pump_inbox)
 
     # ------------------------------------------------------------------
     # 状態
@@ -681,7 +682,10 @@ class PokeControllerApp:
             parts.append(f"⏳停止待ち {waited // 1000}秒")
 
         head = " ".join(parts)
-        self.root.title(f"{head} - {NAME} {VERSION}")
+        title = f"{head} - {NAME} {VERSION}"
+        if title != getattr(self, "_last_window_title", None):
+            self._last_window_title = title
+            self.root.title(title)
         # 状態が変わる経路は全部この関数を通る（実行開始・一時停止・停止待ち・
         # 接続・切断）。だから 1 行の配信もここに置けば、配信経路が 1 つで済む。
         self._publish_status()
@@ -731,6 +735,11 @@ class PokeControllerApp:
         for widget, after_id in (
             (self.logArea, self._display_after_id),
             (self.root, self._sash_after_id),
+            (self.root, getattr(self, "_inbox_after_id", None)),
+            (self.root, getattr(self, "_probe_after_id", None)),
+            (self.root, getattr(self, "_log_find_after", None)),
+            (self.root, getattr(self, "_log_status_after", None)),
+            (self.root, getattr(self, "_history_search_after_id", None)),
         ):
             if after_id is None:
                 continue
@@ -740,6 +749,15 @@ class PokeControllerApp:
                 pass
         self._display_after_id = None
         self._sash_after_id = None
+        self._inbox_after_id = None
+        for attr in (
+            "_probe_after_id",
+            "_log_find_after",
+            "_log_status_after",
+            "_history_search_after_id",
+        ):
+            if hasattr(self, attr):
+                setattr(self, attr, None)
         freeze = getattr(self, "_resize_freeze", None)
         if freeze is not None:
             freeze.cleanup()

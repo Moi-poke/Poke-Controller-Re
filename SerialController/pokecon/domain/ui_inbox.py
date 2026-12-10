@@ -108,19 +108,23 @@ class UiInbox:
             with self._lock:
                 self._latest.clear()
             return 0
+        if self._must.empty() and not self._latest:
+            return 0
         jobs: list[tuple[Callable[..., Any], tuple[Any, ...]]] = []
-        for _ in range(budget):
-            try:
-                fn, args, _on_drop = self._must.get_nowait()
-                jobs.append((fn, args))
-            except queue.Empty:
-                break
         if not self._must.empty():
-            # 積み残しが続くのは異常（毎周期 64 件を超えて積まれている）。
-            logger.debug("GUI への受け渡しが滞留しています")
-        with self._lock:
-            latest, self._latest = self._latest, {}
-        jobs.extend(latest.values())
+            for _ in range(budget):
+                try:
+                    fn, args, _on_drop = self._must.get_nowait()
+                    jobs.append((fn, args))
+                except queue.Empty:
+                    break
+            if not self._must.empty():
+                # 積み残しが続くのは異常（毎周期 64 件を超えて積まれている）。
+                logger.debug("GUI への受け渡しが滞留しています")
+        if self._latest:
+            with self._lock:
+                latest, self._latest = self._latest, {}
+            jobs.extend(latest.values())
         done = 0
         for fn, args in jobs:
             try:
