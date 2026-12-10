@@ -591,6 +591,11 @@ class LogPanelMixin:
             for var in self.log_filter_vars.values():
                 var.set(True)
             self._apply_log_filters()
+        if getattr(self, "_log_pin_tab_mode", False):
+            try:
+                self.log_nb.select(self.log_pane)
+            except tk.TclError:
+                pass
         self.logView.jump_to_line(line)
 
     def _log_status(self, message: str) -> None:
@@ -868,6 +873,13 @@ class LogPanelMixin:
                 self._pump_gap_max_ms = gap_ms
         try:
             flush_began = time.perf_counter()
+            # シリアルが開いている間は未フラッシュの入力ログをキューへ流してから
+            # アイドル判定を行う（入力ログ取りこぼし防止）。
+            serial = getattr(self, "serial", None)
+            if serial is not None and serial.is_open():
+                flush = getattr(serial, "flush_input_log", None)
+                if callable(flush):
+                    flush()
             # 待機時高速路：全キュー空ならTcl往復を省く。
             # qsizeは目安であり、競合で残っていても次周期で拾うだけ（欠落なし）。
             if not LogPane.queues_idle_hint():

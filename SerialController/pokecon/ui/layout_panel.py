@@ -459,10 +459,10 @@ class LayoutPanelMixin:
         total = int(pane.winfo_height())
         if total <= 1:
             return
-        if not getattr(self, "_tabs_right_sash_bound", False):
+        if getattr(self, "_tabs_right_sash_pane", None) is not pane:
             try:
                 pane.bind("<ButtonRelease-1>", self._on_tabs_right_sash_drag, add="+")
-                self._tabs_right_sash_bound = True
+                self._tabs_right_sash_pane = pane
             except tk.TclError:
                 pass
         chrome = max(0, self.camera_lf.winfo_height() - self.preview.winfo_height())

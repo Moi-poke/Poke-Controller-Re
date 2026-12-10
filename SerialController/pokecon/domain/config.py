@@ -490,3 +490,19 @@ def write_defaults(path: str) -> None:
             os.chmod(path, 0o600)
         except OSError:
             pass
+
+
+def update_section(path: str, section: str, values: dict[str, Any]) -> None:
+    """settings.ini の特定セクションだけを部分更新する（他セクションの未保存値を壊さない）。"""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[method-assign,assignment]
+    if os.path.isfile(path):
+        parser.read(path, encoding="utf-8")
+    if not parser.has_section(section):
+        parser.add_section(section)
+    for key, value in values.items():
+        parser[section][str(key)] = str(value)
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as file:
+        parser.write(file)
+    os.replace(tmp_path, path)

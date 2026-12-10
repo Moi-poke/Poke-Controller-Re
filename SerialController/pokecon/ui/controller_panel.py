@@ -737,18 +737,23 @@ class ControllerPanelMixin:
             return {}
 
     def _write_imu_settings(self, values: dict[str, str]) -> None:
-        """IMU節を書いて保存する。失敗は捨てる（送出は続ける）。"""
+        """IMU節を書いて部分保存する。失敗は捨てる（送出は続ける）。"""
         try:
             parser = getattr(self.settings, "setting", None)
-            if parser is None:
+            if parser is not None:
+                if not parser.has_section("IMU"):
+                    parser.add_section("IMU")
+                for key, value in values.items():
+                    parser["IMU"][str(key)] = str(value)
+            setting_path = getattr(self.settings, "setting_path", None)
+            if isinstance(setting_path, str) and setting_path:
+                from pokecon.domain import config as domain_config
+
+                domain_config.update_section(setting_path, "IMU", values)
                 return
-            if not parser.has_section("IMU"):
-                parser.add_section("IMU")
-            for key, value in values.items():
-                parser["IMU"][str(key)] = str(value)
-            save = getattr(self.settings, "save", None)
-            if callable(save):
-                save()
+            on_changed = getattr(self, "_on_setting_changed", None)
+            if callable(on_changed):
+                on_changed()
         except Exception:
             pass
 
