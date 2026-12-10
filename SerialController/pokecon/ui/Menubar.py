@@ -312,6 +312,7 @@ class PokeController_Menubar(tk.Menu):
             self.root,
             profile=getattr(self.app, "profile", ""),
             on_saved=self._reload_live_keymap,
+            inbox=getattr(self.app, "inbox", None),
         )
         kc_window.protocol("WM_DELETE_WINDOW", self.closingKeyConfig)
         self.key_config = kc_window

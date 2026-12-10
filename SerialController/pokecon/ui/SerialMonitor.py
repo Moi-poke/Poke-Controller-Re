@@ -30,7 +30,7 @@ import tkinter.ttk as ttk
 from typing import Any
 
 from loguru import logger
-from pokecon.ui.LogPane import DropOldestQueue
+from pokecon.domain.bounded_queue import DropOldestQueue
 
 FILTER_NORMAL = "通常のみ"
 FILTER_ALL = "全部"

@@ -16,7 +16,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pokecon.domain.transport.base import BCON_STATE
+from pokecon.domain.transport.base import (
+    is_bcon_transport as is_bcon_transport,
+)
 
 # CONFIG拒否（0x10+(TYPE&0x0F)）の TYPE 名。0x38 EMULATE_MODE まで載せる。
 _CONFIG_TYPE_NAMES = {
@@ -105,18 +107,6 @@ def describe_bcon_errcode(errcode: Any) -> str:
         name = _CONFIG_TYPE_NAMES.get(rejected, f"0x{rejected:02X}")
         return f"CONFIG拒否（{name}・0x10+(TYPE&0x0F)=0x{code:02X}）"
     return f"不明(0x{code:02X})"
-
-
-def is_bcon_transport(transport: Any) -> bool:
-    """bconの運搬器か。bcon以外には CONFIG を送らないための門。"""
-    if transport is None:
-        return False
-    try:
-        if getattr(transport, "name", "") == "bcon":
-            return True
-        return getattr(transport, "capability", "") == BCON_STATE
-    except Exception:
-        return False
 
 
 def send_config_frame(transport: Any, type_: int, payload: bytes) -> bool:

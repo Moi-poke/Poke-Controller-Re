@@ -8,9 +8,9 @@ import tkinter as tk
 from collections.abc import Callable
 from typing import Any
 
+from pokecon.domain.bounded_queue import DropOldestQueue
 from pokecon.domain.ui_inbox import UiInbox
 from pokecon.runtime.serial_service import SerialService
-from pokecon.ui.LogPane import DropOldestQueue
 from pokecon.ui.bcon.helpers import BCON_QUEUE_MAX, BCON_WINDOW_TITLE
 from pokecon.ui.bcon.layout_mixin import BconLayoutMixin
 from pokecon.ui.bcon.ops_mixin import BconOpsMixin

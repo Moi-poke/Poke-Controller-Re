@@ -45,53 +45,17 @@ QUEUE_MAX = 20000  # 未描画の行を溜める上限。超えた分は古い�
 PARTIAL_FLUSH_CHARS = 4096
 PARTIAL_FLUSH_AGE_S = 1.0
 
-
-class DropOldestQueue(queue.Queue):
-    """満杯なら古い方を捨てて入れ替えるキュー。
-
-    無制限キューだと、print を大量に出すコマンドで GUI の取り出し速度
-    （FLUSH_MAX_LINES / FLUSH_INTERVAL_MS）を超えた分が際限なく溜まり、
-    メモリを食ったままコマンド停止後も延々と流れ続ける。
-    新しい行のほうが知りたい情報なので、捨てるのは古い方にする。
-    捨てた件数は数えておき、描画時に「... N行省略 ...」として1行で出す。
-    """
-
-    def __init__(self, maxsize: int = QUEUE_MAX) -> None:
-        super().__init__(maxsize=maxsize)
-        self._dropped = 0
-        self._drop_lock = threading.Lock()
-
-    def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
-        """満杯なら最古の1件を捨ててから入れる。書き手は待たせない。"""
-        while True:
-            try:
-                # put_nowait / get_nowait は内部で self.put / self.get を
-                # 呼ぶ実装のため、put を上書きした本クラスでは無限再帰に
-                # なる。基底の put / get を block=False で直に呼ぶ。
-                super().put(item, block=False)
-                return
-            except queue.Full:
-                try:
-                    super().get(block=False)
-                except queue.Empty:
-                    continue
-                with self._drop_lock:
-                    self._dropped += 1
-
-    def take_dropped(self) -> int:
-        """前回の呼び出し以降に捨てた件数を返して 0 に戻す。"""
-        with self._drop_lock:
-            dropped, self._dropped = self._dropped, 0
-        return dropped
-
+from pokecon.domain.bounded_queue import (  # noqa: E402
+    DropOldestQueue as DropOldestQueue,
+)
 
 # print() の内容を受け渡すキュー。
-text_queue: queue.Queue = DropOldestQueue()
+text_queue: queue.Queue = DropOldestQueue(maxsize=QUEUE_MAX)
 
 # 入力ログ専用のキュー。print と混ぜないことで、コマンドの出力が
 # 入力ログに押し流されるのを防ぐ。上限も別に持たせ、入力ログが
 # 溢れてもコマンドの出力は失われないようにする。
-input_log_queue: queue.Queue = DropOldestQueue()
+input_log_queue: queue.Queue = DropOldestQueue(maxsize=QUEUE_MAX)
 
 
 class ResultForwardQueue(DropOldestQueue):

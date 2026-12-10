@@ -15,7 +15,6 @@ from typing import Any
 #   Sender は「姿勢」と「入力ログ」を持ち、何で運ぶかは知らない。
 #   運び方を替えるときは Transport を差し替える。
 from pokecon.domain import InputLog as InputLog, transport as Transport
-from pokecon.domain.procon_color import is_bcon_transport
 from pokecon.domain.serial.arbitration import (
     ARBITRATION_COOLDOWN as ARBITRATION_COOLDOWN,
     ARBITRATION_MODE as ARBITRATION_MODE,
@@ -28,6 +27,7 @@ from pokecon.domain.serial.arbitration import (
 )
 from pokecon.domain.serial.sender_live import SenderLiveMixin
 from pokecon.domain.serial.sender_posture import SenderPostureMixin
+from pokecon.domain.transport.base import is_bcon_transport
 
 # 互換のため、従来 Sender の直下にあった定数をここからも見えるようにする。
 #   実体は Transport 側の1つ。外部が Sender.MIN_SEND_INTERVAL と

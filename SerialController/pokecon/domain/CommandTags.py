@@ -20,11 +20,9 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
-import time
 
 from loguru import logger
-from pokecon.domain import Utility as util
+from pokecon.domain import Utility as util, json_store
 
 TAGS_JSON = "Commands/tags.json"
 TAG_UNCLASSIFIED = "未分類"  # タグが1つも無いものへ必ず付ける
@@ -97,14 +95,7 @@ def loadOverrides() -> dict[str, list[str]]:
 
 def _quarantine(path: str) -> str:
     """壊れたファイルを退避して、その場所を返す。動かせなければ空。"""
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    target = f"{path}.corrupt-{stamp}"
-    try:
-        os.replace(path, target)
-    except OSError as exc:
-        logger.warning(f"退避に失敗: {exc}")
-        return ""
-    return target
+    return json_store.quarantine_corrupt(path)
 
 
 def saveOverrides(overrides: dict[str, list[str]]) -> bool:
@@ -122,28 +113,13 @@ def saveOverrides(overrides: dict[str, list[str]]) -> bool:
         print(message)
         logger.error(message)
         return False
-    tmp = ""
     try:
-        # 先に場所を作る（無いと mkstemp が FileNotFoundError を投げ、公開操作
-        # から例外が漏れる）。
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            dir=os.path.dirname(path) or ".", prefix=".tmp_tags_", suffix=".tmp"
-        )
-        with os.fdopen(fd, "w", encoding="utf-8") as fp:
-            json.dump(overrides, fp, ensure_ascii=False, indent=2)
-            fp.write("\n")
-        os.replace(tmp, path)
+        json_store.save_json_atomic(path, overrides)
     except Exception as exc:
         # OSError 以外（型違いの json 化など）も握る。公開操作から漏らさない。
         message = f"Failed to write {TAGS_JSON}: {exc}"
         print(message)
         logger.error(message)
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
         return False
 
     message = f"Saved {TAGS_JSON} ({len(overrides)} entries)."

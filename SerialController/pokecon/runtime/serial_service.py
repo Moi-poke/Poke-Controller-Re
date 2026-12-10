@@ -38,12 +38,12 @@ from loguru import logger
 from pokecon.domain import transport
 from pokecon.domain.Keys import KeyPress
 from pokecon.domain.connection_state import ConnectionPhase, ConnectionSnapshot
-from pokecon.domain.procon_color import is_bcon_transport
 from pokecon.domain.serial.arbitration import (
     list_arbitration_modes,
     resolve_arbitration_mode,
 )
 from pokecon.domain.serial.sender import Sender
+from pokecon.domain.transport.base import is_bcon_transport
 from pokecon.domain.transport.bcon_protocol import (
     BAUD_TABLE,
     T_CONTROLLER_INFO,
@@ -1348,12 +1348,16 @@ class SerialService(ManualInputMixin):
             return {}
 
     def _unwrap_run_rows(self) -> None:
-        """ワイヤ記録の包みを外す。無ければ何もしない。"""
+        """ワイヤ記録のフックを外す。無ければ何もしない。"""
         transport = self._run_transport
         self._run_transport = None
         if transport is None:
             return
         try:
+            set_tap = getattr(transport, "set_wire_tap", None)
+            if callable(set_tap):
+                set_tap(None)
+                return
             instance = getattr(transport, "__dict__", None)
             if isinstance(instance, dict):
                 instance.pop("send_row", None)
@@ -1408,18 +1412,30 @@ class SerialService(ManualInputMixin):
                     )
                     writer = csv.writer(handle)
                     writer.writerow(["t", "line"])
-                    orig = transport.send_row
+                    set_tap = getattr(transport, "set_wire_tap", None)
+                    if callable(set_tap):
+                        set_tap(
+                            lambda started, row, _w=writer, _h=handle: (
+                                self._record_wire_row(_w, _h, started, row)
+                            )
+                        )
+                    else:
+                        orig = transport.send_row
 
-                    def _rec(
-                        row: str, measure_perf: bool = True, _o: Any = orig
-                    ) -> Any:
-                        started = time.perf_counter()
-                        try:
-                            return _o(row, measure_perf)
-                        finally:
-                            self._record_wire_row(writer, handle, started, row)
+                        def _rec(
+                            row: str,
+                            measure_perf: bool = True,
+                            _o: Any = orig,
+                            _w: Any = writer,
+                            _h: Any = handle,
+                        ) -> Any:
+                            started = time.perf_counter()
+                            try:
+                                return _o(row, measure_perf)
+                            finally:
+                                self._record_wire_row(_w, _h, started, row)
 
-                    transport.send_row = _rec
+                        transport.send_row = _rec
                     self._run_file = handle
                     self._run_writer = writer
                     self._run_transport = transport
@@ -1440,11 +1456,14 @@ class SerialService(ManualInputMixin):
                             logger.debug("記録ファイルを閉じられません", exc_info=True)
                         self._run_file = None
                         self._run_writer = None
-                    # 差し替えだけ済んでいた場合は包みを外す（走行のたびに
-                    # 包みが重なるのを防ぐ）。
-                    instance = getattr(transport, "__dict__", None)
-                    if isinstance(instance, dict):
-                        instance.pop("send_row", None)
+                    # フック登録だけ済んでいた場合は外す。
+                    set_tap = getattr(transport, "set_wire_tap", None)
+                    if callable(set_tap):
+                        set_tap(None)
+                    else:
+                        instance = getattr(transport, "__dict__", None)
+                        if isinstance(instance, dict):
+                            instance.pop("send_row", None)
             self._run_active = True
             logger.info(
                 run_journal.format_run_start(

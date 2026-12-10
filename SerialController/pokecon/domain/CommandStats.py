@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from datetime import datetime
 
 from loguru import logger
+from pokecon.domain import json_store
 
 STATS_JSON = "Commands/command_stats.json"
 
@@ -50,10 +50,7 @@ def pathFor(profile: str = "") -> str:
     すると、プロファイルを増やしたときにどちらが対応しているのか
     分からなくなる。profile が空なら従来どおりのパスを返す。
     """
-    if not profile:
-        return STATS_JSON
-    root, ext = os.path.splitext(STATS_JSON)
-    return f"{root}.{profile}{ext}"
+    return json_store.profile_path(STATS_JSON, profile)
 
 
 def load(profile: str = "") -> dict[str, dict]:
@@ -98,14 +95,8 @@ def save(stats: dict[str, dict], profile: str = "") -> bool:
     という壊れ方を避けるため。
     """
     path = pathFor(profile)
-    directory = os.path.dirname(path)
     try:
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=directory or ".", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as fp:
-            json.dump(stats, fp, ensure_ascii=False, indent=2)
-        os.replace(tmp, path)
+        json_store.save_json_atomic(path, stats)
     except OSError as e:
         logger.warning(f"使用履歴を保存できませんでした: {e}")
         return False

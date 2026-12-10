@@ -210,8 +210,10 @@ class PokeKeycon:
         master: tk.Misc | None = None,
         profile: str = "",
         on_saved: Callable[[], None] | None = None,
+        inbox: Any = None,
     ) -> None:
         self.master = master
+        self._inbox = inbox
         self.settings = GuiSettings(profile)
         # 保存直後に生きている実体へ読み直させる合図。無ければ何もしない。
         # Window/tkinter には触らない素の呼び出しに限る。
@@ -451,6 +453,9 @@ class PokeKeycon:
         if text in BLOCKED_KEYS:
             # Tab / Esc / Enter は画面操作に使うので割り当てさせない
             logger.debug(f"割り当てできないキーです: {text}")
+            return
+        if self._inbox is not None:
+            self._inbox.post(lambda: self._assign_guarded(item, text))
             return
         try:
             self.kc.after(0, lambda: self._assign_guarded(item, text))

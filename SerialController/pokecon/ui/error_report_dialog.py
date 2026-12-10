@@ -160,7 +160,12 @@ def open_error_report(
     _open_win = win
 
 
-def install_hooks(root: tk.Misc, provider: Callable[[], dict[str, str]]) -> None:
+def install_hooks(
+    root: tk.Misc,
+    provider: Callable[[], dict[str, str]],
+    *,
+    inbox: Any = None,
+) -> None:
     """未捕捉の例外を報告窓へ回す。登録は何度でも安全にする。
 
     provider は app_version / os_name / python_version / profile /
@@ -168,6 +173,12 @@ def install_hooks(root: tk.Misc, provider: Callable[[], dict[str, str]]) -> None
     ワーカー内の例外は従来どおり各所が握ってファイルへ書くため、
     ここでは未捕捉（GUI スレッド等）だけを扱う。
     """
+
+    def _schedule_ui(fn: Callable[[], None]) -> None:
+        if inbox is not None and hasattr(inbox, "post"):
+            inbox.post(fn)
+            return
+        root.after(0, fn)
 
     def show_later(error_text: str) -> None:
         try:
@@ -193,7 +204,7 @@ def install_hooks(root: tk.Misc, provider: Callable[[], dict[str, str]]) -> None
                 logger.error(traceback.format_exc())
 
         try:
-            root.after(0, show)
+            _schedule_ui(show)
         except Exception:
             logger.error(traceback.format_exc())
 
@@ -224,7 +235,7 @@ def install_hooks(root: tk.Misc, provider: Callable[[], dict[str, str]]) -> None
             show_later(text)
             return
         try:
-            root.after(0, lambda: show_later(text))
+            _schedule_ui(lambda: show_later(text))
         except Exception:
             logger.error(traceback.format_exc())
 

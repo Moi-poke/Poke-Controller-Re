@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from loguru import logger
+from pokecon.domain import json_store
 
 HISTORY_JSON = "Commands/command_history.json"
 
@@ -110,10 +110,7 @@ def path_for(profile: str = "") -> str:
     CommandStats.pathFor と同じ規則にする。片方だけ別の規則にすると、
     プロファイルを増やしたときにどちらが対応しているのか分からなくなる。
     """
-    if not profile:
-        return HISTORY_JSON
-    root, ext = os.path.splitext(HISTORY_JSON)
-    return f"{root}.{profile}{ext}"
+    return json_store.profile_path(HISTORY_JSON, profile)
 
 
 def load(profile: str = "") -> list[HistoryEntry]:
@@ -166,19 +163,8 @@ def save(entries: list[HistoryEntry], profile: str = "") -> bool:
     する。書いている途中で落ちても元のファイルが半端にならないため。
     """
     path = path_for(profile)
-    directory = os.path.dirname(path)
     try:
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=directory or ".", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as fp:
-            json.dump(
-                [entry.to_dict() for entry in entries],
-                fp,
-                ensure_ascii=False,
-                indent=2,
-            )
-        os.replace(tmp, path)
+        json_store.save_json_atomic(path, [entry.to_dict() for entry in entries])
     except OSError as e:
         logger.warning(f"実行履歴を保存できませんでした: {e}")
         return False

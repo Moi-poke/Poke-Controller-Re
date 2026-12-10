@@ -974,7 +974,7 @@ def main(argv: list[str] | None = None) -> None:
                 "transport": transport,
             }
 
-        error_report_dialog.install_hooks(app.root, _report_info)
+        error_report_dialog.install_hooks(app.root, _report_info, inbox=app.inbox)
     except Exception:
         logger.warning("エラー報告フックを登録できませんでした")
 

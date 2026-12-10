@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from pokecon.domain.procon_color import is_bcon_transport
+from pokecon.domain.transport.base import is_bcon_transport
 
 
 def connect_bcon(

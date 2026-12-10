@@ -23,9 +23,16 @@ add_listener の既定は「繋げなかった」(False):
 from __future__ import annotations
 
 import abc
+import functools
 import inspect
+import threading
+import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
+
+# send_row のワイヤ記録フックが super().send_row() 等で二重発火するのを防ぐ
+# スレッドローカル状態。通常時（_wire_tap is None）は参照すらされない。
+_WIRE_TAP_STATE = threading.local()
 
 # Transport が受け取れる入力の形式。代表値はこの 1 箇所にのみ定義する。
 # 新しい接続方式が出てきてもここへ定数を足す必要は無い。未知の capability
@@ -54,6 +61,44 @@ class Transport(abc.ABC):
     # 将来の方式は独自の capability 名を持てる。未知値は Sender が
     # legacy 等価として扱う（同期 send_row、worker なし）。
     capability = LEGACY_ROW
+    # 走行記録（CSV ワイヤログ）用の送出フック。set_wire_tap() で付け外しする。
+    _wire_tap: Callable[[float, str], None] | None = None
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        raw_send = cls.__dict__.get("send_row")
+        if (
+            raw_send is not None
+            and callable(raw_send)
+            and not getattr(raw_send, "_wire_tap_wrapped", False)
+            and not getattr(raw_send, "__isabstractmethod__", False)
+        ):
+
+            @functools.wraps(raw_send)
+            def _send_row_with_tap(
+                self: Transport, row: str, measure_perf: bool = True
+            ) -> Any:
+                tap = self._wire_tap
+                if tap is None or getattr(_WIRE_TAP_STATE, "active", False):
+                    return raw_send(self, row, measure_perf)
+                _WIRE_TAP_STATE.active = True
+                started = time.perf_counter()
+                try:
+                    return raw_send(self, row, measure_perf)
+                finally:
+                    _WIRE_TAP_STATE.active = False
+                    tap(started, row)
+
+            _send_row_with_tap._wire_tap_wrapped = True  # type: ignore[attr-defined]
+            cls.send_row = _send_row_with_tap  # type: ignore[method-assign]
+
+    def set_wire_tap(self, tap: Callable[[float, str], None] | None) -> None:
+        """送出1行ごとの記録フックを設定する（None で解除）。
+
+        インスタンスの send_row を実行時モンキーパッチせずに走行 CSV を
+        記録するための公式フック。
+        """
+        self._wire_tap = tap
 
     def open(
         self,
@@ -194,3 +239,42 @@ class Transport(abc.ABC):
 
     def stop_rx_pump(self) -> None:
         """読みポンプを止める。既定は何もしない。"""
+
+
+@runtime_checkable
+class RawSerialCapable(Protocol):
+    """生のシリアルオブジェクトを露出できる Transport 契約。"""
+
+    def get_raw_serial(self) -> Any: ...
+
+
+@runtime_checkable
+class TextRxCapable(Protocol):
+    """テキスト 1 行単位の受信購読・前方一致待機を提供する Transport 契約。"""
+
+    def subscribe_rx(self, func: Callable[[str], None]) -> Callable[[], None]: ...
+    def wait_rx(self, prefixes: Any, timeout: float = 0.5) -> str | None: ...
+    def start_rx_pump(self) -> bool: ...
+    def stop_rx_pump(self) -> None: ...
+
+
+@runtime_checkable
+class BconProtocol(Protocol):
+    """BCON バイナリ通信 Transport が提供する拡張契約。"""
+
+    capability: str
+
+    def send_config(self, type_: int, payload: bytes) -> bool: ...
+    def request_status(self, timeout: float = 1.0) -> Any: ...
+
+
+def is_bcon_transport(transport: Any) -> bool:
+    """bcon の運搬器か。bcon 以外には CONFIG を送らないための門。"""
+    if transport is None:
+        return False
+    try:
+        if getattr(transport, "name", "") == "bcon":
+            return True
+        return getattr(transport, "capability", "") == BCON_STATE
+    except Exception:
+        return False
