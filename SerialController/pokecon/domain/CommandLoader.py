@@ -63,7 +63,10 @@ class CommandLoader:
                 [
                     c
                     for c in util.getClassesInModule(mod)
-                    if issubclass(c, self.base_type) and hasattr(c, "NAME") and c.NAME
+                    if c.__module__ == mod.__name__
+                    and issubclass(c, self.base_type)
+                    and hasattr(c, "NAME")
+                    and c.NAME
                 ]
             )
 

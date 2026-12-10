@@ -14,13 +14,45 @@ import time
 import traceback
 import wave
 from collections.abc import Callable
+from functools import lru_cache
 from os import path
 from typing import Any
 
 import numpy as np
 from loguru import logger
 from pokecon.domain import audio_dsp
+from pokecon.domain.recovery import RecoverableError, RecoveryAdvice
 from pokecon.paths import BASE_DIR
+
+
+class AudioUnavailableError(RecoverableError, RuntimeError):
+    """音声入力デバイスが未接続または停止している場合の回復可能例外。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(
+            message,
+            RecoveryAdvice(
+                title="音声を取得できません",
+                detail=message,
+                hint="音声入力デバイスの接続と選択を確認して再試行してください。",
+                auto_attempts=1,
+            ),
+        )
+
+
+@lru_cache(maxsize=64)
+def _load_wav_cached(filespec: str, mtime_ns: int) -> tuple[np.ndarray, int]:
+    """mtime_ns 付きでテンプレート WAV をキャッシュ読み込みする。"""
+    _ = mtime_ns
+    return audio_dsp.load_wav_mono(filespec)
+
+
+def _load_template_wav(filespec: str) -> tuple[np.ndarray, int]:
+    try:
+        mtime_ns = os.stat(filespec).st_mtime_ns
+    except OSError:
+        return audio_dsp.load_wav_mono(filespec)
+    return _load_wav_cached(filespec, mtime_ns)
 
 # テンプレートwavの既定の置き場所（画像の Template/ に対応）。
 # SerialController/Template/audio/<pack>/*.wav の規約。
@@ -69,13 +101,15 @@ class AudioMixin:
             )
 
     def _readWindowOrRaise(self, seconds: float) -> np.ndarray:
-        """直近の録音窓を返す。取れなければ RuntimeError にする。"""
+        """直近の録音窓を返す。取れなければ AudioUnavailableError にする。"""
         audio = getattr(self, "audio", None)
         if audio is None:
-            raise RuntimeError("音声源が割り当てられていません。")
+            raise AudioUnavailableError("音声源が割り当てられていません。")
         window = audio.readWindow(seconds)
         if window is None or getattr(window, "size", 0) == 0:
-            raise RuntimeError("音声を取得できません（未接続 / デバイス停止）。")
+            raise AudioUnavailableError(
+                "音声を取得できません（未接続 / デバイス停止）。"
+            )
         return window
 
     def isTonePresent(
@@ -123,7 +157,7 @@ class AudioMixin:
         """登録音に近ければ True（正規化相互相関）。"""
         filespec = _get_audio_filespec(template_wav)
         try:
-            template, rate = audio_dsp.load_wav_mono(filespec)
+            template, rate = _load_template_wav(filespec)
         except ValueError as e:
             raise RuntimeError(str(e)) from e
         window = self._readWindowOrRaise(window_s)
@@ -141,7 +175,7 @@ class AudioMixin:
         """登録音が鳴るまで待つ。鳴れば True、時間切れは False。"""
         filespec = _get_audio_filespec(template_wav)
         try:
-            template, rate = audio_dsp.load_wav_mono(filespec)
+            template, rate = _load_template_wav(filespec)
         except ValueError as e:
             raise RuntimeError(str(e)) from e
         expired = self._deadline(timeout)

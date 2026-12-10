@@ -23,21 +23,33 @@ from typing import Any
 
 import numpy as np
 from loguru import logger
-from pokecon.domain import audio_dsp
+from pokecon.domain.audio_devices import (
+    AUDIO_CHANNELS as AUDIO_CHANNELS,
+    AUDIO_CHUNK as AUDIO_CHUNK,
+    AUDIO_LATENCY as AUDIO_LATENCY,
+    AUDIO_RATE as AUDIO_RATE,
+    _GUESS_STOPWORDS as _GUESS_STOPWORDS,
+    _device_entries_sd as _device_entries_sd,
+    _device_names as _device_names,
+    _guess_tokens as _guess_tokens,
+    _import_sounddevice as _import_sounddevice,
+    audio_available as audio_available,
+    device_entries as device_entries,
+    display_entries as display_entries,
+    display_for as display_for,
+    format_display as format_display,
+    guess_capture_input as guess_capture_input,
+    list_input_devices as list_input_devices,
+    list_output_devices as list_output_devices,
+    native_rate as native_rate,
+    parse_display as parse_display,
+    probe_details as probe_details,
+    probe_openable as probe_openable,
+    resolve_device as resolve_device,
+)
 from scipy.signal import resample_poly
 
-# 録音・検知の基準。audio_dsp.SAMPLE_RATE をそのまま使う。
-# 別々の数値で持つと乖離する（検知の前提が崩れる）ため参照で揃える。
-# デバイス自レート（48kHz等）で開いた場合も、内部はこのレートへ直して扱う。
-AUDIO_RATE = audio_dsp.SAMPLE_RATE
-AUDIO_CHANNELS = 1
-# 1チャンクの秒数。1024（23ms）から512（12ms）へ縮めた。
-# CABLEループバック実測：latency low＋512で片道約105ms・欠落0.2%。
-# 256以下は改善が頭打ち（出力側の素遅延が支配的）のため採らない。
-AUDIO_CHUNK = 512
-# ストリームの遅延指定。'low' で出力186ms→93msを確認（同上実測）。
-# 開けない機種では open 失敗として扱われ、従来通り False＋ログに落ちる。
-AUDIO_LATENCY = "low"
+JITTER_CHUNKS = 12
 
 
 def _resample_factors(src_rate: int, dst_rate: int) -> tuple[int, int]:
@@ -81,254 +93,6 @@ def to_device(
         padded[: out.size] = out
         return padded
     return out
-
-
-def native_rate(sd: Any, want_input: bool, index: int | None) -> int:
-    """デバイスの自レート。分からなければ内部レートへ落とす。"""
-    try:
-        if index is None:
-            default = sd.default.device
-            index = default[0] if want_input else default[1]
-        index = int(index)
-        if index < 0:
-            return AUDIO_RATE
-        rate = int(float(sd.query_devices()[index].get("default_samplerate") or 0))
-        if rate > 0:
-            return rate
-    except Exception:
-        pass
-    return AUDIO_RATE
-
-
-# モニターのジッタ吸収段数。入出力は別クロックで回るため、深さ1では
-# 位相ずれのたびに無音が入る（実測で出力の約50%が欠落）。12段で
-# 約139ms（512×12/44100）の遅延と引き換えに欠落を吸収する。
-# 6段なら約70msだが余裕が半分になる。既定12のまま置く。
-JITTER_CHUNKS = 12
-
-
-def _import_sounddevice() -> Any | None:
-    """sounddevice を読む。無い・壊れている環境では None。"""
-    try:
-        import sounddevice as sd
-
-        return sd
-    except Exception as e:
-        logger.debug(f"音声機能は無効です（sounddevice: {e}）")
-        return None
-
-
-def audio_available() -> bool:
-    """音声I/Oが使えるか。バックエンドの有無だけを見る。"""
-    return _import_sounddevice() is not None
-
-
-def _device_names(want_input: bool) -> list[str]:
-    """入力／出力に出せるデバイス名の一覧。失敗時は空リスト。"""
-    return [name for _, name in device_entries(want_input)]
-
-
-def device_entries(want_input: bool) -> list[tuple[int, str]]:
-    """(番号, 名前) の一覧。番号は sounddevice のデバイス番号そのもの。
-
-    同名デバイスが複数ある（USBオーディオの重複登録等）ため、名前だけでは
-    一意に選べない。設定には番号を保存し、表示は "番号: 名前" にする。
-    """
-    sd = _import_sounddevice()
-    if sd is None:
-        return []
-    return _device_entries_sd(sd, want_input)
-
-
-def _device_entries_sd(sd: Any, want_input: bool) -> list[tuple[int, str]]:
-    """指定バックエンドから (番号, 名前) を集める。失敗時は空リスト。"""
-    try:
-        devices = sd.query_devices()
-    except Exception as e:
-        logger.warning(f"音声デバイスを列挙できません: {e}")
-        return []
-    found = []
-    for index, dev in enumerate(devices):
-        try:
-            channels = (
-                dev["max_input_channels"] if want_input else dev["max_output_channels"]
-            )
-            if int(channels or 0) > 0:
-                found.append((index, str(dev["name"])))
-        except (KeyError, TypeError, ValueError):
-            continue
-    return found
-
-
-def format_display(index: int, name: str, est_ms: float = -1.0) -> str:
-    """選択欄の表示名。推定遅延が分かれば "番号: 名前 [est. XXms]"。"""
-    base = f"{index}: {name}"
-    if est_ms is None or est_ms < 0:
-        return base
-    return f"{base} [est. {int(round(est_ms))}ms]"
-
-
-def display_entries(entries: list[tuple[int, str]]) -> list[str]:
-    """選択欄の表示名（"番号: 名前"）。番号で同名を区別する。"""
-    return [format_display(index, name) for index, name in entries]
-
-
-def parse_display(text: str) -> int | None:
-    """表示名から番号を取り出す。形が違えば None。"""
-    head, sep, _ = str(text).partition(":")
-    if not sep:
-        return None
-    try:
-        return int(head.strip())
-    except ValueError:
-        return None
-
-
-def display_for(want_input: bool, spec: str | int | None) -> str:
-    """設定値に対応する表示名。見つからなければ設定値そのまま。"""
-    if spec is None:
-        return ""
-    text = str(spec).strip()
-    if not text:
-        return ""
-    for index, name in device_entries(want_input):
-        if text == str(index) or text == name:
-            return f"{index}: {name}"
-    return text
-
-
-# カメラ名との照合で落とす汎用語（これだけでは機種を特定できない）。
-_GUESS_STOPWORDS = frozenset(
-    {
-        "usb",
-        "video",
-        "camera",
-        "audio",
-        "device",
-        "devices",
-        "microphone",
-        "speaker",
-        "input",
-        "output",
-        "hd",
-        "the",
-        "and",
-        "or",
-    }
-)
-
-
-def _guess_tokens(text: str) -> set[str]:
-    """照合用の語集合。小文字化・3文字以上・汎用語除外。"""
-    import re
-
-    return {
-        token
-        for token in re.split(r"[^0-9a-z]+", str(text).lower())
-        if len(token) >= 3 and token not in _GUESS_STOPWORDS
-    }
-
-
-def guess_capture_input(camera_name: str, entries: list[tuple[int, str]]) -> int | None:
-    """カメラ名から取込口（キャプチャボード音声）の番号を推定する。
-
-    ゲーム音はキャプチャボードからしか取れないため、入力は実質固定。
-    映像デバイス名と音声デバイス名の語の重なりで探す。2語以上一致の
-    最良を返し、なければ None（既定の入力へ落とす）。
-    """
-    wanted = _guess_tokens(camera_name)
-    if not wanted:
-        return None
-    best: int | None = None
-    best_score = 1
-    for index, name in entries:
-        score = len(wanted & _guess_tokens(name))
-        if score > best_score:
-            best_score = score
-            best = index
-    return best
-
-
-def probe_details(want_input: bool) -> list[tuple[int, str, float]]:
-    """開ける (番号, 名前, 推定遅延ms) だけを返す。重いので裏で回すこと。
-
-    自レートで試し開きし、そのときの stream.latency を推定遅延にする。
-    48kHz専用機も自レートで開ければ候補に入る。WDM-KS等の非対応は落とす。
-    """
-    sd = _import_sounddevice()
-    if sd is None:
-        return []
-    found: list[tuple[int, str, float]] = []
-    for index, name in _device_entries_sd(sd, want_input):
-        try:
-            # 運用時と同じ条件で試す（不一致だと「開ける」と出た物が
-            # 実際には開けない逆も起きる）。
-            rate = native_rate(sd, want_input, index)
-            params = {
-                "samplerate": rate,
-                "channels": AUDIO_CHANNELS,
-                "dtype": "float32",
-                "blocksize": AUDIO_CHUNK,
-                "device": index,
-                "latency": AUDIO_LATENCY,
-            }
-            if want_input:
-                stream = sd.InputStream(**params)
-            else:
-                stream = sd.OutputStream(**params)
-            try:
-                est_ms: float = round(float(stream.latency) * 1000.0)
-            except Exception:
-                est_ms = -1.0
-            try:
-                stream.close()
-            except Exception:
-                pass
-            found.append((index, name, est_ms))
-        except Exception as e:
-            logger.debug(f"音声デバイスを使えません [{index}]{name}: {e}")
-    return found
-
-
-def probe_openable(want_input: bool) -> list[tuple[int, str]]:
-    """実際に開ける (番号, 名前) だけを返す。重いので裏で回すこと。"""
-    return [(index, name) for index, name, _ in probe_details(want_input)]
-
-
-def resolve_device(want_input: bool, spec: str | int | None) -> int | str | None:
-    """設定値を open に渡せる形へ直す。空は既定（None）。
-
-    番号はそのまま通す（open時に検証）。名前は番号へ一本化して
-    同名重複の曖昧さを潰す。表示名（"番号: 名前 [est. XXms]"）の
-    まま保存された旧設定は番号へ戻す。未知の名前はそのまま渡し、
-    open時の成否に任せる（旧設定の後方互換）。
-    """
-    if spec is None:
-        return None
-    if isinstance(spec, int):
-        return spec
-    text = str(spec).strip()
-    if not text:
-        return None
-    if text.isdigit():
-        return int(text)
-    parsed = parse_display(text)
-    if parsed is not None:
-        return parsed
-    for index, name in device_entries(want_input):
-        if name == text:
-            return index
-    return text
-
-
-def list_input_devices() -> list[str]:
-    """録音に使えるデバイス名の一覧。"""
-    return _device_names(True)
-
-
-def list_output_devices() -> list[str]:
-    """再生に使えるデバイス名の一覧。"""
-    return _device_names(False)
 
 
 def apply_volume(frames: np.ndarray, volume: float) -> np.ndarray:
