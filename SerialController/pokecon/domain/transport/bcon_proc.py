@@ -869,10 +869,12 @@ class BconProcTransport(BconProcImuMixin, Transport):
         return self._rpc_bool("set_baud_index", (index, timeout), timeout)
 
     def set_wired_mode(self, enable: bool, timeout: float = 1.0) -> bool:
-        return self._rpc_bool("set_wired_mode", (enable, timeout), timeout)
+        rpc_timeout = max(1.0, float(timeout) if isinstance(timeout, (int, float)) else 1.0) + _baud_hunt_rpc_timeout(None, 0.5) + 1.5
+        return self._rpc_bool("set_wired_mode", (enable, timeout), rpc_timeout)
 
     def set_emulate_mode(self, role: int, timeout: float = 1.0) -> bool:
-        return self._rpc_bool("set_emulate_mode", (role, timeout), timeout)
+        rpc_timeout = max(1.0, float(timeout) if isinstance(timeout, (int, float)) else 1.0) + _baud_hunt_rpc_timeout(None, 0.5) + 1.5
+        return self._rpc_bool("set_emulate_mode", (role, timeout), rpc_timeout)
 
     def send_beacon(self, timeout: float = 2.0) -> dict[str, int] | None:
         return self._rpc_optional_dict("send_beacon", (timeout,), timeout)

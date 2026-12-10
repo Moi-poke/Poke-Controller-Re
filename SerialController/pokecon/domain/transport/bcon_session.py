@@ -48,6 +48,9 @@ HUNT_UPGRADE_CONFIRM_S = 0.5
 
 # EMULATE_MODE の役割番号。0=Pro Controller・1=Joy-Con (L)・2=Joy-Con (R)。
 EMULATE_ROLE_NAMES = ("Pro Controller", "Joy-Con (L)", "Joy-Con (R)")
+_STATUS_FLAG_WIRED = 0x20
+# FW v0.15 等の即時 STATUS なし再起動（約500ms後）後にボーハントを始めるまでの待機。
+_REBOOT_SETTLE_S = 0.6
 
 
 class BconSessionMixin:
@@ -729,22 +732,88 @@ class BconSessionMixin:
             return False
         return True
 
+    def _run_reboot_mode_command(
+        self,
+        *,
+        frame_type: int,
+        payload: bytes,
+        row_note: str,
+        timeout: float,
+        not_ready_action: str,
+        send_fail_msg: str,
+        timeout_label: str,
+        expected_wired: bool | None = None,
+    ) -> tuple[bool, bool]:
+        """再起動を伴うモード切替コマンドを実行する。
+
+        Returns:
+            (ok, recovered):
+                ok: 切替が受理または再起動後の状態確認で完了したか。
+                recovered: FW の無応答再起動後にボーハントで再同期済みか。
+        """
+        limit = parse_clamped_timeout(
+            timeout,
+            nan_value=1.0,
+            min_s=0.1,
+            max_s=5.0,
+            fallback=1.0,
+        )
+        assert limit is not None
+        if not self._ensure_rx_ready(not_ready_action):
+            return False, False
+        sent_ok, frame = self._send_and_wait_frame(
+            (T_STATUS,), frame_type, payload, row_note, limit
+        )
+        if not sent_ok:
+            self._gui(send_fail_msg, False)
+            return False, False
+        if frame is not None:
+            # 即時 STATUS が返った場合も約500ms後に自発再起動するため、
+            # 既存の HELLO 状態は無効化しておく。
+            with self._lock:
+                self._hello_established = False
+            return True, False
+        # FW v0.15 等は即時 STATUS を返さず約500ms後に自発再起動する。
+        # 再起動完了を待って baud_hunt（_prime_hunt 込み）で再同期を確認する。
+        self._logger.debug(
+            f"{row_note}: 即時STATUS未受信({limit:.1f}s)。無応答再起動後の復帰を確認します。"
+        )
+        with self._lock:
+            self._hello_established = False
+        time.sleep(_REBOOT_SETTLE_S)
+        rate = self.baud_hunt()
+        if rate is not None:
+            st = self.request_status(timeout=0.5, quiet=True)
+            if expected_wired is None:
+                return True, True
+            if (
+                st is not None
+                and bool(int(st.get("flags", 0)) & _STATUS_FLAG_WIRED) == expected_wired
+            ):
+                return True, True
+        self._gui(f"{timeout_label}({limit:.1f}s)。", False)
+        return False, False
+
     def set_wired_mode(self, enable: bool, timeout: float = 1.0) -> bool:
         """WIRED_MODEを切り替える。失敗はFalse＋可視log。"""
         try:
             flag = bool(enable)
-            if not self._run_status_command(
+            mode_label = "有線" if flag else "無線"
+            ok, recovered = self._run_reboot_mode_command(
                 frame_type=T_WIRED_MODE,
                 payload=bytes([0x01 if flag else 0x00]),
                 row_note="bcon:WIRED_MODE",
                 timeout=timeout,
-                default_timeout=1.0,
-                not_ready_action="有線切替しません",
-                send_fail_msg="bconの有線切替送出に失敗しました。",
-                timeout_label="bconの有線切替応答が来ませんでした",
-            ):
+                not_ready_action=f"{mode_label}切替しません",
+                send_fail_msg=f"bconの{mode_label}切替送出に失敗しました。",
+                timeout_label=f"bconの{mode_label}切替応答が来ませんでした",
+                expected_wired=flag,
+            )
+            if not ok:
                 return False
-            if flag:
+            if recovered:
+                note = f"bconを{mode_label}へ切替えました（再起動後の復帰を確認）。"
+            elif flag:
                 note = (
                     "bconを有線へ切替えました。Flash保存・約500ms後自発再起動"
                     "します。再起動中のSTATE送出は止め、復帰後に再HELLOから"
@@ -757,7 +826,7 @@ class BconSessionMixin:
                     "します。再起動中のSTATE送出は止め、復帰後に再HELLOから"
                     "やり直してください。復帰後はCAPTURE/BEACONが使えます。"
                 )
-            self._gui(note, False)
+            self._gui(note, False, info=recovered)
             return True
         except Exception as e:
             self._logger.debug(f"set_wired_modeで例外: {e!r}", exc_info=True)
@@ -773,24 +842,27 @@ class BconSessionMixin:
             if role_value not in (0, 1, 2):
                 self._gui(f"bconの種別切替は0-2で指定してください: {role!r}", False)
                 return False
-            if not self._run_status_command(
+            ok, recovered = self._run_reboot_mode_command(
                 frame_type=T_EMULATE_MODE,
                 payload=bytes([role_value]),
                 row_note="bcon:EMULATE_MODE",
                 timeout=timeout,
-                default_timeout=1.0,
                 not_ready_action="種別切替しません",
                 send_fail_msg="bconの種別切替送出に失敗しました。",
                 timeout_label="bconの種別切替応答が来ませんでした",
-            ):
+            )
+            if not ok:
                 return False
             name = EMULATE_ROLE_NAMES[role_value]
-            note = (
-                f"bconを{name}へ切替えました。Flash保存・約500ms後自発再起動"
-                "します。再起動中のSTATE送出は止め、復帰後に再HELLOから"
-                "やり直してください。"
-            )
-            self._gui(note, False)
+            if recovered:
+                note = f"bconを{name}へ切替えました（再起動後の復帰を確認）。"
+            else:
+                note = (
+                    f"bconを{name}へ切替えました。Flash保存・約500ms後自発再起動"
+                    "します。再起動中のSTATE送出は止め、復帰後に再HELLOから"
+                    "やり直してください。"
+                )
+            self._gui(note, False, info=recovered)
             return True
         except Exception as e:
             self._logger.debug(f"set_emulate_modeで例外: {e!r}", exc_info=True)

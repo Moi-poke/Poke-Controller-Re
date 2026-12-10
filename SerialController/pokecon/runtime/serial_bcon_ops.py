@@ -8,6 +8,7 @@ BCON プロトコル固有の非同期接続操作を SerialService から分離
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -355,6 +356,22 @@ class BconConnectionMixin:
             if not self._current(generation):
                 return
             if restart and ok:
+                if not bootloader and target.is_open():
+                    if self._hello_already_confirmed(target):
+                        if self._establish_bcon(
+                            generation, target, sender, reuse_hello=True
+                        ):
+                            return
+                    else:
+                        time.sleep(1.2)
+                        if not self._current(generation):
+                            return
+                        if target.is_open() and self._establish_bcon(
+                            generation, target, sender, discover=True
+                        ):
+                            return
+                if not self._current(generation):
+                    return
                 message = (
                     "ファームウェア書込み後に『更新』→『接続』を行ってください。"
                     if bootloader
@@ -368,7 +385,7 @@ class BconConnectionMixin:
             elif not ok:
                 self._connection_log(generation, f"{label} に失敗しました。")
                 if restart and target.is_open():
-                    self._establish_bcon(generation, target, sender)
+                    self._establish_bcon(generation, target, sender, discover=True)
                 elif not target.is_open():
                     self._clear_connection(
                         generation, "failed", "接続が閉じられました。"

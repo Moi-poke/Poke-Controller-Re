@@ -1051,3 +1051,74 @@ def test_bcon_set_emulate_mode_notes_reboot():
         stop.set()
         worker.join(1.0)
         made.stop_rx_pump()
+
+
+def test_bcon_set_wired_mode_recovers_after_silent_reboot(monkeypatch):
+    from pokecon.domain.transport import BconTransport, bcon_session
+    from pokecon.domain.transport.bcon_protocol import (
+        T_HELLO,
+        T_HELLO_ACK,
+        T_STATUS,
+        T_STATUS_REQ,
+        T_WIRED_MODE,
+        frame_build,
+    )
+
+    monkeypatch.setattr(bcon_session, "_REBOOT_SETTLE_S", 0.01)
+    made = BconTransport()
+    ser = _make_scripted_ser()
+    made.ser = ser
+    made.start_rx_pump()
+    stop = threading.Event()
+    wired_seen = threading.Event()
+
+    def _responder() -> None:
+        seen = 0
+        seq = 0x10
+        while not stop.is_set():
+            with ser._lock:
+                pending = list(ser.written)
+            for frame in pending[seen:]:
+                seen += 1
+                if len(frame) < 2 or frame[0] != 0xAB:
+                    continue
+                if frame[1] == T_WIRED_MODE:
+                    # FW v0.15: 即時 STATUS を返さず再起動する。
+                    wired_seen.set()
+                elif wired_seen.is_set() and frame[1] == T_HELLO:
+                    seq = (seq + 1) & 0xFF
+                    ser.feed(frame_build(T_HELLO_ACK, bytes([4, 0, 15, 0]), seq))
+                elif wired_seen.is_set() and frame[1] == T_STATUS_REQ:
+                    seq = (seq + 1) & 0xFF
+                    # flags=0xC7 (bit5=0 -> 無線)
+                    status = bytes([0xC7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+                    ser.feed(frame_build(T_STATUS, status, seq))
+            time.sleep(0.002)
+
+    worker = threading.Thread(target=_responder, daemon=True)
+    worker.start()
+    try:
+        assert made.set_wired_mode(False, timeout=0.1) is True
+        assert made.hello_established() is True
+    finally:
+        stop.set()
+        worker.join(1.0)
+        made.stop_rx_pump()
+
+
+def test_bcon_set_wired_mode_wireless_timeout_label(monkeypatch):
+    from pokecon.domain.transport import BconTransport, bcon_session
+
+    monkeypatch.setattr(bcon_session, "_REBOOT_SETTLE_S", 0.0)
+    messages: list[str] = []
+    made = BconTransport()
+    ser = _make_scripted_ser()
+    made.ser = ser
+    made.start_rx_pump()
+    monkeypatch.setattr(made, "baud_hunt", lambda *_a, **_kw: None)
+    monkeypatch.setattr(made, "_gui", lambda msg, *_a, **_kw: messages.append(msg))
+    try:
+        assert made.set_wired_mode(False, timeout=0.1) is False
+        assert any("無線切替応答が来ませんでした" in m for m in messages)
+    finally:
+        made.stop_rx_pump()
