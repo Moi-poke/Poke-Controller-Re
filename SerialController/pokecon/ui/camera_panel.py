@@ -32,6 +32,7 @@ from pokecon.domain.display_mode import (
 from pokecon.domain.dshow_devices import list_video_input_devices
 from pokecon.ui import WindowUtils
 from pokecon.ui.GuiAssets import CaptureArea
+from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.combo_fit import fit_combo_width
 from pokecon.ui.preview.filter_dialog import open_filter_dialog
 from pokecon.ui.tab_fit import TabFit
@@ -1064,3 +1065,7 @@ class CameraPanelMixin:
         else:
             directory = os.path.join(WindowUtils.APP_DIR, "Commands", "McuCommands")
         WindowUtils.openDirectory(directory, self.os_name)
+
+
+class CameraPanel(PanelHostProxy, CameraPanelMixin):
+    """カメラ・プレビュー・フィルタのコンポジション用パネル。"""

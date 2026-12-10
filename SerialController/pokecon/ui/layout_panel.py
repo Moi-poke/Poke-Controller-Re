@@ -29,7 +29,7 @@ from typing import Any
 from pokecon.domain.display_mode import LAYOUTS, layout_plan, normalize_profile_color
 from pokecon.domain.pane_arrangement import arrangement_tree, normalize_arrangement
 from pokecon.domain.status_view import BADGE_COLORS, status_view
-from pokecon.ui.app_context import CommandStateSnapshot
+from pokecon.ui.app_context import CommandStateSnapshot, PanelHostProxy
 from pokecon.ui.transport_names import display_name as transport_display_name
 
 # 下端の状態バーに常時表示できる項目（キー, メニュー名）。
@@ -712,3 +712,7 @@ class LayoutPanelMixin:
                 chip.pack(side="left", fill="y", padx=_CHIP_PAD_X, before=anchor)
             else:
                 chip.pack_forget()
+
+
+class LayoutPanel(PanelHostProxy, LayoutPanelMixin):
+    """レイアウト・状態バッジのコンポジション用パネル。"""

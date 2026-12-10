@@ -16,6 +16,7 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain.AudioCapture import audio_available, parse_display
+from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.combo_fit import fit_combo_width
 from pokecon.ui.tab_fit import TabFit
 from pokecon.ui.tooltip import Tooltip
@@ -500,3 +501,7 @@ class AudioPanelMixin:
         """入力を開き直す。"""
         self._refreshAudioDevices()
         self._onAudioInputSelected()
+
+
+class AudioPanel(PanelHostProxy, AudioPanelMixin):
+    """音声タブのコンポジション用パネル。"""

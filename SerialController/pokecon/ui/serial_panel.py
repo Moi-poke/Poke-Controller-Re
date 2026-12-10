@@ -35,6 +35,7 @@ from pokecon.domain.transport.registry import (
 from pokecon.domain.ui_inbox import post_latest_to_gui, post_to_gui
 from pokecon.runtime.serial_service import SenderSpec, SerialService
 from pokecon.ui import WindowUtils
+from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.collapsible import CollapsibleSection
 from pokecon.ui.combo_fit import fit_combo_width
 from pokecon.ui.controller_panel import (
@@ -1175,3 +1176,7 @@ class SerialPanelMixin(ControllerPanelMixin):
         self._on_setting_changed()
         self._refresh_connection_controls()
         self._update_title()
+
+
+class SerialPanel(PanelHostProxy, SerialPanelMixin):
+    """シリアル接続・コントローラ操作タブのコンポジション用パネル。"""

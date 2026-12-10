@@ -21,6 +21,7 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain import CommandHistory
+from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.tab_fit import TabFit
 from pokecon.ui.tooltip import Tooltip
 
@@ -625,3 +626,7 @@ class HistoryPanelMixin:
                 self.history_menu.grab_release()
             except Exception:
                 pass
+
+
+class HistoryPanel(PanelHostProxy, HistoryPanelMixin):
+    """実行履歴タブのコンポジション用パネル。"""

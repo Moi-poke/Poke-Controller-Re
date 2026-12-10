@@ -11,6 +11,7 @@ ui/ の Mixin（camera / serial / command / log の各パネル）が持ち、
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import platform
 import sys
@@ -40,19 +41,20 @@ from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import LogPane, WindowGeometry
 from pokecon.ui.GuiAssets import CaptureArea
 from pokecon.ui.Menubar import PokeController_Menubar
-from pokecon.ui.audio_panel import AudioPanelMixin
-from pokecon.ui.bcon_panel import BconPanelMixin
-from pokecon.ui.camera_panel import CameraPanelMixin
-from pokecon.ui.command_panel import CommandPanelMixin
-from pokecon.ui.history_panel import HistoryPanelMixin
-from pokecon.ui.layout_panel import LayoutPanelMixin
+from pokecon.ui.app_context import AppActions
+from pokecon.ui.audio_panel import AudioPanel
+from pokecon.ui.bcon_panel import BconPanel
+from pokecon.ui.camera_panel import CameraPanel
+from pokecon.ui.command_panel import CommandPanel
+from pokecon.ui.history_panel import HistoryPanel
+from pokecon.ui.layout_panel import LayoutPanel
 from pokecon.ui.live_resize import ResizeFreeze
-from pokecon.ui.log_panel import LogPanelMixin
+from pokecon.ui.log_panel import LogPanel
 from pokecon.ui.notebook_fit import SelectedTabHeight
 from pokecon.ui.pane_layout import PaneArranger
 from pokecon.ui.preview_clock import StopResult
 from pokecon.ui.scroll_host import ScrollHost
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.serial_panel import SerialPanel
 from pokecon.ui.tooltip import Tooltip
 
 NAME = "Poke-Controller Re:"
@@ -123,21 +125,76 @@ def _enable_system_dpi_awareness() -> None:
         logger.debug(f"DPI awareness を設定できませんでした: {exc}")
 
 
-class PokeControllerApp(
-    CameraPanelMixin,
-    AudioPanelMixin,
-    SerialPanelMixin,
-    BconPanelMixin,
-    CommandPanelMixin,
-    HistoryPanelMixin,
-    LogPanelMixin,
-    LayoutPanelMixin,
-):
-    """メインウィンドウ（組立専用）。
+_MISSING = object()
 
-    画面の部品ごとの手順は ui/ の Mixin が持つ。ここに残すのは
-    起動の組み立て・設定の出し入れ・終了処理だけ。
+
+class PokeControllerApp:
+    """メインウィンドウ（組立専用・コンポジション構成）。
+
+    画面の部品ごとの手順は ui/ の各 Panel インスタンス（camera / audio /
+    serial / bcon / command / history / log / layout）が持つ。ここに残すのは
+    起動の組み立て・パネル委譲・設定の出し入れ・終了処理だけ。
     """
+
+    def _init_panels(self) -> None:
+        """各 UI パネルをコンポジションとして組み立てる。"""
+        self.camera_panel = CameraPanel(self)
+        self.audio_panel = AudioPanel(self)
+        self.serial_panel = SerialPanel(self)
+        self.bcon_panel = BconPanel(self)
+        self.command_panel = CommandPanel(self)
+        self.history_panel = HistoryPanel(self)
+        self.log_panel = LogPanel(self)
+        self.layout_panel = LayoutPanel(self)
+        self._panels: tuple[Any, ...] = (
+            self.camera_panel,
+            self.audio_panel,
+            self.serial_panel,
+            self.bcon_panel,
+            self.command_panel,
+            self.history_panel,
+            self.log_panel,
+            self.layout_panel,
+        )
+
+    def _build_app_actions(self) -> AppActions:
+        """Menubar へ渡す型付きアクション束を組む。"""
+        return AppActions(
+            save_capture=self.camera_panel.saveCapture,
+            open_capture_dir=self.camera_panel.OpenCaptureDir,
+            start_command=self.command_panel.StartCommandWithF6,
+            stop_command=self.command_panel.StopCommandWithEsc,
+            pause_command=self.command_panel.PauseCommandWithF7,
+            reload_command=self.command_panel.ReloadCommandWithF5,
+            open_command_palette=self.command_panel.openCommandPalette,
+            open_command_dir=self.camera_panel.OpenCommandDir,
+            apply_layout=self.layout_panel.applyLayout,
+            apply_arrangement=self.layout_panel.applyArrangement,
+            apply_status_item=self.layout_panel.applyStatusItem,
+            set_pane_visible=self.layout_panel.setPaneVisible,
+            reset_pane_sashes=self.layout_panel.resetPaneSashes,
+            reload_serial_port=self.serial_panel.reloadSerialPort,
+            refresh_com_ports=self.serial_panel.refreshComPorts,
+            inactivate_serial=self.serial_panel.inactivateSerial,
+            open_camera=self.camera_panel.openCamera,
+            reload_audio=self.audio_panel.reloadAudio,
+            select_bcon_tab=self.bcon_panel.select_bcon_tab,
+            apply_input_log_settings=self._apply_input_log_settings,
+            apply_display_settings=self.camera_panel.applyDisplaySettings,
+            reload_commands=self.command_panel.reloadCommands,
+            exit_app=self.exit,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        """パネル間・互換入口のメソッド委譲（クラス定義のみ検索し再帰しない）。"""
+        panels = self.__dict__.get("_panels")
+        if panels is None:
+            self._init_panels()
+            panels = self.__dict__.get("_panels", ())
+        for panel in panels:
+            if inspect.getattr_static(type(panel), name, _MISSING) is not _MISSING:
+                return getattr(panel, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def __init__(
         self, master: Tk | None = None, profile: str = "", transport: str = ""
@@ -165,6 +222,7 @@ class PokeControllerApp(
         self._paused = False  # 一時停止中か（タイトル表示に使う）
         self.root.title(f"{NAME} {VERSION}")  # UI 構築後に詳細版へ更新する
 
+        self._init_panels()
         self._init_state()
         # 裏スレッドからの受け渡し箱。ワーカーは積むだけにし、取り出しは
         # GUI スレッドが行う。_build_ui が起動するパッド列挙などの
@@ -207,7 +265,8 @@ class PokeControllerApp(
         if self.preview is None:
             raise RuntimeError("preview is not built")
 
-        self.menu = PokeController_Menubar(self)
+        self.actions = self._build_app_actions()
+        self.menu = PokeController_Menubar(self, actions=self.actions)
         self.root.config(menu=self.menu)
         # プレビュー確定後に設定どおりのレイアウトを適用する。ここで入れ替えないと、
         # 隠す部品があるのに標準のまま見せる、またはプレビューが標準用の要求

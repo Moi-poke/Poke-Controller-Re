@@ -23,6 +23,7 @@ from pokecon.runtime.command_runner import CommandRunner
 from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import CommandPalette, TagEditor, WindowUtils, input_dialog
 from pokecon.ui.GuiAssets import CaptureAreaProxy
+from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.tab_fit import TabFit
 
 
@@ -944,3 +945,7 @@ class CommandPanelMixin:
     def PauseCommandWithF7(self, *event: Any) -> None:
         if self.runner.state == "running":
             self.togglePause()
+
+
+class CommandPanel(PanelHostProxy, CommandPanelMixin):
+    """コマンド一覧・実行制御のコンポジション用パネル。"""

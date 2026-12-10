@@ -20,6 +20,7 @@ from loguru import logger
 from pokecon.domain.pad_layout import JOYCON_L, JOYCON_R, PROCON
 from pokecon.runtime.serial_service import SerialService
 from pokecon.ui.BconSetup import BconSetup
+from pokecon.ui.app_context import PanelHostProxy
 
 BCON_TAB_TEXT = "BCON"
 
@@ -173,3 +174,7 @@ class BconPanelMixin:
             logger.exception("Bconタブを前面にできませんでした")
             return False
         return True
+
+
+class BconPanel(PanelHostProxy, BconPanelMixin):
+    """Bcon 設定タブのコンポジション用パネル。"""

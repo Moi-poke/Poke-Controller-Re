@@ -47,6 +47,7 @@ from pokecon.domain.log_model import (
 )
 from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import LogPane, WindowGeometry
+from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.log_view import LogView, level_tag
 from pokecon.ui.tooltip import Tooltip
 
@@ -894,3 +895,7 @@ class LogPanelMixin:
                     )
                 except (tk.TclError, RuntimeError):
                     self._display_after_id = None
+
+
+class LogPanel(PanelHostProxy, LogPanelMixin):
+    """ログ表示・フィルタ・検索のコンポジション用パネル。"""
