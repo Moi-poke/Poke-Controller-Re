@@ -889,9 +889,11 @@ class GdiSurface:
         self._child = 0
         self._memory_dc = 0
         self._back: np.ndarray[tuple[int, ...], np.dtype[np.uint8]] | None = None
-        # 映像だけの base 層。compose が映像を書いてオーバーレイを描く前に
-        # 撮り、recompose がここから復元する。_back の入れ替え時に無効化。
+        # 映像だけの base 層。オーバーレイがあるとき（または recompose 時）に
+        # だけ撮って復元元にする。_back の入れ替え時に無効化。
         self._base: np.ndarray[tuple[int, ...], np.dtype[np.uint8]] | None = None
+        self._has_frame = False
+        self._base_valid = False
         # バックバッファの大きさ。attach で 1 度だけ CAPTURE_SIZE で作られ、
         # resize でも作り直さない。ここが映像そのものの解像度である。
         self._size = (0, 0)
@@ -1058,6 +1060,8 @@ class GdiSurface:
         # base も古い DIB を指すので同時に無効化。残すと recompose が解放済み
         # メモリを読み戻す。
         self._base = None
+        self._has_frame = False
+        self._base_valid = False
         if self._memory_dc:
             if self._old_bitmap:
                 self._api.select_object(self._memory_dc, self._old_bitmap)
@@ -1117,10 +1121,21 @@ class GdiSurface:
             self._place(width, height)
             self._viewport = (width, height)
             self._dest = fit_rect(CAPTURE_SIZE, self._viewport)
-            if self._base is not None:
+            if self._has_frame:
                 self._pending_frame = True
         finally:
             self._rebuilding = False
+
+    @staticmethod
+    def _has_overlay(overlay: OverlayState) -> bool:
+        badge = overlay.badge
+        return (
+            overlay.left_stick.active
+            or overlay.right_stick.active
+            or overlay.guide.visible
+            or overlay.img_rect.visible
+            or (badge.visible and bool(badge.text))
+        )
 
     @_serialized
     def compose(self, frame: np.ndarray, overlay: OverlayState) -> RenderResult:
@@ -1181,12 +1196,17 @@ class GdiSurface:
         # frame は常にバックバッファと同じ大きさなので、変換 1 経路で済む。
         # 換算は present の StretchBlt が行うので、ここでは引伸ばさない。
         cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA, dst=back)
-        # 映像を書いた直後・オーバーレイを描く前に base を撮る。描画後にずらすと
-        # 前のオーバーレイが base に焼き込み、recompose が意味を失う。
-        if self._base is None or self._base.shape != back.shape:
-            self._base = np.empty_like(back)
-        np.copyto(self._base, back)
-        self._draw_overlay(overlay)
+        self._has_frame = True
+        # オーバーレイが無い通常フレームでは 3.68MB の base 複写を省く。
+        # recompose が呼ばれた瞬間に back から遅延スナップショットを取る。
+        if self._has_overlay(overlay):
+            if self._base is None or self._base.shape != back.shape:
+                self._base = np.empty_like(back)
+            np.copyto(self._base, back)
+            self._base_valid = True
+            self._draw_overlay(overlay)
+        else:
+            self._base_valid = False
         self._pending_frame = True
         return RenderResult(True, time.perf_counter_ns() - started, "ok")
 
@@ -1292,14 +1312,20 @@ class GdiSurface:
                 "no_hwnd", "プレビュー面が未接続で再合成できない stage=recompose"
             )
             return RenderResult(False, time.perf_counter_ns() - started, "no_hwnd")
-        base = self._base
-        if base is None:
+        if not self._has_frame:
             self._note_failure(
                 "no_frame", "合成済みの映像が無く再合成できない stage=recompose"
             )
             return RenderResult(False, time.perf_counter_ns() - started, "no_frame")
-        np.copyto(self._back, base)
-        self._draw_overlay(overlay)
+        if self._base_valid and self._base is not None:
+            np.copyto(self._back, self._base)
+        elif self._has_overlay(overlay):
+            if self._base is None or self._base.shape != self._back.shape:
+                self._base = np.empty_like(self._back)
+            np.copyto(self._base, self._back)
+            self._base_valid = True
+        if self._has_overlay(overlay):
+            self._draw_overlay(overlay)
         self._pending_frame = True
         return RenderResult(True, time.perf_counter_ns() - started, "ok")
 
@@ -1319,6 +1345,8 @@ class GdiSurface:
         # base も同じ DIB を見るので同時に落とす。解放後に残すと recompose が
         # 解放済みメモリを読み戻す。
         self._base = None
+        self._has_frame = False
+        self._base_valid = False
         self._pending_frame = False
         child = self._child
         memory_dc = self._memory_dc

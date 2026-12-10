@@ -751,6 +751,12 @@ class CameraPanelMixin:
             self.Camera_Name.current(cam_id)
             self._refresh_camera_name_tooltip()
 
+    def _rollback_camera_selection(self, previous: int) -> None:
+        self.camera_id.set(previous)
+        self.camera_key.set(self.camera_keys.get(previous, ""))
+        self.assignCamera()
+        self.openCamera()
+
     def applyCameraId(self, event: Any = None) -> str:
         """Return/FocusOutでIDを検証し、切替成功時だけ保存する。"""
         previous = self.settings.camera_id.get()
@@ -774,10 +780,7 @@ class CameraPanelMixin:
         if self.openCamera():
             self._on_setting_changed()
             return "break"
-        self.camera_id.set(previous)
-        self.camera_key.set(self.camera_keys.get(previous, ""))
-        self.assignCamera()
-        self.openCamera()
+        self._rollback_camera_selection(previous)
         return "break"
 
     def locateCameraCmbbox(self) -> None:
@@ -835,9 +838,11 @@ class CameraPanelMixin:
             )
             print(message)
             logger.warning(message)
-        self.camera_entry.bind("<KeyRelease>", self.assignCamera)
-        self.camera_entry.bind("<Return>", self.applyCameraId)
-        self.camera_entry.bind("<FocusOut>", self.applyCameraId)
+        if not getattr(self, "_camera_entry_bound", False):
+            self.camera_entry.bind("<KeyRelease>", self.assignCamera)
+            self.camera_entry.bind("<Return>", self.applyCameraId)
+            self.camera_entry.bind("<FocusOut>", self.applyCameraId)
+            self._camera_entry_bound = True
         self.Camera_Name.current(matched)
         self._refresh_camera_name_tooltip()
 
@@ -873,10 +878,7 @@ class CameraPanelMixin:
         if self.openCamera():
             self._on_setting_changed()
             return
-        self.camera_id.set(previous)
-        self.camera_key.set(self.camera_keys.get(previous, ""))
-        self.assignCamera()
-        self.openCamera()
+        self._rollback_camera_selection(previous)
 
     def saveCapture(self) -> None:
         """画面の1枚を保存し、結果をログ欄へ知らせる。

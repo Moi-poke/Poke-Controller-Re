@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import math
 import os
 import time
 from typing import Any, Final, Protocol
@@ -96,6 +97,13 @@ _CHILD_CLASS = "STATIC"
 
 #: 円を近似する折れ線の本数。表示面で直径 100px 程度なら継ぎ目が見えない。
 _CIRCLE_SEGMENTS = 64
+_UNIT_CIRCLE: Final[tuple[tuple[float, float], ...]] = tuple(
+    (
+        math.cos(2.0 * math.pi * i / _CIRCLE_SEGMENTS),
+        math.sin(2.0 * math.pi * i / _CIRCLE_SEGMENTS),
+    )
+    for i in range(_CIRCLE_SEGMENTS + 1)
+)
 #: 範囲枠の破線（装置座標 px）。Tk の破線に近い見た目にする。
 _DASH_PX = 4
 
@@ -265,7 +273,52 @@ class CtypesSdlApi:
         self._dll = self._load(library)
         self._children: dict[int, int] = {}
         self._driver_names: list[str] = []
+        self._user32: Any = None
+        self._kernel32: Any = None
         self._bind()
+        if os.name == "nt":
+            self._bind_win32()
+
+    def _bind_win32(self) -> None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # 64bit では EXE の HMODULE が 32bit に収まらない（例 0x140000000）。
+        # restype を書かないと ctypes は int で受けて上位を落とし、壊れた
+        # hInstance を CreateWindowExW へ渡してアクセス違反になる。
+        kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+        kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        user32.EnableWindow.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+        user32.EnableWindow.restype = ctypes.c_bool
+        user32.SetWindowPos.restype = ctypes.c_int
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.IsWindow.argtypes = [ctypes.c_void_p]
+        user32.IsWindow.restype = ctypes.c_int
+        user32.DestroyWindow.argtypes = [ctypes.c_void_p]
+        self._user32 = user32
+        self._kernel32 = kernel32
 
     @staticmethod
     def _load(library: str | None) -> Any:
@@ -384,18 +437,9 @@ class CtypesSdlApi:
         child = self._children.get(window)
         if not child:
             return
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.SetWindowPos.restype = ctypes.c_int
-        user32.SetWindowPos.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_uint,
-        ]
-        user32.SetWindowPos(
+        if self._user32 is None:
+            self._bind_win32()
+        self._user32.SetWindowPos(
             ctypes.c_void_p(child),
             None,
             0,
@@ -606,33 +650,12 @@ class CtypesSdlApi:
         return True
 
     # -- Win32 child window ----------------------------------------------
-    @staticmethod
-    def _create_child_window(parent: int, width: int, height: int) -> int:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        # 64bit では EXE の HMODULE が 32bit に収まらない（例 0x140000000）。
-        # restype を書かないと ctypes は int で受けて上位を落とし、壊れた
-        # hInstance を CreateWindowExW へ渡してアクセス違反になる。
-        kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-        kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-        user32.CreateWindowExW.restype = ctypes.c_void_p
-        user32.CreateWindowExW.argtypes = [
-            ctypes.c_uint32,
-            ctypes.c_wchar_p,
-            ctypes.c_wchar_p,
-            ctypes.c_uint32,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ]
-        instance = kernel32.GetModuleHandleW(None)
+    def _create_child_window(self, parent: int, width: int, height: int) -> int:
+        if self._user32 is None or self._kernel32 is None:
+            self._bind_win32()
+        instance = self._kernel32.GetModuleHandleW(None)
         child = int(
-            user32.CreateWindowExW(
+            self._user32.CreateWindowExW(
                 0,
                 _CHILD_CLASS,
                 "",
@@ -652,19 +675,14 @@ class CtypesSdlApi:
             return 0
         # 子窓が入力を持つと Tk のマウス束縛（スティック操作）が止まる。
         # GDI 面と同じ扱いにする。
-        user32.EnableWindow.argtypes = [ctypes.c_void_p, ctypes.c_bool]
-        user32.EnableWindow.restype = ctypes.c_bool
-        user32.EnableWindow(ctypes.c_void_p(child), False)
+        self._user32.EnableWindow(ctypes.c_void_p(child), False)
         return child
 
-    @staticmethod
-    def _destroy_child(child: int) -> None:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.IsWindow.argtypes = [ctypes.c_void_p]
-        user32.IsWindow.restype = ctypes.c_int
-        user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-        if user32.IsWindow(ctypes.c_void_p(child)):
-            user32.DestroyWindow(ctypes.c_void_p(child))
+    def _destroy_child(self, child: int) -> None:
+        if self._user32 is None:
+            self._bind_win32()
+        if self._user32.IsWindow(ctypes.c_void_p(child)):
+            self._user32.DestroyWindow(ctypes.c_void_p(child))
 
     def _last_error(self) -> str:
         message = self._dll.SDL_GetError()
@@ -1007,10 +1025,10 @@ class SdlSurface:
     def _circle_point(
         self, center: tuple[float, float], radius: float, index: int
     ) -> tuple[float, float]:
-        angle = 2.0 * np.pi * index / _CIRCLE_SEGMENTS
+        cos_a, sin_a = _UNIT_CIRCLE[index]
         return (
-            center[0] + radius * float(np.cos(angle)),
-            center[1] + radius * float(np.sin(angle)),
+            center[0] + radius * cos_a,
+            center[1] + radius * sin_a,
         )
 
     def _disc_triangles(

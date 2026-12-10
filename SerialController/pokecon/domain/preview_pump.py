@@ -80,6 +80,7 @@ class PreviewPump:
         self._draw_frame = draw
         self._clock = clock
         self._cond = threading.Condition()
+        self._wake_seq = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._period_s = 1.0 / max(1, int(target_fps))
@@ -156,18 +157,21 @@ class PreviewPump:
     def notify(self) -> None:
         """状態が変わった（オーバーレイ・表示の有無・面の大きさ）ことを伝える。"""
         with self._cond:
+            self._wake_seq += 1
             self._cond.notify_all()
 
     def set_active(self, active: bool) -> None:
         with self._cond:
             if active != self._active:
                 self._active = active
+                self._wake_seq += 1
                 self._cond.notify_all()
 
     def set_fps(self, fps: int) -> None:
         period = 1.0 / max(1, int(fps))
         with self._cond:
             self._period_s = period
+            self._wake_seq += 1
             self._cond.notify_all()
 
     def take_stats(self) -> dict[str, float]:
@@ -179,16 +183,7 @@ class PreviewPump:
             self._shown = 0
             self._began_at = None
             self._draw_max_ms = 0.0
-        if began_at is None or shown <= 0:
-            return {"fps": 0.0, "draw_ms": round(draw_ms, 1), "draw_max_ms": 0.0}
-        elapsed = now - began_at
-        if elapsed < 1e-6:
-            return {"fps": 0.0, "draw_ms": round(draw_ms, 1), "draw_max_ms": 0.0}
-        return {
-            "fps": round(shown / elapsed, 1),
-            "draw_ms": round(draw_ms, 1),
-            "draw_max_ms": round(draw_max_ms, 1),
-        }
+        return format_draw_stats(shown, began_at, now, draw_ms, draw_max_ms)
 
     def health_snapshot(self) -> dict[str, bool | int | float]:
         with self._cond:
@@ -251,8 +246,9 @@ class PreviewPump:
         with self._cond:
             active = self._active
             period = self._period_s
+            wake_seen = self._wake_seq
         if not active:
-            self._wait(last_handled)
+            self._wait(last_handled, wake_seen)
             return last_handled, self._clock() + period
         frame, seq = self._read()
         now = self._clock()
@@ -281,7 +277,7 @@ class PreviewPump:
             # 新しいフレームは無いが、起きた（オーバーレイ・停止画像の
             # 更新）。draw 側の重複判定で、変化が無ければ何もしない。
             self._draw(frame, seq)
-        self._wait(last_handled)
+        self._wait(last_handled, wake_seen)
         return last_handled, deadline
 
     def _read(self) -> tuple[Any, int | None]:
@@ -302,12 +298,9 @@ class PreviewPump:
             return
         elapsed_ms = (self._clock() - started) * 1000.0
         with self._stats_lock:
-            if self._draw_ms <= 0.0:
-                self._draw_ms = elapsed_ms
-            else:
-                self._draw_ms = self._draw_ms * 0.9 + elapsed_ms * 0.1
-            if elapsed_ms > self._draw_max_ms:
-                self._draw_max_ms = elapsed_ms
+            self._draw_ms, self._draw_max_ms = update_draw_ema(
+                self._draw_ms, self._draw_max_ms, elapsed_ms
+            )
             if shown:
                 self._shown += 1
                 if self._began_at is None:
@@ -326,13 +319,22 @@ class PreviewPump:
         self._error_logged = True
         logger.opt(exception=exc).error("プレビュー描画スレッドで例外（{}）", what)
 
-    def _wait(self, seen: int | None) -> None:
+    def _wait(self, seen: int | None, wake_seen: int | None = None) -> None:
         """次のフレーム公開か notify() まで待つ。
 
-        フレーム源が ``wait_for_frame`` を持つ（core.Camera）なら、その
-        Condition で公開の瞬間に起きる。持たない替身では自分の Condition を
-        短い周期で見る（本番の経路ではない）。
+        subscribe_frames(self.notify) が有効なときは自分の Condition の
+        ``_wake_seq`` で待つことで、フレーム公開・オーバーレイ変更・停止要求の
+        すべてで即座に起床する（最大 250ms の待ち残りを防ぐ）。
+        購読していない経路（単体テストでの _step 直接呼び出し等）は従来どおり
+        ``wait_for_frame`` / 短いポーリングへ落ちる。
         """
+        if self._subscribed and wake_seen is not None:
+            with self._cond:
+                self._cond.wait_for(
+                    lambda: self._wake_seq != wake_seen or self._stop.is_set(),
+                    _MAX_WAIT_S,
+                )
+            return
         wait_for_frame = getattr(self._source, "wait_for_frame", None)
         if callable(wait_for_frame) and seen is not None:
             try:
@@ -345,3 +347,32 @@ class PreviewPump:
         # -1 で待つと述語が常に真になり空転するので、短い周期で見る。
         with self._cond:
             self._cond.wait(_FALLBACK_POLL_S)
+
+
+def update_draw_ema(
+    prev_ms: float, prev_max_ms: float, sample_ms: float
+) -> tuple[float, float]:
+    """描画所要時間 (ms) の EMA(0.9/0.1) と期間最大値を更新する。"""
+    draw_ms = sample_ms if prev_ms <= 0.0 else prev_ms * 0.9 + sample_ms * 0.1
+    draw_max_ms = sample_ms if sample_ms > prev_max_ms else prev_max_ms
+    return draw_ms, draw_max_ms
+
+
+def format_draw_stats(
+    shown: int,
+    began_at: float | None,
+    now: float,
+    draw_ms: float,
+    draw_max_ms: float,
+) -> dict[str, float]:
+    """期間 FPS と描画時間の統計辞書を整形する。"""
+    if began_at is None or shown <= 0:
+        return {"fps": 0.0, "draw_ms": round(draw_ms, 1), "draw_max_ms": 0.0}
+    elapsed = now - began_at
+    if elapsed < 1e-6:
+        return {"fps": 0.0, "draw_ms": round(draw_ms, 1), "draw_max_ms": 0.0}
+    return {
+        "fps": round(shown / elapsed, 1),
+        "draw_ms": round(draw_ms, 1),
+        "draw_max_ms": round(draw_max_ms, 1),
+    }

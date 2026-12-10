@@ -110,20 +110,28 @@ def apply_filter(
     lower: list[int] | tuple,
     upper: list[int] | tuple,
     mode: str = "gray_out",
+    *,
+    dst: np.ndarray | None = None,
 ) -> np.ndarray:
-    """プレビュー用の加工画像を新配列で返す（入力は変えない）。
+    """プレビュー用の加工画像を返す（入力は変えない）。
 
     "gray_out" は対象外だけグレー化し、対象画素は元色のまま残す。
     "mask" は白黒二値の BGR 画像にする。
+    dst を渡した場合はその配列へ直接書き込んで返す。
     """
     mask = hsv_mask(bgr, lower, upper)
     if mode == "mask":
+        if dst is not None:
+            cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR, dst=dst)
+            return dst
         binary: np.ndarray = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
         return binary
     if mode == "gray_out":
         gray: np.ndarray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        gray_bgr: np.ndarray = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        return np.where(mask[:, :, None] > 0, bgr, gray_bgr)
+        out: np.ndarray = dst if dst is not None else np.empty_like(bgr)
+        cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR, dst=out)
+        cv2.copyTo(bgr, mask, out)
+        return out
     raise ValueError(f"mode は gray_out/mask で指定してください: {mode!r}")
 
 
@@ -202,13 +210,31 @@ def _gamma_lut(gamma: float) -> np.ndarray:
     return np.clip(lut, 0, 255).astype(np.uint8)
 
 
+@lru_cache(maxsize=32)
+def _sat_lut(saturation: float) -> np.ndarray:
+    """彩度補正のLUT（256要素）を作る。同じ値は使い回す。"""
+    lut = np.arange(256, dtype=np.float64) * saturation
+    return np.clip(lut, 0, _SV_MAX).astype(np.uint8)
+
+
+@lru_cache(maxsize=32)
+def _hue_lut(hue_shift: int) -> np.ndarray:
+    """色相シフトのLUT（256要素）を作る。同じ値は使い回す。"""
+    lut = (np.arange(256, dtype=np.int16) + hue_shift) % (_H_MAX + 1)
+    return lut.astype(np.uint8)
+
+
 def apply_correction(
-    bgr: np.ndarray, corr: dict[str, float | int] | object
+    bgr: np.ndarray,
+    corr: dict[str, float | int] | object,
+    *,
+    dst: np.ndarray | None = None,
 ) -> np.ndarray:
-    """色補正をかけたBGR画像を新配列で返す（入力は変えない）。
+    """色補正をかけたBGR画像を返す（入力は変えない）。
 
     適用順はガンマ→輝度/コントラスト→彩度/色相シフト（OBSの
     色補正フィルタと同列）。全項目既定なら複写を返す。
+    dst を渡した場合はその配列へ直接書き込んで返す。
     """
     checked = validate_correction(corr)
     gamma = float(checked["gamma"])
@@ -216,23 +242,29 @@ def apply_correction(
     brightness = int(checked["brightness"])
     saturation = float(checked["saturation"])
     hue_shift = int(checked["hue_shift"])
-    if is_correction_neutral(checked):
+    if all(checked[k] == DEFAULT_CORRECTION[k] for k in DEFAULT_CORRECTION):
+        if dst is not None:
+            np.copyto(dst, bgr)
+            return dst
         return bgr.copy()
-    work: np.ndarray = bgr.copy()
+    work: np.ndarray = bgr
+    out: np.ndarray = dst if dst is not None else np.empty_like(bgr)
     if gamma != 1.0:
-        # LUTは1chずつ当てる（3ch一括だと色が混ざる）。
-        # ch面は非連続のためdstに直接書けず、一時面経由で戻す。
-        lut = _gamma_lut(gamma)
-        for ch in range(3):
-            work[:, :, ch] = cv2.LUT(work[:, :, ch], lut)
+        # 1D (256,) の単一チャネルLUTはOpenCV側で各チャネル独立に適用される。
+        cv2.LUT(work, _gamma_lut(gamma), dst=out)
+        work = out
     alpha = max(0.0, 1.0 + contrast)
     if alpha != 1.0 or brightness != 0:
-        work = cv2.convertScaleAbs(work, alpha=alpha, beta=float(brightness))
+        cv2.convertScaleAbs(work, dst=out, alpha=alpha, beta=float(brightness))
+        work = out
     if saturation != 1.0 or hue_shift != 0:
-        hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV).astype(np.int16)
+        hsv = cv2.cvtColor(work, cv2.COLOR_BGR2HSV)
         if saturation != 1.0:
-            hsv[:, :, 1] = np.clip(hsv[:, :, 1] * saturation, 0, _SV_MAX)
+            hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], _sat_lut(saturation))
         if hue_shift != 0:
-            hsv[:, :, 0] = (hsv[:, :, 0] + hue_shift) % (_H_MAX + 1)
-        work = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-    return work
+            hsv[:, :, 0] = cv2.LUT(hsv[:, :, 0], _hue_lut(hue_shift))
+        cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR, dst=out)
+        work = out
+    if work is not out:
+        np.copyto(out, work)
+    return out

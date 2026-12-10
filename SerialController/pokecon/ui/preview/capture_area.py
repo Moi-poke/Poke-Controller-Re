@@ -12,9 +12,14 @@ from typing import Any, Final
 import cv2
 import numpy as np
 from loguru import logger
+from pokecon.domain import preview_filter as _pf
 from pokecon.domain.Camera import CAPTURE_SIZE, imread
 from pokecon.domain.preview_phase import PhaseLock
-from pokecon.domain.preview_pump import PreviewPump
+from pokecon.domain.preview_pump import (
+    PreviewPump,
+    format_draw_stats,
+    update_draw_ema,
+)
 from pokecon.domain.preview_renderer import (
     BadgeState,
     ImgRectState,
@@ -554,12 +559,9 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
                     if self._stat_began_at is None:
                         self._stat_began_at = started
                 draw_ms = (time.perf_counter() - started) * 1000.0
-                if self._stat_draw_ms <= 0.0:
-                    self._stat_draw_ms = draw_ms
-                else:
-                    self._stat_draw_ms = self._stat_draw_ms * 0.9 + draw_ms * 0.1
-                if draw_ms > self._stat_draw_max_ms:
-                    self._stat_draw_max_ms = draw_ms
+                self._stat_draw_ms, self._stat_draw_max_ms = update_draw_ema(
+                    self._stat_draw_ms, self._stat_draw_max_ms, draw_ms
+                )
                 if frame is not None and seq is not None:
                     self._trackPhase(seq)
             return preview_clock.DispatchResult(
@@ -614,12 +616,9 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         if not self._drawFrame(frame, read_seq):
             return False
         draw_ms = (time.perf_counter() - started) * 1000.0
-        if self._stat_draw_ms <= 0.0:
-            self._stat_draw_ms = draw_ms
-        else:
-            self._stat_draw_ms = self._stat_draw_ms * 0.9 + draw_ms * 0.1
-        if draw_ms > self._stat_draw_max_ms:
-            self._stat_draw_max_ms = draw_ms
+        self._stat_draw_ms, self._stat_draw_max_ms = update_draw_ema(
+            self._stat_draw_ms, self._stat_draw_max_ms, draw_ms
+        )
         self._last_draw_at = now
         # 表示実測は tick 側と同じ規則で数える（同じ世代は二度数えない）。
         if read_seq is None or read_seq != getattr(self, "_stat_counted_seq", None):
@@ -632,20 +631,28 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
     def _trackPhase(self, seq: int) -> None:
         """この tick の観測を位相合わせへ渡し、要れば据え直しを予約する。
 
-        公開時刻は readFrameWithTiming からしか取れない。_readLatest とは別の
-        読み取りなので、その間に次のフレームが届いて seq がずれたら、この
-        tick では判断しない。公開時刻を持たないカメラ（共有メモリ版）では
-        何もしない。描画時間の計測には含めない。
+        _readLatest が readFrameWithTiming で取得済みの公開時刻をそのまま使う
+        ことで、LatestFrame の二度目のロック取得を避ける。キャッシュが無い経路
+        （テスト等で readFrameWithTiming を直接呼ぶ場合）だけ従来どおり読む。
         """
         phase_lock = getattr(self, "_phase_lock", None)
-        reader = getattr(self.camera, "readFrameWithTiming", None)
-        if phase_lock is None or not callable(reader):
+        if phase_lock is None:
             return
+        cached = getattr(self, "_last_read_timing", None)
         try:
-            _frame, timed_seq, _t_capture_ns, t_ready_ns = reader()
-            if int(timed_seq) != seq:
-                return
-            delay_ns = phase_lock.observe(time.perf_counter_ns(), seq, int(t_ready_ns))
+            if cached is not None and cached[0] == seq:
+                t_ready_ns = cached[1]
+            else:
+                reader = getattr(self.camera, "readFrameWithTiming", None)
+                if not callable(reader):
+                    return
+                _frame, timed_seq, _t_capture_ns, t_ready_ns = reader()
+                if int(timed_seq) != seq:
+                    return
+            clock_time = _facade_attr("time", time)
+            delay_ns = phase_lock.observe(
+                clock_time.perf_counter_ns(), seq, int(t_ready_ns)
+            )
         except Exception as exc:
             logger.debug(f"位相合わせの観測を取れませんでした: {exc}")
             return
@@ -689,8 +696,6 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         correction は色補正5項目の辞書（None は中立）。補正は
         HSV抽出より先にかかる（OBSのフィルタチェーンと同列）。
         """
-        from pokecon.domain import preview_filter as _pf
-
         lo, hi = _pf.validate_hsv(lower, upper)
         if str(mode) not in ("gray_out", "mask"):
             raise ValueError("modeは gray_out / mask で指定してください")
@@ -715,19 +720,34 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
             return None, None
 
         self._camera_observation["camera_read_count"] += 1
+        self._last_read_timing: tuple[int, int] | None = None
         frame: Any = None
         sequence: int | None = None
         primary_error = False
         fallback_error = False
+        read_timing = getattr(self.camera, "readFrameWithTiming", None)
         read_seq = getattr(self.camera, "readFrameWithSeq", None)
-        if callable(read_seq):
+        if callable(read_timing) and getattr(self, "_phase_lock", None) is not None:
+            try:
+                frame, sequence, _t_cap, t_ready_ns = read_timing()
+                sequence = int(sequence)
+                self._last_read_timing = (sequence, int(t_ready_ns))
+            except Exception:
+                primary_error = True
+        elif callable(read_seq):
             try:
                 frame, sequence = read_seq()
                 sequence = int(sequence)
             except Exception:
                 primary_error = True
 
-        if not callable(read_seq) or primary_error:
+        if (
+            not (
+                callable(read_timing)
+                and getattr(self, "_phase_lock", None) is not None
+            )
+            and not callable(read_seq)
+        ) or primary_error:
             try:
                 frame = self.camera.readFrame()
             except Exception:
@@ -862,10 +882,8 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         縮小も BGR→RGB 変換もしない。縮小はカメラ側へ移り、色順は DIB が
         BGR をそのまま取るので不要になった。補正→抽出の順は従来どおり。
         """
-        from pokecon.domain import preview_filter as _pf
-
         work = frame
-        # 形が違うフレームは補正・抽出の作業バッファへ入らない（np.copyto が
+        # 形が違うフレームは補正・抽出の作業バッファへ入らない（dst 書き込みが
         # 毎 tick 例外になり、包括 except がログを埋める）。判断は合成側の
         # dimension_mismatch に任せ、ここは素通しする。作業バッファは補正が
         # 無効な間は None なので、有無を先に見る。
@@ -873,19 +891,15 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         if buf is not None and frame.shape[:2] != buf.shape[:2]:
             return frame
         if self._correction_active:
-            np.copyto(self._correct_buf, _pf.apply_correction(work, self._correction))
-            work = self._correct_buf
+            work = _pf.apply_correction(work, self._correction, dst=self._correct_buf)
         if self._filter_enabled:
-            np.copyto(
-                self._filter_buf,
-                _pf.apply_filter(
-                    work,
-                    self._filter_lower,
-                    self._filter_upper,
-                    self._filter_mode,
-                ),
+            work = _pf.apply_filter(
+                work,
+                self._filter_lower,
+                self._filter_upper,
+                self._filter_mode,
+                dst=self._filter_buf,
             )
-            work = self._filter_buf
         return work
 
     def _showDisabled(self) -> bool:
@@ -943,16 +957,7 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         self._stat_shown = 0
         self._stat_began_at = None
         self._stat_draw_max_ms = 0.0
-        if began_at is None or shown <= 0:
-            return {"fps": 0.0, "draw_ms": round(draw_ms, 1), "draw_max_ms": 0.0}
-        elapsed = now - began_at
-        if elapsed < 1e-6:
-            return {"fps": 0.0, "draw_ms": round(draw_ms, 1), "draw_max_ms": 0.0}
-        return {
-            "fps": round(shown / elapsed, 1),
-            "draw_ms": round(draw_ms, 1),
-            "draw_max_ms": round(draw_max_ms, 1),
-        }
+        return format_draw_stats(shown, began_at, now, draw_ms, draw_max_ms)
 
     def setFps(self, fps: Any) -> None:
         """描画 FPS を変更し、clock がある場合は再アンカーする。"""
