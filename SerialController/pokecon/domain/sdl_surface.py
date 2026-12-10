@@ -1061,7 +1061,7 @@ class SdlSurface:
         if right <= left or bottom <= top:
             return
         segments: list[tuple[float, float, float, float]] = []
-        for a, b in ((left, right), (top, bottom)):
+        for a, b in ((left, right),):
             for start in range(a, b, _DASH_PX * 2):
                 end = min(start + _DASH_PX, b)
                 segments.append((start, top, end, top))

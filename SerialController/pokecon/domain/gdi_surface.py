@@ -910,6 +910,8 @@ class GdiSurface:
         self._guide_pen = 0
         self._outer_pen = 0
         self._hollow_brush = 0
+        self._hbitmap = 0
+        self._old_bitmap = 0
         self._pen_cache: dict[tuple[int, int, int], int] = {}
         # バッジの資産。attach では作らず、初めてバッジを描いたときの
         # 文字高さと色だけを作る。バッジを使わない面が GDI ハンドルを
@@ -1048,18 +1050,23 @@ class GdiSurface:
                 )
                 print("プレビュー用メモリ DC を作れません。映像は表示されません。")
                 return False
-            self._api.select_object(memory_dc, section.hbitmap)
+            old_bitmap = self._api.select_object(memory_dc, section.hbitmap)
         finally:
             self._api.release_dc(self._child, window_dc)
-        # lpvBits はこの配列を指すので DC より先に落とす。DIB section は DC と
-        # 共に死ぬので HBITMAP には DeleteObject しない（二重解放になる）。
+        # lpvBits はこの配列を指すので DC/HBITMAP より先に落とす。
         self._back = None
         # base も古い DIB を指すので同時に無効化。残すと recompose が解放済み
         # メモリを読み戻す。
         self._base = None
         if self._memory_dc:
+            if self._old_bitmap:
+                self._api.select_object(self._memory_dc, self._old_bitmap)
             self._api.delete_dc(self._memory_dc)
+        if self._hbitmap:
+            self._api.delete_object(self._hbitmap)
         self._memory_dc = memory_dc
+        self._hbitmap = section.hbitmap
+        self._old_bitmap = old_bitmap
         self._size = (width, height)
         back = self._wrap_bits(section, info)
         # 32bpp 固定にしたので、作業バッファは必ず 4ch uint8 になる。崩れた
@@ -1313,15 +1320,25 @@ class GdiSurface:
         # 解放済みメモリを読み戻す。
         self._base = None
         self._pending_frame = False
-        child, memory_dc = self._child, self._memory_dc
+        child = self._child
+        memory_dc = self._memory_dc
+        hbitmap = self._hbitmap
+        old_bitmap = self._old_bitmap
         self._child = 0
         self._memory_dc = 0
+        self._hbitmap = 0
+        self._old_bitmap = 0
         self._size = (0, 0)
         self._viewport = (0, 0)
         self._dest = (0, 0, 0, 0)
         self._api.destroy_window(child)
-        # DIB section は DC と共に死ぬ。HBITMAP にも DeleteObject すると二重解放。
-        self._api.delete_dc(memory_dc)
+        # 旧 HBITMAP を復元してから DC を閉じ、DIB section の HBITMAP を解放する。
+        if memory_dc and old_bitmap:
+            self._api.select_object(memory_dc, old_bitmap)
+        if memory_dc:
+            self._api.delete_dc(memory_dc)
+        if hbitmap:
+            self._api.delete_object(hbitmap)
         for pen in self._ring_pens.values():
             self._api.delete_object(pen)
         self._api.delete_object(self._guide_pen)
@@ -1334,8 +1351,8 @@ class GdiSurface:
             self._api.delete_object(font)
         for brush in self._badge_brushes.values():
             self._api.delete_object(brush)
-        if self._hollow_brush:
-            self._api.delete_object(self._hollow_brush)
+        # _hollow_brush は GetStockObject(NULL_BRUSH) 由来のストックオブジェクトのため
+        # DeleteObject は呼ばない。
         self._ring_pens = {}
         self._knob_brushes = {}
         self._guide_pen = 0

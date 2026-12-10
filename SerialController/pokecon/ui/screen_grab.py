@@ -79,24 +79,31 @@ def grab(x: int, y: int, width: int, height: int) -> Image.Image | None:
     screen = _user32.GetDC(None)
     if not screen:
         return None
-    memory = _gdi32.CreateCompatibleDC(screen)
-    header = _BitmapInfoHeader()
-    header.biSize = ctypes.sizeof(_BitmapInfoHeader)
-    header.biWidth = width
-    header.biHeight = -height  # 負で上から下の並び（PIL と同じ向き）。
-    header.biPlanes = 1
-    header.biBitCount = 32
-    header.biCompression = _BI_RGB
-    bits = ctypes.c_void_p()
-    bitmap = _gdi32.CreateDIBSection(
-        memory, ctypes.byref(header), _DIB_RGB_COLORS, ctypes.byref(bits), None, 0
-    )
+    memory = 0
+    bitmap = 0
     try:
+        memory = _gdi32.CreateCompatibleDC(screen)
+        if not memory:
+            return None
+        header = _BitmapInfoHeader()
+        header.biSize = ctypes.sizeof(_BitmapInfoHeader)
+        header.biWidth = width
+        header.biHeight = -height  # 負で上から下の並び（PIL と同じ向き）。
+        header.biPlanes = 1
+        header.biBitCount = 32
+        header.biCompression = _BI_RGB
+        bits = ctypes.c_void_p()
+        bitmap = _gdi32.CreateDIBSection(
+            memory, ctypes.byref(header), _DIB_RGB_COLORS, ctypes.byref(bits), None, 0
+        )
         if not bitmap or not bits.value:
             return None
         previous = _gdi32.SelectObject(memory, bitmap)
-        ok = _gdi32.BitBlt(memory, 0, 0, width, height, screen, x, y, _SRCCOPY)
-        _gdi32.SelectObject(memory, previous)
+        try:
+            ok = _gdi32.BitBlt(memory, 0, 0, width, height, screen, x, y, _SRCCOPY)
+        finally:
+            if previous:
+                _gdi32.SelectObject(memory, previous)
         if not ok:
             return None
         buffer = (ctypes.c_char * (width * height * 4)).from_address(bits.value)
@@ -106,5 +113,6 @@ def grab(x: int, y: int, width: int, height: int) -> Image.Image | None:
     finally:
         if bitmap:
             _gdi32.DeleteObject(bitmap)
-        _gdi32.DeleteDC(memory)
+        if memory:
+            _gdi32.DeleteDC(memory)
         _user32.ReleaseDC(None, screen)

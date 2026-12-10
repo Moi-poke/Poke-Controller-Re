@@ -2057,21 +2057,23 @@ def test_release_order_is_reverse_of_construction() -> None:
     assert api.destroy_window_calls == [api.child_hwnd]
     assert api.delete_dc_calls == [api.memory_dc]
 
-    # Then: every cached pen is deleted along with the static objects -- the
-    # cache is emptied, not just abandoned. The HBITMAP is excluded because it
-    # is created but never deleted, pinned separately below.
-    assert set(api.delete_object_calls) == set(api.pen_handles) | set(brushes)
+    # Then: every cached pen, non-stock brush, and the DIB section HBITMAP are
+    # deleted; the stock hollow brush is NOT deleted via DeleteObject.
+    non_stock_brushes = set(api.brush_handles)
+    assert (
+        set(api.delete_object_calls)
+        == set(api.pen_handles) | non_stock_brushes | {api.bitmap_handle}
+    )
     assert set(api.pen_handles) <= set(api.delete_object_calls)
+    assert api.bitmap_handle in api.delete_object_calls
+    assert set(api.hollow_brush_handles).isdisjoint(api.delete_object_calls)
 
-    # Then: the brush is deleted after the pens, as design section 11 orders it.
-    tail = api.delete_object_calls[-len(brushes) :]
-    head = api.delete_object_calls[: -len(brushes)]
-    assert set(tail) == set(brushes)
-    assert set(head).isdisjoint(brushes)
-
-    # Then: the DIB section HBITMAP is never DeleteObject'd. A DIB section dies
-    # with its DC and deleting both is a double free.
-    assert api.bitmap_handle not in api.delete_object_calls
+    # Then: non-stock brushes are deleted after the pens.
+    if non_stock_brushes:
+        tail = api.delete_object_calls[-len(non_stock_brushes) :]
+        head = api.delete_object_calls[: -len(non_stock_brushes)]
+        assert set(tail) == non_stock_brushes
+        assert set(head).isdisjoint(non_stock_brushes)
 
     # Then: the window class is never unregistered, because it is registered
     # once per process and the surface can be recreated on camera reopen.

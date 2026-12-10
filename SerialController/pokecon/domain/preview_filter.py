@@ -96,6 +96,8 @@ def color_ratio(
     crop は実画素の [x1, y1, x2, y2]、None なら全体を見る。
     """
     target = bgr if crop is None else bgr[crop[1] : crop[3], crop[0] : crop[2]]
+    if target.size == 0 or target.shape[0] <= 0 or target.shape[1] <= 0:
+        return 0.0
     mask = hsv_mask(target, lower, upper)
     total = float(mask.shape[0] * mask.shape[1])
     if total <= 0:

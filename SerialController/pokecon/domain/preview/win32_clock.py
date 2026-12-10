@@ -1082,20 +1082,6 @@ def _worker_arm_timer(context: _WorkerContext, deadline_qpc: int, now_qpc: int) 
     return False
 
 
-def _worker_close_handles(context: _WorkerContext) -> None:
-    handles = (
-        context.handles.timer_handle,
-        context.handles.control_event,
-        context.handles.stop_event,
-    )
-    for handle in handles:
-        if handle:
-            try:
-                context.api.close_handle(handle)
-            except (OSError, RuntimeError, ValueError, AttributeError):
-                context.mailbox.record_worker_error("CloseHandle", 0)
-
-
 def _worker_post_error(context: _WorkerContext, error_name: str) -> None:
     error_value = context.api.get_last_error()
     context.mailbox.record_worker_error(error_name, error_value)
@@ -1246,7 +1232,6 @@ def _worker_main(context: _WorkerContext) -> None:
         _worker_post_error(context, type(exc).__name__)
     finally:
         state.mark_stopped()
-        _worker_close_handles(context)
 
 
 class _WindowsNativeRuntime:
@@ -1464,14 +1449,13 @@ class _WindowsNativeRuntime:
             self._state.window_class_unregistered = True
             self._class_atom = 0
         if not self._handles_closed:
-            if self._thread is None:
-                for handle in (
-                    self._timer_handle,
-                    self._stop_event,
-                    self._control_event,
-                ):
-                    if handle:
-                        self._api.close_handle(handle)
+            for handle in (
+                self._timer_handle,
+                self._stop_event,
+                self._control_event,
+            ):
+                if handle:
+                    self._api.close_handle(handle)
             self._handles_closed = True
         self._callback = None
         self._wake_signal.clear()

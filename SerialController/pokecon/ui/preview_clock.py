@@ -60,7 +60,6 @@ from pokecon.domain.preview.win32_clock import (
     _validate_diagnostic_rate as _validate_diagnostic_rate,
     _validate_idle_interval as _validate_idle_interval,
     _worker_arm_timer as _worker_arm_timer,
-    _worker_close_handles as _worker_close_handles,
     _worker_context_for_test as _worker_context_for_test,
     _worker_main as _worker_main,
     _worker_post_error as _worker_post_error,
