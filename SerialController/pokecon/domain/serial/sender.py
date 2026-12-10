@@ -874,7 +874,7 @@ class Sender(SenderLiveMixin, SenderPostureMixin):
                 self._owner_hat.pop(owner, None)
             else:
                 self._owner_hat[owner] = (int(hat), self.getRevision() + 1)
-        self.applyHat(hat)
+            self.applyHat(hat)
         return True
 
     def setStick(

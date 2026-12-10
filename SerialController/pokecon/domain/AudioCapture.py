@@ -146,6 +146,9 @@ class AudioCapture:
         self._out_carry: np.ndarray = np.zeros(0, dtype=np.float32)
         self._jitter = max(1, int(jitter_chunks))
         self._pipe: queue.Queue[np.ndarray] = queue.Queue(maxsize=self._jitter)
+        self._out_pipe: queue.Queue[np.ndarray] = queue.Queue(maxsize=self._jitter)
+        self._resample_stop = threading.Event()
+        self._resample_thread: threading.Thread | None = None
         self._mon_stats = {
             "silence": 0,
             "drops": 0,
@@ -273,8 +276,14 @@ class AudioCapture:
                     latency=AUDIO_LATENCY,
                     callback=self._on_input,
                 )
+            # start() 直後から別スレッドで _on_input が走り得るため、
+            # ストリーム参照と自レートは start() より先に確定させておく。
+            self._stream = stream
+            self._in_rate = int(rate)
+            self._input_name = name
             stream.start()
         except Exception as e:
+            self._stream = None
             # 生成済みのストリームはデバイスを掴んだままになり得る。
             # 解放してから失敗を返す（次回の open を塞がない）。
             if stream is not None:
@@ -284,9 +293,6 @@ class AudioCapture:
                     pass
             logger.error(f"音声入力を開けません ({name or '既定'}): {e}")
             return False
-        self._stream = stream
-        self._in_rate = int(rate)
-        self._input_name = name
         if rate != self._rate:
             logger.info(f"音声入力は {rate}Hz で開き、内部は {self._rate}Hz で扱います")
         logger.debug(f"音声入力を開きました: {name or '既定'}")
@@ -420,24 +426,52 @@ class AudioCapture:
 
         遅延実測が収録サンプルへ時刻を付けるための口。取れなければ None。
         通算・Tapは内部域へ換算して返す（窓と整合させ、壁時刻を保つ）。
+        リング切り出しと _total / _tap は単一ロックで同時に取得し TOCTOU を防ぐ。
         """
-        window = self.readWindow(seconds)
-        if window is None:
+        want_internal = int(self._rate * float(seconds))
+        if want_internal <= 0 or self._stream is None:
             return None
         with self._lock:
+            if self._filled == 0:
+                return None
+            in_rate_native = int(self._in_rate)
+            want_native = min(int(in_rate_native * float(seconds)), self._filled)
+            if want_native <= 0:
+                return None
+            end = self._pos
+            start = (end - want_native) % self._ring.size
+            if (start < end) or (self._filled < self._ring.size and start == 0):
+                single = self._ring[end - want_native : end].copy()
+                first = None
+                second = None
+            else:
+                first = self._ring[start:].copy()
+                second = (
+                    self._ring[:end].copy()
+                    if end > 0
+                    else np.zeros(0, dtype=np.float32)
+                )
+                single = None
             total_native = int(self._total)
             tap_native = list(self._tap)
-            in_rate_native = int(self._in_rate)
         if not tap_native:
             return None
+        if single is not None:
+            native = single
+        else:
+            assert first is not None and second is not None
+            native = first if second.size == 0 else np.concatenate((first, second))
         if in_rate_native == self._rate:
+            window = native
             total = total_native
             tap = tap_native
         else:
-            # 原生→内部へ比例で直す（時刻換算が保たれる）
+            window = to_internal(native, in_rate_native)
             ratio = float(self._rate) / float(max(1, in_rate_native))
             total = int(round(total_native * ratio))
             tap = [(t, int(round(tot * ratio))) for t, tot in tap_native]
+        if window.size > want_internal:
+            window = window[-want_internal:]
         return (window, total, tap, self.input_latency(), self._rate)
 
     def _level(self) -> np.ndarray | None:
@@ -539,10 +573,12 @@ class AudioCapture:
                 )
             # 入力側の受け渡しが溜め始めるよう、先に立ててから開始する
             self._out_stream = out
+            self._start_resampler_if_needed()
             try:
                 out.start()
             except Exception:
                 self._out_stream = None
+                self._stop_resampler()
                 try:
                     out.stop()
                 except Exception:
@@ -561,8 +597,66 @@ class AudioCapture:
             )
         return True
 
+    def _drain_out_pipe(self) -> None:
+        while True:
+            try:
+                self._out_pipe.get_nowait()
+            except queue.Empty:
+                break
+
+    def _start_resampler_if_needed(self) -> None:
+        """入出力レートが異なる場合のみ、リサンプル専用ワーカースレッドを起動する。"""
+        self._stop_resampler()
+        self._drain_out_pipe()
+        if int(self._in_rate) == int(self._out_rate):
+            return
+        self._resample_stop.clear()
+        thread = threading.Thread(
+            target=self._resample_loop,
+            name="AudioResampler",
+            daemon=True,
+        )
+        self._resample_thread = thread
+        thread.start()
+
+    def _stop_resampler(self) -> None:
+        self._resample_stop.set()
+        thread, self._resample_thread = self._resample_thread, None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.2)
+        self._drain_out_pipe()
+
+    def _resample_loop(self) -> None:
+        """_pipe（入力自レート）をリサンプルして _out_pipe（出力自レート）へ渡す。"""
+        while not self._resample_stop.is_set():
+            try:
+                chunk = self._pipe.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            in_rate = int(self._in_rate)
+            out_rate = int(self._out_rate)
+            if in_rate == out_rate or chunk.size == 0:
+                converted = np.asarray(chunk, dtype=np.float32).ravel()
+            else:
+                up, down = _resample_factors(in_rate, out_rate)
+                converted = resample_poly(
+                    np.asarray(chunk, dtype=np.float64).ravel(), up, down
+                ).astype(np.float32)
+            try:
+                self._out_pipe.put_nowait(converted)
+            except queue.Full:
+                try:
+                    self._out_pipe.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._out_pipe.put_nowait(converted)
+                except queue.Full:
+                    pass
+
     def _stop_output(self) -> None:
         out, self._out_stream = self._out_stream, None
+        self._stop_resampler()
         if out is None:
             return
         try:
@@ -582,29 +676,28 @@ class AudioCapture:
     def _on_output(self, outdata: Any, frames: int, _time: Any, status: Any) -> None:
         """出力コールバック。pipe から順に書く。尽きたら無音（待たない）。
 
-        pipe・carry は入力自レート域、frames は出力自レート件数。
-        持ち越しと合わせて必要ぶん集め、自レートへ直接直して書く。
-        実時間スレッドでは待たない（get_nowait のみ）。
+        実時間スレッドでは重い resample_poly を実行せず、レート差がある場合は
+        ワーカースレッド（_resample_loop）が変換済みの _out_pipe から読み出す。
         """
         if status and getattr(status, "output_underflow", False):
             with self._stats_lock:
                 self._mon_stats["out_underflow"] += 1
-        # 割合の参照は開始前に整えてある（benign race。古くても次回に直る）。
-        in_rate = int(self._in_rate)
-        out_rate = int(self._out_rate)
-        # 自レート frames 件を作るのに要る入力自レート件数（+余裕1）。
-        need = int(frames * in_rate / max(1, out_rate)) + 1
+        use_resampled = self._resample_thread is not None and (
+            int(self._in_rate) != int(self._out_rate)
+        )
+        src_pipe = self._out_pipe if use_resampled else self._pipe
+        need = int(frames)
         pieces = [self._out_carry]
         self._out_carry = np.zeros(0, dtype=np.float32)
         have = int(pieces[0].size)
         try:
-            pieces.append(self._pipe.get_nowait())
+            pieces.append(src_pipe.get_nowait())
             have += int(pieces[-1].size)
         except queue.Empty:
             pass
         while have < need:
             try:
-                pieces.append(self._pipe.get_nowait())
+                pieces.append(src_pipe.get_nowait())
                 have += int(pieces[-1].size)
             except queue.Empty:
                 break
@@ -621,7 +714,7 @@ class AudioCapture:
             padded[: window.size] = window
             window = padded
         self._out_carry = np.asarray(window[need:], dtype=np.float32).copy()
-        native = to_device(window[:need], out_rate, int(frames), in_rate)
+        native = window[:need]
         shaped = np.tile(native.reshape(-1, 1), (1, AUDIO_CHANNELS))
         buf = np.asarray(outdata)
         buf[:] = apply_volume(shaped, self._monitor_volume)

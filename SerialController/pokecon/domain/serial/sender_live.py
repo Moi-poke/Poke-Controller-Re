@@ -41,6 +41,18 @@ class SenderLiveMixin:
 
     def _ensureLiveState(self) -> None:
         """live 経路の scheduler、worker 状態、統計、表示状態を初期化する。"""
+        if getattr(self, "_live_state_ready", False):
+            return
+        lock = getattr(self, "_lock", None)
+        if lock is not None:
+            with lock:
+                self._initLiveStateLocked()
+        else:
+            self._initLiveStateLocked()
+
+    def _initLiveStateLocked(self) -> None:
+        if getattr(self, "_live_state_ready", False):
+            return
         if not hasattr(self, "_live_lock"):
             self._live_lock = threading.Lock()
         if not hasattr(self, "_live_sched"):
@@ -82,6 +94,7 @@ class SenderLiveMixin:
             self._open_probe_ok = True
         if not hasattr(self, "_open_probe_warned"):
             self._open_probe_warned = False
+        self._live_state_ready = True
 
     def putLive(
         self, snap: dict[str, Any] | None = None, *, _closing: bool = False
@@ -198,7 +211,8 @@ class SenderLiveMixin:
                 deadline += self.LIVE_SLOT_S
                 remain = deadline - time.perf_counter()
                 if remain > 0:
-                    time.sleep(remain)
+                    if self._live_stop.wait(remain):
+                        break
                 else:
                     deadline = time.perf_counter()
                 if self._live_stop.is_set():
@@ -257,7 +271,16 @@ class SenderLiveMixin:
             logger.error("live worker send failed:\n" + traceback.format_exc())
 
     def startLiveWorker(self, transport: Any = None) -> bool:
-        """workerを1本だけ起動し、現在姿勢を最初に送る。"""
+        """workerを1本だけ起動し、現在姿勢を最初に送る。既に稼働中なら True。"""
+        self._ensureLiveState()
+        with self._live_lock:
+            thread = self._live_thread
+            if (
+                thread is not None
+                and thread.is_alive()
+                and not self._live_stop.is_set()
+            ):
+                return True
         return self._startLiveWorker(transport) is not None
 
     def _startLiveWorker(self, transport: Any = None) -> threading.Thread | None:
