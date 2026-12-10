@@ -1,0 +1,24 @@
+{
+  "headless": [
+    "blockly_compressed.js",
+    "blocks_compressed.js",
+    "python_compressed.js",
+    "msg/ja.js",
+    "pokecon_blocks.js",
+    "pokecon_capture.js",
+    "pokecon_editor.js"
+  ],
+  "editor_scripts": [
+    "blockly_compressed.js",
+    "blocks_compressed.js",
+    "python_compressed.js",
+    "msg/ja.js",
+    "pokecon_blocks.js",
+    "pokecon_capture.js",
+    "pokecon_editor.js",
+    "pokecon_quick.js"
+  ],
+  "styles": [
+    "editor.css"
+  ]
+}
