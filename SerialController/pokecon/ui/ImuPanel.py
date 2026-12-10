@@ -36,18 +36,61 @@ from pokecon.runtime.imu_service import (
     SOURCE_LABELS as SOURCE_LABELS,
     LiveTrim as _LiveTrim,
 )
-from pokecon.ui.collapsible import CollapsibleSection, SectionFrame
+from pokecon.runtime.imu_session import ImuStatsTracker
+from pokecon.ui.collapsible import CollapsibleSection
+from pokecon.ui.imu.panel_sections import (
+    build_manual_section,
+    build_mouse_section,
+    build_record_section,
+)
+from pokecon.ui.imu.pointer_lock import (
+    CAPTURE_BLOCK_TAG as _CAPTURE_BLOCK_TAG,
+    PointerLockController,
+)
 from pokecon.ui.imu_preview import MotionPreview
 from pokecon.ui.spacing import GAP_GROUP, GAP_ITEM, px
-
-# マウスキャプチャ中だけ各ウィジェットの bindtags 先頭へ差し込むタグ。
-# ウィジェット自身のマウス処理（仮想パッドのスティック掴み等）より先に
-# 走らせ、キャプチャ中のクリックをTkへ届かせない。
-_CAPTURE_BLOCK_TAG = "PokeConMouseCaptureBlock"
 
 
 class ImuPanel:
     """ジャイロ送出の操作面。"""
+
+    # panel_sections で初期化されるウィジェット・変数（mypy 向け宣言）
+    _record_frame: ttk.Frame
+    _record_var: tk.BooleanVar
+    _record_cb: ttk.Checkbutton
+    _record_path_frame: ttk.Frame
+    _record_path_var: tk.StringVar
+    _record_entry: ttk.Entry
+    _record_browse: ttk.Button
+    _manual_values: list[int]
+    _manual_vars: list[tk.StringVar]
+    _manual_frame: Any
+    _mouse_frame: ttk.Frame
+    _mouse_sens_var: tk.StringVar
+    _mouse_sens_spin: ttk.Spinbox
+    _mouse_ratio_var: tk.StringVar
+    _mouse_ratio_spin: ttk.Spinbox
+    _mouse_invert_x_var: tk.BooleanVar
+    _mouse_invert_x_cb: ttk.Checkbutton
+    _mouse_invert_y_var: tk.BooleanVar
+    _mouse_invert_y_cb: ttk.Checkbutton
+    _mouse_hotkey_var: tk.StringVar
+    _mouse_hotkey_entry: ttk.Entry
+    _mouse_cal_section: CollapsibleSection
+    _mouse_dpi_var: tk.StringVar
+    _mouse_dpi_spin: ttk.Spinbox
+    _mouse_target_var: tk.StringVar
+    _mouse_target_spin: ttk.Spinbox
+    _mouse_calc_button: ttk.Button
+    _mouse_cal_label_var: tk.StringVar
+    _mouse_roll_var: tk.StringVar
+    _mouse_roll_combo: ttk.Combobox
+    _mouse_reset_button: ttk.Button
+    _mouse_advanced: CollapsibleSection
+    _mouse_smooth_var: tk.StringVar
+    _mouse_smooth_spin: ttk.Spinbox
+    _mouse_gravity_var: tk.BooleanVar
+    _mouse_gravity_cb: ttk.Checkbutton
 
     def __init__(
         self,
@@ -108,20 +151,15 @@ class ImuPanel:
         # 開始時にGUIスレッドで読む。非表示窓の窓関数からTkを触らない。
         self._owner_hwnd = 0
         self._clip_rect: tuple[int, int, int, int] | None = None
-        self._saved_cursors: list[tuple[Any, str]] = []
-        self._saved_bindtags: list[tuple[Any, tuple[str, ...]]] = []
+        self._pointer_lock = PointerLockController(_CAPTURE_BLOCK_TAG)
         self._esc_bindings: list[tuple[Any, str]] = []
         # 開始時にGUIスレッドで読み取った値。作業スレッドからTk変数を
         # 読むと「main thread is not in main loop」で落ちる。
         self._start_play_path = ""
         self._start_record_path = ""
         self._start_record_on = False
-        # 直近1秒の最大振幅。表示は瞬時値のため、単発の跳び(spike)を
-        # 見落とす。Switch側の誤動作切り分け用に統計行へ出す。
-        self._peak_g = 0.0
-        self._peak_a = 0.0
-        self._acc_min: list[int | None] = [None, None, None]
-        self._acc_max: list[int | None] = [None, None, None]
+        # 直近1秒の最大振幅（送出スレッドと GUI スレッド間でロック保護）。
+        self._stats_tracker = ImuStatsTracker()
         # 送出レート表示用（前回の累計と時刻）。
         self._last_sent: int | None = None
         self._last_sent_t: float | None = None
@@ -276,240 +314,9 @@ class ImuPanel:
             command=self._on_debug_toggled,
         )
         self._debug_cb.grid(row=0, column=2, sticky=tk.E, padx=2, pady=2)
-        # 記録は任意。チェックするまで保存先を畳み、入力源の設定を先に見せる。
-        # 記録の有無は開始時に読む（送出中の切替は次回の開始から効く）。
-        self._record_frame = ttk.Frame(body)
-        self._record_frame.columnconfigure(0, weight=1)
-        self._record_var = tk.BooleanVar(value=False)
-        self._record_cb = ttk.Checkbutton(
-            self._record_frame,
-            text="送出値を記録する",
-            variable=self._record_var,
-            command=self._on_record_toggled,
-        )
-        self._record_cb.grid(row=0, column=0, sticky=tk.W, padx=2)
-        self._record_path_frame = ttk.Frame(self._record_frame)
-        self._record_path_frame.columnconfigure(1, weight=1)
-        ttk.Label(self._record_path_frame, text="ファイル").grid(
-            row=0, column=0, sticky=tk.W, padx=2, pady=2
-        )
-        self._record_path_var = tk.StringVar(value="records/motion.pgyro")
-        self._record_entry = ttk.Entry(
-            self._record_path_frame, width=18, textvariable=self._record_path_var
-        )
-        self._record_entry.grid(row=0, column=1, sticky=tk.EW, padx=2, pady=2)
-        self._record_browse = ttk.Button(
-            self._record_path_frame, text="参照…", command=self._on_pick_record
-        )
-        self._record_browse.grid(row=0, column=2, sticky=tk.E, padx=2, pady=2)
-        self._record_path_frame.grid(row=1, column=0, sticky=tk.EW, pady=(2, 0))
-        self._record_path_frame.grid_remove()
-        self._record_frame.grid(
-            row=5, column=0, columnspan=3, sticky=tk.EW, pady=(8, 0)
-        )
-        # 手動入力: 6軸の生値を直接指定して送る。入力源が「手動入力」の
-        # ときだけ表示する。値はtraceでメインスレッドから取り込み、
-        # 送出スレッドはスナップショット(int6)だけを読む。
-        self._manual_values = [0, 0, 4096, 0, 0, 0]
-        self._manual_vars: list[tk.StringVar] = []
-        # 入れ子 LabelFrame を廃し、枠線なしの SectionFrame で見出しと余白だけでまとめる。
-        self._manual_frame = SectionFrame(body, "手動入力（生値 LSB）")
-        manual_body = self._manual_frame.body
-        for i, (name, dflt) in enumerate(
-            zip(("AX", "AY", "AZ", "GX", "GY", "GZ"), self._manual_values)
-        ):
-            r, c = divmod(i, 3)
-            ttk.Label(manual_body, text=name).grid(
-                row=r, column=c * 2, sticky=tk.W, padx=(8 if c else 0, 4), pady=4
-            )
-            var = tk.StringVar(value=str(dflt))
-            spin = ttk.Spinbox(
-                manual_body,
-                from_=-32768,
-                to=32767,
-                width=6,
-                textvariable=var,
-            )
-            spin.grid(row=r, column=c * 2 + 1, sticky=tk.W, padx=(0, 4), pady=4)
-            normalize = self._make_manual_normalizer(i, var)
-            spin.bind("<FocusOut>", normalize, add="+")
-            spin.bind("<Return>", normalize, add="+")
-            var.trace_add("write", self._make_manual_trace(i, var))
-            self._manual_vars.append(var)
-        # 反転・感度の行（4）と重ねない。
-        self._manual_frame.grid(
-            row=6,
-            column=0,
-            columnspan=3,
-            sticky=tk.EW,
-            pady=(px(frame, GAP_GROUP), 0),
-        )
-        self._manual_frame.grid_remove()
-        # マウス入力: 日常使う操作を先に、感度計算と詳細調整は必要時だけ開く。
-        # ホットキーはキャプチャ解除用（修飾キー必須）。
-        self._mouse_frame = ttk.Frame(body)
-        self._mouse_frame.columnconfigure(0, weight=1)
-        top_row = ttk.Frame(self._mouse_frame)
-        top_row.grid(row=0, column=0, sticky=tk.EW)
-        ttk.Label(top_row, text="感度").pack(side=tk.LEFT, padx=2, pady=2)
-        self._mouse_sens_var = tk.StringVar(value="0.05")
-        self._mouse_sens_spin = ttk.Spinbox(
-            top_row,
-            from_=0.0001,
-            to=10.0,
-            increment=0.005,
-            width=9,
-            format="%.4f",
-            textvariable=self._mouse_sens_var,
-        )
-        self._mouse_sens_spin.pack(side=tk.LEFT, padx=(0, 2), pady=2)
-        ttk.Label(top_row, text="上下比").pack(side=tk.LEFT, padx=(12, 2), pady=2)
-        self._mouse_ratio_var = tk.StringVar(value="1.0")
-        self._mouse_ratio_spin = ttk.Spinbox(
-            top_row,
-            from_=0.05,
-            to=10.0,
-            increment=0.05,
-            width=6,
-            format="%.2f",
-            textvariable=self._mouse_ratio_var,
-        )
-        self._mouse_ratio_spin.pack(side=tk.LEFT, padx=(0, 2), pady=2)
-        invert_row = ttk.Frame(self._mouse_frame)
-        invert_row.grid(row=1, column=0, sticky=tk.W, pady=2)
-        self._mouse_invert_x_var = tk.BooleanVar(value=False)
-        self._mouse_invert_x_cb = ttk.Checkbutton(
-            invert_row,
-            text="左右反転",
-            variable=self._mouse_invert_x_var,
-            command=self._on_mouse_setting_changed,
-        )
-        self._mouse_invert_x_cb.pack(side=tk.LEFT, padx=2)
-        self._mouse_invert_y_var = tk.BooleanVar(value=False)
-        self._mouse_invert_y_cb = ttk.Checkbutton(
-            invert_row,
-            text="上下反転",
-            variable=self._mouse_invert_y_var,
-            command=self._on_mouse_setting_changed,
-        )
-        self._mouse_invert_y_cb.pack(side=tk.LEFT, padx=2)
-        hotkey_row = ttk.Frame(self._mouse_frame)
-        hotkey_row.grid(row=3, column=0, sticky=tk.EW)
-        hotkey_row.columnconfigure(1, weight=1)
-        ttk.Label(hotkey_row, text="解除キー").grid(
-            row=0, column=0, sticky=tk.W, padx=2, pady=2
-        )
-        self._mouse_hotkey_var = tk.StringVar(value="ctrl+alt+m")
-        self._mouse_hotkey_entry = ttk.Entry(
-            hotkey_row, width=16, textvariable=self._mouse_hotkey_var
-        )
-        self._mouse_hotkey_entry.grid(row=0, column=1, sticky=tk.EW, padx=2, pady=2)
-        # 送出中でも感度・上下比・反転は次のサンプルから効かせる。
-        # 打鍵ごとではなく、確定（FocusOut/Return）で読み取る。
-        for spin in (self._mouse_sens_spin, self._mouse_ratio_spin):
-            spin.bind("<FocusOut>", self._on_mouse_setting_changed, add="+")
-            spin.bind("<Return>", self._on_mouse_setting_changed, add="+")
-        self._mouse_hotkey_entry.bind(
-            "<FocusOut>", self._on_mouse_setting_changed, add="+"
-        )
-        self._mouse_hotkey_entry.bind(
-            "<Return>", self._on_mouse_setting_changed, add="+"
-        )
-        # DPIと360°距離は感度を決めるときだけ使う。結果は計算欄の中で
-        # 改行して示し、狭い別窓でも右端が切れないようにする。
-        self._mouse_cal_section = CollapsibleSection(
-            self._mouse_frame, "感度を距離から計算"
-        )
-        self._mouse_cal_section.grid(
-            row=4, column=0, sticky=tk.EW, pady=(px(frame, GAP_GROUP), 0)
-        )
-        cal_row = ttk.Frame(self._mouse_cal_section.body)
-        cal_row.pack(fill=tk.X)
-        ttk.Label(cal_row, text="DPI").pack(side=tk.LEFT, padx=2)
-        self._mouse_dpi_var = tk.StringVar(value="800")
-        self._mouse_dpi_spin = ttk.Spinbox(
-            cal_row,
-            from_=100,
-            to=32000,
-            increment=100,
-            width=7,
-            textvariable=self._mouse_dpi_var,
-        )
-        self._mouse_dpi_spin.pack(side=tk.LEFT, padx=(0, 2))
-        ttk.Label(cal_row, text="360°距離").pack(side=tk.LEFT, padx=(10, 2))
-        self._mouse_target_var = tk.StringVar(value="20")
-        self._mouse_target_spin = ttk.Spinbox(
-            cal_row,
-            from_=1,
-            to=100,
-            increment=1,
-            width=5,
-            format="%.0f",
-            textvariable=self._mouse_target_var,
-        )
-        self._mouse_target_spin.pack(side=tk.LEFT, padx=(0, 2))
-        self._mouse_calc_button = ttk.Button(
-            self._mouse_cal_section.body, text="計算", command=self._on_mouse_calculate
-        )
-        self._mouse_calc_button.pack(side=tk.LEFT, padx=2, pady=2)
-        self._mouse_cal_label_var = tk.StringVar(value="")
-        ttk.Label(
-            self._mouse_cal_section.body, textvariable=self._mouse_cal_label_var
-        ).pack(side=tk.LEFT, padx=(8, 0))
-        for spin in (self._mouse_dpi_spin, self._mouse_target_spin):
-            spin.bind("<FocusOut>", self._on_mouse_setting_changed, add="+")
-            spin.bind("<Return>", self._on_mouse_setting_changed, add="+")
-        roll_row = ttk.Frame(self._mouse_frame)
-        roll_row.grid(row=2, column=0, sticky=tk.EW, pady=(2, 0))
-        ttk.Label(roll_row, text="ロール").pack(side=tk.LEFT, padx=2)
-        self._mouse_roll_var = tk.StringVar(value="なし")
-        self._mouse_roll_combo = ttk.Combobox(
-            roll_row,
-            width=9,
-            state="readonly",
-            textvariable=self._mouse_roll_var,
-            values=[label for _name, label in ROLL_LABELS],
-        )
-        self._mouse_roll_combo.pack(side=tk.LEFT, padx=(0, 2))
-        self._mouse_roll_combo.bind(
-            "<<ComboboxSelected>>", self._on_mouse_roll_changed, add=""
-        )
-        self._mouse_reset_button = ttk.Button(
-            roll_row, text="姿勢リセット", command=self._on_mouse_reset
-        )
-        self._mouse_reset_button.pack(side=tk.LEFT, padx=(12, 2))
-        self._mouse_advanced = CollapsibleSection(self._mouse_frame, "詳細調整")
-        self._mouse_advanced.grid(row=5, column=0, sticky=tk.EW)
-        advanced = self._mouse_advanced.body
-        ttk.Label(advanced, text="平滑化").pack(side=tk.LEFT, padx=2, pady=2)
-        self._mouse_smooth_var = tk.StringVar(value="1.0")
-        self._mouse_smooth_spin = ttk.Spinbox(
-            advanced,
-            from_=0.05,
-            to=1.0,
-            increment=0.05,
-            width=6,
-            format="%.2f",
-            textvariable=self._mouse_smooth_var,
-        )
-        self._mouse_smooth_spin.pack(side=tk.LEFT, padx=(0, 12), pady=2)
-        self._mouse_smooth_spin.bind(
-            "<FocusOut>", self._on_mouse_setting_changed, add="+"
-        )
-        self._mouse_smooth_spin.bind(
-            "<Return>", self._on_mouse_setting_changed, add="+"
-        )
-        self._mouse_gravity_var = tk.BooleanVar(value=True)
-        self._mouse_gravity_cb = ttk.Checkbutton(
-            advanced,
-            text="重力追従",
-            variable=self._mouse_gravity_var,
-            command=self._on_mouse_setting_changed,
-        )
-        self._mouse_gravity_cb.pack(side=tk.LEFT, padx=2, pady=2)
-        # 入力源の直下に表示し、共通の記録欄より先に操作できるようにする。
-        self._mouse_frame.grid(row=2, column=0, columnspan=3, sticky=tk.EW, pady=(4, 0))
-        self._mouse_frame.grid_remove()
+        build_record_section(self, body)
+        build_manual_section(self, body, frame)
+        build_mouse_section(self, body, frame)
         self._source_cb.bind("<<ComboboxSelected>>", self._on_source_changed, add="")
         self._apply_visibility()
         self._load_settings_into_vars()
@@ -1071,10 +878,26 @@ class ImuPanel:
         self._mouse_last_events = None
         self._mouse_last_events_t = None
 
+    @property
+    def _saved_cursors(self) -> list[tuple[Any, str]]:
+        return self._pointer_lock.saved_cursors
+
+    @_saved_cursors.setter
+    def _saved_cursors(self, value: list[tuple[Any, str]]) -> None:
+        self._pointer_lock.saved_cursors = value
+
+    @property
+    def _saved_bindtags(self) -> list[tuple[Any, tuple[str, ...]]]:
+        return self._pointer_lock.saved_bindtags
+
+    @_saved_bindtags.setter
+    def _saved_bindtags(self, value: list[tuple[Any, tuple[str, ...]]]) -> None:
+        self._pointer_lock.saved_bindtags = value
+
     @staticmethod
     def _block_mouse_event(_event: Any) -> str:
         """キャプチャ中にTkのマウス処理へ渡さない。"""
-        return "break"
+        return PointerLockController.block_mouse_event(_event)
 
     def _on_escape(self, _event: Any = None) -> str | None:
         """Escでジャイロ送出を停止する（停止ボタンと同じ）。"""
@@ -1092,93 +915,14 @@ class ImuPanel:
         return "break"
 
     def _release_pad_pointer_state(self) -> None:
-        """キャプチャ切替時に、マウスで掴んだスティック/ボタンを解放する。
-
-        キャプチャ中にクリックが通ると、仮想パッドのスティック掴みが
-        残ってゲームパッド入力を上書きし続ける。開始・停止のどちらでも
-        明示的に離す。カメラ面（旧CaptureArea）のマウススティックも対象。
-        """
-        try:
-            pad = self._pad_provider() if self._pad_provider is not None else None
-        except Exception:
-            pad = None
-        if pad is not None:
-            release = getattr(pad, "releaseAllHeld", None)
-            if callable(release):
-                try:
-                    release()
-                except Exception:
-                    pass
-        try:
-            preview = (
-                self._preview_provider() if self._preview_provider is not None else None
-            )
-        except Exception:
-            preview = None
-        if preview is None:
-            return
-        for attr, method_name in (
-            ("_stick_left", "mouseLeftRelease"),
-            ("_stick_right", "mouseRightRelease"),
-        ):
-            state = getattr(preview, attr, None)
-            if not bool(getattr(state, "active", False)):
-                continue
-            release = getattr(preview, method_name, None)
-            if callable(release):
-                try:
-                    release()
-                except Exception:
-                    pass
+        """キャプチャ切替時に、マウスで掴んだスティック/ボタンを解放する。"""
+        self._pointer_lock.release_pad_pointer_state(
+            self._pad_provider, self._preview_provider
+        )
 
     def _set_mouse_cursor_hidden(self, hidden: bool) -> None:
         """キャプチャ中だけカーソルを隠し、GUIクリックを止める。"""
-        if hidden:
-            if self._saved_cursors or self._saved_bindtags:
-                return
-            widgets: list[Any] = []
-            try:
-                widgets.append(self.frame.winfo_toplevel())
-            except Exception:
-                return
-            index = 0
-            while index < len(widgets):
-                widget = widgets[index]
-                index += 1
-                try:
-                    previous = str(widget.cget("cursor"))
-                except Exception:
-                    previous = ""
-                try:
-                    widget.configure(cursor="none")
-                except Exception:
-                    pass
-                else:
-                    self._saved_cursors.append((widget, previous))
-                try:
-                    original = widget.bindtags()
-                    widget.bindtags((_CAPTURE_BLOCK_TAG, *original))
-                except Exception:
-                    pass
-                else:
-                    self._saved_bindtags.append((widget, original))
-                try:
-                    widgets.extend(widget.winfo_children())
-                except Exception:
-                    pass
-            return
-        saved_tags, self._saved_bindtags = self._saved_bindtags, []
-        for widget, tags in saved_tags:
-            try:
-                widget.bindtags(tags)
-            except Exception:
-                pass
-        saved, self._saved_cursors = self._saved_cursors, []
-        for widget, cursor in saved:
-            try:
-                widget.configure(cursor=cursor)
-            except Exception:
-                pass
+        self._pointer_lock.set_cursor_hidden(self.frame, hidden)
 
     def _on_toggle(self) -> None:
         """送出の開始/停止。線操作は作業スレッドで行う。"""
@@ -1569,19 +1313,7 @@ class ImuPanel:
                 (ax, ay, az, gx, gy, gz), panel._live_trim
             )
 
-            peak_g = max(abs(gx), abs(gy), abs(gz)) * 0.06103
-            peak_a = max(abs(ax), abs(ay), abs(az)) * 0.000244
-            if peak_g > panel._peak_g:
-                panel._peak_g = peak_g
-            if peak_a > panel._peak_a:
-                panel._peak_a = peak_a
-            # 軸ごとの最小/最大。定値源なら0、FWのtimeout復帰や
-            # 読みの取りこぼしで跳べば幅として見える。
-            for i, v in enumerate((ax, ay, az)):
-                lo = panel._acc_min[i]
-                hi = panel._acc_max[i]
-                panel._acc_min[i] = v if lo is None or v < lo else lo
-                panel._acc_max[i] = v if hi is None or v > hi else hi
+            panel._stats_tracker.record(ax, ay, az, gx, gy, gz)
             view_sample = (ax, ay, az, gx, gy, gz)
             panel._push_view(view_sample)
             # 実際に送出する値を記録する（再生で同じ値が戻る）。
@@ -1818,24 +1550,16 @@ class ImuPanel:
     def _refresh_stats(self) -> None:
         """統計表示を更新する。送出中のみ読む。"""
         if not self._streaming:
-            self._peak_g = 0.0
-            self._peak_a = 0.0
+            self._stats_tracker.reset()
             try:
                 self._stats_var.set("停止中")
             except Exception:
                 pass
             return
-        peak_g = self._peak_g
-        peak_a = self._peak_a
-        self._peak_g = 0.0
-        self._peak_a = 0.0
-        spans = []
-        for i in range(3):
-            lo = self._acc_min[i]
-            hi = self._acc_max[i]
-            spans.append(0.0 if lo is None or hi is None else (hi - lo) * 0.000244)
-        self._acc_min = [None, None, None]
-        self._acc_max = [None, None, None]
+        snap = self._stats_tracker.consume()
+        peak_g = snap.peak_g
+        peak_a = snap.peak_a
+        spans = snap.acc_spans
         span_txt = f"ΔA=({spans[0]:.2f},{spans[1]:.2f},{spans[2]:.2f})G"
         rec_txt = ""
         recorder = self._recorder
