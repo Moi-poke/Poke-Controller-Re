@@ -11,7 +11,6 @@ from __future__ import annotations
 import base64
 import os
 import re
-import subprocess
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
@@ -19,6 +18,10 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain.Camera import Camera
+from pokecon.domain.camera.device_service import (
+    enumerate_camera_devices,
+    resolve_camera_selection,
+)
 from pokecon.domain.display_mode import (
     DEFAULT_SHOW_MODE,
     DEFAULT_SHOW_SIZE,
@@ -30,6 +33,7 @@ from pokecon.domain.dshow_devices import list_video_input_devices
 from pokecon.ui import WindowUtils
 from pokecon.ui.GuiAssets import CaptureArea
 from pokecon.ui.combo_fit import fit_combo_width
+from pokecon.ui.preview.filter_dialog import open_filter_dialog
 from pokecon.ui.tab_fit import TabFit
 from pokecon.ui.tooltip import Tooltip
 
@@ -782,33 +786,22 @@ class CameraPanelMixin:
         名前だけでは選んだ台が分からない。表示は必ず先頭に番号を付け、
         Windows では DevicePath から作った短い識別子も添える。
         """
-        devices: list[tuple[str, str]] = []  # (名前, 識別子)
-
-        if self.os_name == "Windows":
-            # COM を直接叩く（core.dshow_devices）。pythonnet と同梱 DLL は
-            # 置き場所や .NET のローダー次第で読み込みに失敗していた。
-            for cam in list_video_input_devices():
-                # DevicePath は USB のポートごとに異なる。差し直さない限り不変
-                devices.append((cam.name, WindowUtils.deviceKey(cam.device_path)))
-
-        elif self.os_name == "Darwin":
-            cmd = (
-                'system_profiler SPCameraDataType | grep "^    [^ ]" '
-                '| sed "s/    //" | sed "s/://" '
-            )
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True)
-            ret = res.stdout.decode("utf-8")
-            # macOS からは固有の識別子が取れないので番号だけで区別する
-            devices = [(line, "") for line in ret.split("\n") if line]
-
-        else:
+        devices = enumerate_camera_devices(
+            self.os_name,
+            device_key_fn=WindowUtils.deviceKey,
+            dshow_list_fn=list_video_input_devices,
+        )
+        if devices is None:
             return
 
-        self.camera_dic = {i: name for i, (name, _) in enumerate(devices)}
-        self.camera_keys = {i: key for i, (_, key) in enumerate(devices)}
-        disable_id = len(devices)
-        self.camera_dic[disable_id] = "Disable"
-        self.camera_keys[disable_id] = ""
+        saved_key = self.camera_key.get()
+        selection = resolve_camera_selection(
+            devices,
+            saved_key=saved_key,
+            current_id=self.camera_id.get(),
+        )
+        self.camera_dic = selection.camera_dic
+        self.camera_keys = selection.camera_keys
 
         # 表示名は必ず一意にする。番号が入るので同名でも取り違えない
         self._camera_labels = [
@@ -819,34 +812,20 @@ class CameraPanelMixin:
         fit_combo_width(self.Camera_Name, min_chars=16, max_chars=32)
         logger.debug(f"Camera list: {self._camera_labels}")
 
-        dev_num = len(devices)
-        if dev_num == 0:
+        if len(devices) == 0:
             print("No camera devices can be found.")
             logger.warning("No camera devices can be found.")
 
-        # 同じ物理ボードを掴み直せるよう、まず識別子で照合する。
-        # 認識順は起動のたびに入れ替わることがあるため番号だけでは足りない。
-        saved_key = self.camera_key.get()
-        matched = None
-        matched_by_key = False
-        if saved_key:
-            for cam_id, key in self.camera_keys.items():
-                if key and key == saved_key:
-                    matched = cam_id
-                    matched_by_key = True
-                    break
-        if matched is None:
-            matched = self.camera_id.get()
-        if not 0 <= matched <= disable_id:
+        if selection.out_of_range:
             print("Inappropriate camera ID! -> set to 0")
             logger.warning("Inappropriate camera ID! -> set to 0")
-            matched = 0
 
+        matched = selection.matched_id
         self.camera_id.set(matched)
         # 識別子で見つからず番号へ戻したときは、保存済みの識別子を消さない。
         # 一時的に抜けているだけのカメラが戻ったとき、次の起動・再読み込みで
         # 同じ個体を選び直せるようにするため（別のボードの key で上書きしない）。
-        if matched_by_key or not saved_key:
+        if selection.matched_by_key or not saved_key:
             self.camera_key.set(self.camera_keys.get(matched, ""))
         elif saved_key:
             message = (
@@ -1065,141 +1044,14 @@ class CameraPanelMixin:
             self.preview.clearPreviewFilter()
 
     def openFilterDialog(self) -> None:
-        """表示フィルタ設定ダイアログを開く。閉じても設定は保持される。
-
-        調整中はプレビューへ即時反映するが、iniへの保存はしない。
-        保存はこの窓を閉じたときとアプリ終了時だけにする（操作のたびに
-        書くと高頻度すぎるため）。終了時は Window.exit 経由の
-        _save_settings がパネル側の辞書を書き出す。
-        """
-        dlg = tk.Toplevel(self.root)
-        dlg.title("表示フィルタ設定")
-        params = self._filt_params
-        # スライダーの初期値はパネル側の辞書（＝設定ファイルの内容）。
-        # 刻みは項目で決める（値の型では決めない。丸めでfloat化するため）。
-        corr_specs = (
-            ("gamma", "ガンマ", 0.1, 3.0, 0.01),
-            ("contrast", "コントラスト", -2.0, 2.0, 0.01),
-            ("brightness", "輝度", -100, 100, 1),
-            ("saturation", "彩度", 0.0, 3.0, 0.01),
-            ("hue_shift", "色相シフト", -90, 90, 1),
+        """表示フィルタ設定ダイアログを開く。閉じても設定は保持される。"""
+        open_filter_dialog(
+            self.root,
+            self._filt_params,
+            filt_enabled=self.filt_enabled,
+            on_apply=self.applyPreviewFilter,
+            on_save=self._on_setting_changed,
         )
-        hsv_specs = (
-            ("lower_H", "下限 H", 0, 179, 1, params["lower"][0]),
-            ("lower_S", "下限 S", 0, 255, 1, params["lower"][1]),
-            ("lower_V", "下限 V", 0, 255, 1, params["lower"][2]),
-            ("upper_H", "上限 H", 0, 179, 1, params["upper"][0]),
-            ("upper_S", "上限 S", 0, 255, 1, params["upper"][1]),
-            ("upper_V", "上限 V", 0, 255, 1, params["upper"][2]),
-        )
-        scales: dict[str, tk.Scale] = {}
-
-        def _add_section(title: str, row: int) -> int:
-            ttk.Label(dlg, text=title, font=("", 10, "bold")).grid(
-                column=0, row=row, columnspan=2, padx=5, pady=(8, 0), sticky="w"
-            )
-            return row + 1
-
-        def _add_scale(
-            key: str,
-            label: str,
-            lo: float,
-            hi: float,
-            step: float,
-            init: float,
-            row: int,
-        ) -> int:
-            ttk.Label(dlg, text=label).grid(column=0, row=row, padx=5, sticky="ew")
-            sc = tk.Scale(
-                dlg,
-                from_=lo,
-                to=hi,
-                resolution=step,
-                orient=tk.HORIZONTAL,
-                length=200,
-            )
-            sc.set(init)
-            sc.grid(column=1, row=row, padx=5, sticky="ew")
-            scales[key] = sc
-            return row + 1
-
-        row = _add_section("色補正（抽出より先にかかる）", 0)
-        for key, label, lo, hi, step in corr_specs:
-            row = _add_scale(key, label, lo, hi, step, float(params[key]), row)
-        row = _add_section("色抽出", row)
-        for key, label, lo, hi, step, init in hsv_specs:
-            row = _add_scale(key, label, lo, hi, step, init, row)
-
-        mode_var = tk.StringVar(value=str(params["mode"]))
-
-        def _on_change(*_args: Any) -> None:
-            params["gamma"] = round(float(scales["gamma"].get()), 2)
-            params["contrast"] = round(float(scales["contrast"].get()), 2)
-            params["brightness"] = int(scales["brightness"].get())
-            params["saturation"] = round(float(scales["saturation"].get()), 2)
-            params["hue_shift"] = int(scales["hue_shift"].get())
-            params["lower"] = [
-                int(scales["lower_H"].get()),
-                int(scales["lower_S"].get()),
-                int(scales["lower_V"].get()),
-            ]
-            params["upper"] = [
-                int(scales["upper_H"].get()),
-                int(scales["upper_S"].get()),
-                int(scales["upper_V"].get()),
-            ]
-            params["mode"] = mode_var.get()
-            if bool(self.filt_enabled.get()):
-                self.applyPreviewFilter()
-
-        for sc in scales.values():
-            sc.config(command=lambda _v: _on_change())
-
-        ttk.Radiobutton(
-            dlg,
-            text="対象外をグレー化",
-            variable=mode_var,
-            value="gray_out",
-            command=_on_change,
-        ).grid(column=0, columnspan=2, row=row, sticky="w")
-        row += 1
-        ttk.Radiobutton(
-            dlg,
-            text="マスク表示",
-            variable=mode_var,
-            value="mask",
-            command=_on_change,
-        ).grid(column=0, columnspan=2, row=row, sticky="w")
-        row += 1
-
-        def _reset_defaults() -> None:
-            """全11項目＋モードを既定に戻す（ON/OFFは変えない）。"""
-            from pokecon.domain import preview_filter as _pf
-
-            for key, value in _pf.DEFAULT_CORRECTION.items():
-                scales[key].set(value)
-            scales["lower_H"].set(0)
-            scales["lower_S"].set(0)
-            scales["lower_V"].set(0)
-            scales["upper_H"].set(179)
-            scales["upper_S"].set(255)
-            scales["upper_V"].set(255)
-            mode_var.set("gray_out")
-            _on_change()
-
-        ttk.Button(dlg, text="既定に戻す", command=_reset_defaults).grid(
-            column=0, columnspan=2, row=row, pady=8
-        )
-
-        def _on_close() -> None:
-            """窓を閉じるときだけ保存する。保存の失敗で閉じるのを止めない。"""
-            try:
-                # _save_settings がパネル側の辞書を書き出す入口。
-                self._on_setting_changed()
-            finally:
-                dlg.destroy()
-
-        dlg.protocol("WM_DELETE_WINDOW", _on_close)
 
     def OpenCaptureDir(self) -> None:
         WindowUtils.openDirectory(

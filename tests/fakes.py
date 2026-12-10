@@ -349,3 +349,72 @@ class _HuntUpgradeSer:
                 if self.adopt_1m or not self.revert_pico:
                     self.pico_rate = self.upgrade_rate
             return len(data)
+
+
+class FakeClock:
+    """テスト用の仮想時計。advance() / sleep() で決定論的に時刻を進める。"""
+
+    def __init__(self, start: float = 0.0) -> None:
+        self.now = float(start)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> float:
+        self.now += float(seconds)
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.advance(seconds)
+
+
+class FakeCam:
+    """テスト用の最小カメラ偽物。任意フレーム列と開閉状態を模擬する。"""
+
+    def __init__(
+        self,
+        frame: Any = None,
+        *,
+        opened: bool = True,
+        capture_size: tuple[int, int] = (1280, 720),
+    ) -> None:
+        self.frame = frame
+        self._opened = opened
+        self.capture_size = capture_size
+        self.saved: list[tuple[Any, Any]] = []
+
+    def isOpened(self) -> bool:
+        return self._opened
+
+    def readFrame(self, copy: bool = False) -> Any:
+        if copy and hasattr(self.frame, "copy"):
+            return self.frame.copy()
+        return self.frame
+
+    def saveCapture(
+        self, filename: Any = None, crop: Any = None, crop_ax: Any = None
+    ) -> bool:
+        self.saved.append((filename, crop if crop is not None else crop_ax))
+        return True
+
+
+class FakePreviewArea:
+    """テスト用の最小プレビュー領域偽物。オーバーレイ・表示呼び出しを記録する。"""
+
+    def __init__(self) -> None:
+        self.rects: list[tuple[Any, ...]] = []
+        self.badges: list[tuple[Any, ...]] = []
+        self.cleared_rects = 0
+        self.cleared_badges = 0
+
+    def ImgRect(self, *args: Any, **kwargs: Any) -> None:
+        self.rects.append((args, kwargs))
+
+    def deleteImageRect(self) -> None:
+        self.cleared_rects += 1
+
+    def setStatusBadge(self, *args: Any, **kwargs: Any) -> None:
+        self.badges.append((args, kwargs))
+
+    def clearStatusBadge(self) -> None:
+        self.cleared_badges += 1

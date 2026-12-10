@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Mapping
-from typing import Any, Literal, assert_never
+from typing import Any, Final, Literal, assert_never
 
 from loguru import logger
 from pokecon.domain.preview.win32_clock import (
@@ -67,6 +67,8 @@ from pokecon.domain.preview.win32_clock import (
     _worker_post_wake as _worker_post_wake,
     _worker_signal_from_public as _worker_signal_from_public,
 )
+
+_TEARDOWN_JOIN_TIMEOUT_S: Final[float] = 0.02
 
 
 def _create_native_runtime(
@@ -206,7 +208,7 @@ class PreviewClock:
     def _dispose_failed_native_runtime(self, runtime: _NativeRuntime) -> bool:
         self._request_native_stop(runtime)
         try:
-            joined = runtime.join(1.0)
+            joined = runtime.join(_TEARDOWN_JOIN_TIMEOUT_S)
         except (OSError, RuntimeError, ValueError, AttributeError):
             joined = False
             self._last_health_callback_result = -1
@@ -813,7 +815,7 @@ class PreviewClock:
                 self._schedule_teardown_retry()
                 return StopResult.PENDING
         try:
-            joined = runtime.join(1.0)
+            joined = runtime.join(_TEARDOWN_JOIN_TIMEOUT_S)
         except (OSError, RuntimeError, ValueError, AttributeError):
             joined = False
             self._last_health_callback_result = -1
