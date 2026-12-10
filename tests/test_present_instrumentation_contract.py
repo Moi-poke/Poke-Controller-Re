@@ -37,14 +37,14 @@ from typing import Any
 
 import numpy as np
 from gdi_source_readers import (
-    HARNESS_SOURCE,
+    HARNESS_SOURCES,
     annotated_field_names,
     class_method,
     class_node,
+    combined_module_tree,
     dotted_name,
     enclosing_function,
     function_assignment_statement,
-    module_tree,
     names_bound_to_call,
     names_in_line_span,
     referenced_names,
@@ -62,7 +62,7 @@ def _harness_module() -> Any:
 
 
 def _harness_tree() -> ast.Module:
-    return module_tree(HARNESS_SOURCE)
+    return combined_module_tree(HARNESS_SOURCES)
 
 
 def _function(tree: ast.Module, name: str) -> ast.FunctionDef:

@@ -29,12 +29,28 @@ SERIAL_CONTROLLER = _REPO_ROOT / "SerialController"
 GUI_ASSETS_SOURCE = SERIAL_CONTROLLER / "pokecon" / "ui" / "GuiAssets.py"
 WINDOW_SOURCE = SERIAL_CONTROLLER / "pokecon" / "app" / "Window.py"
 HARNESS_SOURCE = _REPO_ROOT / "tests" / "preview_fps_support.py"
+HARNESS_SOURCES: tuple[Path, ...] = (
+    HARNESS_SOURCE,
+    *sorted((_REPO_ROOT / "tests" / "support" / "preview").glob("*.py")),
+)
 
 
 def module_tree(path: Path) -> ast.Module:
     """Parse a production or harness file, reporting absence as a missing file."""
     assert path.is_file(), f"source file is missing: {path}"
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+def combined_module_tree(paths: tuple[Path, ...]) -> ast.Module:
+    """Parse multiple modules into a single AST with disjoint line-number bands."""
+    body: list[ast.stmt] = []
+    for index, path in enumerate(paths):
+        tree = module_tree(path)
+        offset = index * 100_000
+        if offset:
+            ast.increment_lineno(tree, offset)
+        body.extend(tree.body)
+    return ast.Module(body=body, type_ignores=[])
 
 
 def class_node(tree: ast.Module, name: str) -> ast.ClassDef:
