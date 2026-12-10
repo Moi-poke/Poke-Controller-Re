@@ -31,6 +31,7 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain import CommandHistory, CommandStats
+from pokecon.runtime.live_fence import LiveFenceController
 
 # 停止を頼んでから、戻って来ないかを見に行く間隔(ms)。
 # 後始末が呼ばれない経路に入ったとき、操作だけは戻すために使う。
@@ -112,25 +113,15 @@ class CommandRunner:
         self._gui_thread_id: int = threading.get_ident()
         # 完了取り出しの予約。見張りとは別枠で覚えて取り消せるようにする。
         self._poll_id: Any = None
-        # 打ち切り後に塞いだ古い作業の線。生きている間の新規開始は断り
-        # 二重駆動にしない。死んだのを見たら外す。
-        self._fenced_thread: Any = None
-        # 打切りで止めた live worker を起こし直す必要があるかの印。
-        #   live 経路は列へ積むだけで同期送信しないため、止めたまま
-        #   黙って無音になる。
-        self._fenced_live = False
-        # 打切りで逃げたコマンドの送り元。再開時にこの持ち分だけを取り下げる
-        # （全所有者を消すと、人の入力や次のコマンドの初回押下まで消える）。
-        self._fenced_owner: str | None = None
-        # 再開の世代。後発の再開や終了で、走っている再試行を打ち切る。
-        self._resume_gen = 0
+        # 打ち切り後に塞いだ古い作業の線・live worker 封鎖と再開を委譲する。
+        self._fence = LiveFenceController(is_closing=lambda: self._closing)
         # 走行記録の受け先（SerialService）。無いときは記録しない。
         # Window が組み立て後に set_diag で渡す。呼び出しは例外を握り、
         # 記録の失敗で実行を壊さない。
         self._diag: Any = None
         self._diag_profile = ""
         # 後始末の理由。手動停止・打切り・完了のいずれか。開始で戻す。
-        self._end_reason = "完了"
+        self._end_reason = CommandHistory.RESULT_DONE
         # 実行履歴の受け先。set_history で渡さなければ履歴は残さない。
         # Window が組み立て後に渡す。開始・終了の成否は変えない。
         self.history_dirty = False
@@ -277,7 +268,9 @@ class CommandRunner:
         if entry is None:
             return
         result = str(reason)
-        if result == "完了" and bool(getattr(finished, "_history_failed", False)):
+        if result == CommandHistory.RESULT_DONE and bool(
+            getattr(finished, "_history_failed", False)
+        ):
             result = CommandHistory.RESULT_ERROR
         try:
             elapsed: float | None = self._monotonic() - self._hist_t0
@@ -427,7 +420,7 @@ class CommandRunner:
             except Exception:
                 logger.error(traceback.format_exc())
         # 走行記録は開始の確定後に始める。失敗作の記録は残さない。
-        self._end_reason = "完了"
+        self._end_reason = CommandHistory.RESULT_DONE
         self._diag_begin(cmd_name)
         # 記録は辞書へ即時入るので、選択肢もその場で作り直せる。
         # Reload を待つと「さっき使ったのに最近使ったに出ない」ことになる。
@@ -462,7 +455,7 @@ class CommandRunner:
         self._notify(message)
         logger.info(message)
         self._state = "stopping"
-        self._end_reason = "手動停止"
+        self._end_reason = CommandHistory.RESULT_STOPPED
         self._on_state_changed()
         # 一時停止のまま止めると、退避と「人へ渡した」印が残る。止める
         # 前に戻す。resume は停止中でなければ何もしない。渡しっぱなし
@@ -656,157 +649,54 @@ class CommandRunner:
             self.post_on_gui(token)
             return True
 
-    def _reap_fenced_thread(self) -> None:
-        """塞ぎの線が死んでいたら外す。生きている間は残す。
+    @property
+    def _fenced_thread(self) -> Any:
+        return self._fence.fenced_thread
 
-        塞ぎを次の開始時に初めて外す作りだと、死んだ線でも開始を1回
-        断ってしまう。後始末と終了時にも見直し、死んでいれば外す。
-        生きている間は外さず二重駆動にしない。
-        """
-        fenced = self._fenced_thread
-        if fenced is None:
-            return
-        try:
-            alive = bool(fenced.is_alive())
-        except Exception:
-            alive = False
-        if not alive:
-            self._fenced_thread = None
-            self._resume_fenced_live()
+    @_fenced_thread.setter
+    def _fenced_thread(self, value: Any) -> None:
+        self._fence.fenced_thread = value
+
+    @property
+    def _fenced_live(self) -> bool:
+        return self._fence.fenced_live
+
+    @_fenced_live.setter
+    def _fenced_live(self, value: bool) -> None:
+        self._fence.fenced_live = value
+
+    @property
+    def _fenced_owner(self) -> str | None:
+        return self._fence.fenced_owner
+
+    @_fenced_owner.setter
+    def _fenced_owner(self, value: str | None) -> None:
+        self._fence.fenced_owner = value
+
+    @property
+    def _resume_gen(self) -> int:
+        return self._fence.resume_gen
+
+    @_resume_gen.setter
+    def _resume_gen(self, value: int) -> None:
+        self._fence.resume_gen = value
+
+    def _reap_fenced_thread(self) -> None:
+        """塞ぎの線が死んでいたら外す。生きている間は残す。"""
+        self._fence.reap_thread(self._ser)
 
     def _fence_live(self, ser: Any) -> None:
-        """生き残りが線へ書き続けないよう送出だけ止める。失敗は握る。
-
-        止める相手は live 経路の共有 worker でもある。止めたら覚えておき、
-        塞ぎを外すときに _resume_fenced_live で必ず起こし直す。覚えないと、
-        打ち切り後の実行が「申告は積まれるが1行も出ない」無音のまま走る
-        （利用者からは Start は押せて動いているのに Switch が動かない、
-        と見える）。
-        """
-        try:
-            if ser is not None:
-                capable = getattr(ser, "isLiveCapable", None)
-                running = getattr(ser, "isLiveWorkerRunning", None)
-                if callable(capable) and callable(running):
-                    try:
-                        if capable() and running():
-                            self._fenced_live = True
-                    except Exception as e:
-                        logger.warning(f"live worker の稼働確認で例外: {e}")
-                discard = getattr(ser, "discardLive", None)
-                if callable(discard):
-                    try:
-                        discard()
-                    except Exception as e:
-                        logger.warning(f"liveの破棄で例外: {e}")
-                stopper = getattr(ser, "stopLiveWorker", None)
-                if callable(stopper):
-                    try:
-                        stopper(0.5)
-                    except Exception as e:
-                        logger.warning(f"live worker の停止で例外: {e}")
-        except Exception as e:
-            logger.warning(f"線の封鎖で例外: {e}")
+        """生き残りが線へ書き続けないよう送出だけ止める。失敗は握る。"""
+        self._fence.fence_live(ser)
 
     def _resume_fenced_live(self, target_ser: Any = None) -> None:
-        """塞ぎで止めた live worker を起こし直す（片付けは同期、再試行は裏）。
-
-        target_ser は「これから使う線」。request_start は self._ser を差し替える
-        前にここを通るため、渡さないと古い個体（もう使わない Sender）を
-        起こし直してしまう。渡されなければ今の self._ser を使う。
-
-        起こす前に 2 つ片付ける。どちらも「古い実行の持ち越し」を断つため。
-
-        1. 塞いでいる間に溜まった申告を捨てる（discardLive）。
-        2. 逃げたコマンドの持ち分だけ取り下げる（dropOwner）。全所有者を
-           取り下げると、人の入力（キーボード/ゲームパッド）や、これから
-           始まるコマンドの初回押下まで消えてしまう。
-
-        片付けは GUI スレッドで同期的に行い、すぐ終わらせる。止まりきって
-        いない worker を待つ再試行は裏スレッドへ出す（GUI を固めない）。
-        終了処理中は起こさない（closeSerial が止める側だから）。
-        """
-        resume, self._fenced_live = self._fenced_live, False
-        owner, self._fenced_owner = self._fenced_owner, None
-        if not resume or self._closing:
-            return
+        """塞ぎで止めた live worker を起こし直す（片付けは同期、再試行は裏）。"""
         ser = self._ser if target_ser is None else target_ser
-        try:
-            capable = getattr(ser, "isLiveCapable", None)
-            if not callable(capable) or not capable():
-                return
-            is_open = getattr(ser, "isOpened", None)
-            if callable(is_open) and not is_open():
-                # 線が閉じている（closeSerial が走った）。_live_closing が真の
-                # ままで putLive が捨てるので、起こしても無音になる。
-                logger.debug("線が閉じているため live worker を起こしません")
-                return
-            discard = getattr(ser, "discardLive", None)
-            if callable(discard):
-                try:
-                    discard()
-                except Exception as e:
-                    logger.warning(f"live の破棄で例外（再開は続けます）: {e}")
-            dropper = getattr(ser, "dropOwner", None)
-            if owner is not None and callable(dropper):
-                try:
-                    dropper(owner)
-                except Exception as e:
-                    logger.warning(f"押下の取り下げで例外（再開は続けます）: {e}")
-            elif owner is None:
-                # 送り元が分からないときは全取り下げをしない（人の入力を消す）。
-                logger.warning("逃げた送り元が不明なため押下の取り下げを省きました")
-        except Exception as e:
-            # 片付けの失敗で再開を止めない（止めると live が無音のまま残る）。
-            logger.warning(f"live の片付けで例外（再開は続けます）: {e}")
-        self._resume_gen += 1
-        threading.Thread(
-            target=self._resume_worker_bg,
-            args=(ser, self._resume_gen),
-            name="LiveResumer",
-            daemon=True,
-        ).start()
+        self._fence.resume_fenced_live(ser)
 
     def _resume_worker_bg(self, ser: Any, gen: int) -> None:
-        """裏で worker を起こし直す。Tk には触らない。
-
-        止まりきっていない worker が残っていると startLiveWorker は何もせず
-        False を返し、_live_stop も消さないため、あとで自然に死んでも誰も
-        起こせず無音のままになる。少し待ってから起こし直す。
-        """
-        running = getattr(ser, "isLiveWorkerRunning", None)
-        stopper = getattr(ser, "stopLiveWorker", None)
-        starter = getattr(ser, "startLiveWorker", None)
-        if not callable(starter):
-            return
-
-        def _stale() -> bool:
-            """終了した、または後発の再開に譲るべきか。"""
-            return self._closing or gen != self._resume_gen
-
-        try:
-            for _ in range(5):
-                if _stale():
-                    return
-                if callable(running) and running():
-                    if callable(stopper):
-                        stopper(0.5)
-                    # 待った後にもう一度見る（その間に封鎖・終了があり得る）。
-                    if _stale():
-                        return
-                    time.sleep(0.05)
-                    continue
-                # 起こす直前にも見る（封鎖された線を起こさない）。
-                if _stale():
-                    return
-                if starter():
-                    return
-                time.sleep(0.1)
-            logger.error("live worker を起こし直せませんでした（塞ぎは解除済み）")
-            # print は LogPane の待ち行列経由なので裏からでも安全。
-            print("送信の再開に失敗しました。シリアルを接続し直してください")
-        except Exception as e:
-            logger.warning(f"live worker の再開で例外: {e}")
+        """裏で worker を起こし直す。Tk には触らない。"""
+        self._fence._resume_worker_bg(ser, gen)
 
     def _cancel_poll(self) -> None:
         """完了取り出しの予約を取り消す。"""
@@ -970,7 +860,7 @@ class CommandRunner:
             # already_idle で弾かれるため、ここへ来るのは1回だけ。
             self._diag_end(self._end_reason)
         finally:
-            self._end_reason = "完了"
+            self._end_reason = CommandHistory.RESULT_DONE
         try:
             # 走行中は選択を動かさないため一覧の更新を見送っている。
             # 空いたこの時点で一覧を見直し、「最近使った」「よく使う」の
