@@ -21,25 +21,95 @@ from pokecon.domain.bcon_status import (
 from pokecon.domain.connection_state import ConnectionSnapshot
 from pokecon.domain.procon_color import describe_bcon_errcode, send_config_frame
 from pokecon.domain.ui_inbox import post_latest_to_gui
+from pokecon.ui.bcon.delegates import BconSectionDelegatesMixin
 from pokecon.ui.bcon.helpers import (
     BCON_FLUSH_MAX,
     COUNTERS_LOG_INTERVAL_S,
 )
-from pokecon.ui.bcon.sections import (
-    color_section,
-    danger_section,
-    diag_section,
-    keyboard_section,
-    pairing_section,
-    status_section,
-)
+from pokecon.ui.bcon.sections import danger_section
 from pokecon.ui.widgets.spacing import GAP_GROUP, GAP_ITEM, TAB_PAD_X, TAB_PAD_Y, px
 from pokecon.ui.widgets.tooltip import Tooltip
 
 _LOGGER = logging.getLogger("pokecon.ui.BconSetup")
 
+_TOOLTIP_SPECS: tuple[tuple[str, str], ...] = (
+    ("_btn_connect", "Pico と接続し、Switch を操作できる状態にする。"),
+    ("_btn_status", "Pico の状態と、接続中のコントローラ情報を表示する。"),
+    ("_btn_ping", "Pico との通信が通るか確認し、応答時間を表示する。"),
+    ("_btn_cap", "指定した秒数だけ、実際のコントローラ操作を記録する。"),
+    ("_btn_beacon", "保存した操作を Pico から再生する。"),
+    ("_btn_reconnect", "Switch との接続をやり直す。"),
+    (
+        "_btn_w1",
+        "USB 接続に切り替える（Bluetooth は停止。約0.5秒後に再起動）。",
+    ),
+    (
+        "_btn_w0",
+        "Bluetooth 接続に切り替える（約0.5秒後に再起動）。",
+    ),
+    ("_btn_winfo", "いま USB 接続か Bluetooth 接続かを表示する。"),
+    (
+        "_btn_e0",
+        "Switch に Pro Controller として認識させる（再起動後に反映）。",
+    ),
+    (
+        "_btn_e1",
+        "Switch に Joy-Con (L) として認識させる（再起動後に反映）。",
+    ),
+    (
+        "_btn_e2",
+        "Switch に Joy-Con (R) として認識させる（再起動後に反映）。",
+    ),
+    (
+        "_btn_bootsel",
+        "ファームウェア書き込み用のモードで再起動する（COM ポートが外れる）。",
+    ),
+    (
+        "_btn_keys",
+        "無線モードで起動したときだけ、Classic リンク鍵と保存ホストを削除する。取込は残る。有線では実行できない。",
+    ),
+    (
+        "_btn_color",
+        "コントローラ本体の色を Pico に送る（プレイヤーLEDの色ではありません）。",
+    ),
+)
 
-class BconController:
+_READY_BUTTON_ATTRS: tuple[str, ...] = (
+    "_btn_cap",
+    "_btn_reconnect",
+    "_btn_status",
+    "_btn_ping",
+    "_btn_winfo",
+    "_btn_w0",
+    "_btn_w1",
+    "_btn_e0",
+    "_btn_e1",
+    "_btn_e2",
+    "_btn_bootsel",
+    "_btn_color",
+    "_btn_kb_send",
+    "_btn_kb_release",
+)
+
+_RECOVERY_BUTTON_ATTRS: tuple[str, ...] = (
+    "_btn_connect",
+    "_btn_hunt",
+    "_btn_retry_quick",
+    "_btn_hunt_quick",
+)
+
+_UNSUPPORTED_ACTION_ATTRS: dict[str, tuple[str, ...]] = {
+    "状態確認中": ("_btn_status", "_btn_winfo"),
+    "疎通確認中": ("_btn_ping",),
+    "BOOTSEL移行中": ("_btn_bootsel",),
+    "無線切替中": ("_btn_w0",),
+    "有線切替中": ("_btn_w1",),
+    "種別切替中": ("_btn_e0", "_btn_e1", "_btn_e2"),
+    "Switch再接続要求中": ("_btn_reconnect",),
+}
+
+
+class BconController(BconSectionDelegatesMixin):
     """BconSetup の中核コントローラ（6 機能セクションを束ね、差分再描画・RPC を担う）。"""
 
     # ライフサイクル層（BconSetup）が初期化する属性群の型宣言。
@@ -145,54 +215,8 @@ class BconController:
 
     def _bind_tooltips(self) -> None:
         """各操作ボタンへ補足説明のツールチップを結ぶ。"""
-        Tooltip(self._btn_connect, "Pico と接続し、Switch を操作できる状態にする。")
-        Tooltip(
-            self._btn_status,
-            "Pico の状態と、接続中のコントローラ情報を表示する。",
-        )
-        Tooltip(self._btn_ping, "Pico との通信が通るか確認し、応答時間を表示する。")
-        Tooltip(
-            self._btn_cap,
-            "指定した秒数だけ、実際のコントローラ操作を記録する。",
-        )
-        Tooltip(self._btn_beacon, "保存した操作を Pico から再生する。")
-        Tooltip(self._btn_reconnect, "Switch との接続をやり直す。")
-        Tooltip(
-            self._btn_w1,
-            "USB 接続に切り替える（Bluetooth は停止。約0.5秒後に再起動）。",
-        )
-        Tooltip(
-            self._btn_w0,
-            "Bluetooth 接続に切り替える（約0.5秒後に再起動）。",
-        )
-        Tooltip(
-            self._btn_winfo,
-            "いま USB 接続か Bluetooth 接続かを表示する。",
-        )
-        Tooltip(
-            self._btn_e0,
-            "Switch に Pro Controller として認識させる（再起動後に反映）。",
-        )
-        Tooltip(
-            self._btn_e1,
-            "Switch に Joy-Con (L) として認識させる（再起動後に反映）。",
-        )
-        Tooltip(
-            self._btn_e2,
-            "Switch に Joy-Con (R) として認識させる（再起動後に反映）。",
-        )
-        Tooltip(
-            self._btn_bootsel,
-            "ファームウェア書き込み用のモードで再起動する（COM ポートが外れる）。",
-        )
-        Tooltip(
-            self._btn_keys,
-            "無線モードで起動したときだけ、Classic リンク鍵と保存ホストを削除する。取込は残る。有線では実行できない。",
-        )
-        Tooltip(
-            self._btn_color,
-            "コントローラ本体の色を Pico に送る（プレイヤーLEDの色ではありません）。",
-        )
+        for attr, text in _TOOLTIP_SPECS:
+            Tooltip(getattr(self, attr), text)
 
     def _bind_release_focus(self) -> None:
         """操作部品をクリックした後、フォーカスをタブ／窓へ戻す。"""
@@ -374,29 +398,13 @@ class BconController:
         )
         if controls_key != self.__dict__.get("_last_controls_key"):
             self._last_controls_key = controls_key
-            for name in (
-                "_btn_cap",
-                "_btn_reconnect",
-                "_btn_status",
-                "_btn_ping",
-                "_btn_winfo",
-                "_btn_w0",
-                "_btn_w1",
-                "_btn_e0",
-                "_btn_e1",
-                "_btn_e2",
-                "_btn_bootsel",
-                "_btn_keys",
-                "_btn_color",
-                "_btn_kb_send",
-                "_btn_kb_release",
-            ):
-                self._apply_state(
-                    getattr(self, name), tk.NORMAL if ready else tk.DISABLED
-                )
+            ready_state = tk.NORMAL if ready else tk.DISABLED
+            recovery_state = tk.NORMAL if recovery else tk.DISABLED
+            for name in _READY_BUTTON_ATTRS:
+                self._apply_state(getattr(self, name), ready_state)
             serial_btn = getattr(self, "_btn_serial", None)
             if serial_btn is not None:
-                self._apply_state(serial_btn, tk.NORMAL if ready else tk.DISABLED)
+                self._apply_state(serial_btn, ready_state)
             self._apply_state(
                 self._btn_keys, tk.NORMAL if ready and not wired else tk.DISABLED
             )
@@ -424,33 +432,20 @@ class BconController:
                 if has_status and not wired
                 else "",
             )
-            for widget in [
+            for widget in (
                 self._seconds_input,
                 self._kb_text,
                 self._kb_interval_input,
                 *self._color_entries,
-            ]:
-                self._apply_state(widget, tk.NORMAL if ready else tk.DISABLED)
-            for widget in (self._btn_connect, self._btn_hunt):
-                self._apply_state(widget, tk.NORMAL if recovery else tk.DISABLED)
-            for widget in (
-                getattr(self, "_btn_retry_quick", None),
-                getattr(self, "_btn_hunt_quick", None),
             ):
+                self._apply_state(widget, ready_state)
+            for name in _RECOVERY_BUTTON_ATTRS:
+                widget = getattr(self, name, None)
                 if widget is not None:
-                    self._apply_state(widget, tk.NORMAL if recovery else tk.DISABLED)
-            optional = {
-                "状態確認中": (self._btn_status, self._btn_winfo),
-                "疎通確認中": (self._btn_ping,),
-                "BOOTSEL移行中": (self._btn_bootsel,),
-                "無線切替中": (self._btn_w0,),
-                "有線切替中": (self._btn_w1,),
-                "種別切替中": (self._btn_e0, self._btn_e1, self._btn_e2),
-                "Switch再接続要求中": (self._btn_reconnect,),
-            }
+                    self._apply_state(widget, recovery_state)
             for action in self._unsupported:
-                for widget in optional.get(action, ()):
-                    self._apply_state(widget, tk.DISABLED)
+                for name in _UNSUPPORTED_ACTION_ATTRS.get(action, ()):
+                    self._apply_state(getattr(self, name), tk.DISABLED)
 
         reason_key = (
             snapshot.opened,
@@ -804,132 +799,3 @@ class BconController:
         except Exception:
             pass
         self._maybe_log_counters()
-
-    # -- 機能セクションへの委譲 ---------------------------------------------
-
-    def _build_main_group(self, col_ops: Any) -> None:
-        status_section.build_main_group(self, col_ops)
-
-    def _build_state_group(self, col_info: Any) -> None:
-        status_section.build_state_group(self, col_info)
-
-    def _render_summary(self) -> None:
-        status_section.render_summary(self)
-
-    def _update_reason(self, snapshot: ConnectionSnapshot) -> None:
-        status_section.update_reason(self, snapshot)
-
-    def _update_player_lamps(self, payload: Any, *, known: bool = True) -> None:
-        status_section.update_player_lamps(self, payload, known=known)
-
-    def _note_player_imu_range(self, flags: Any) -> None:
-        status_section.note_player_imu_range(self, flags)
-
-    def _note_player_save(self, flags: Any) -> None:
-        status_section.note_player_save(self, flags)
-
-    def _build_pair_group(self, col_ops: Any) -> None:
-        pairing_section.build_pair_group(self, col_ops)
-
-    def _on_connect(self) -> None:
-        pairing_section.on_connect(self)
-
-    def _on_hunt(self) -> None:
-        pairing_section.on_hunt(self)
-
-    def _on_capture(self) -> None:
-        pairing_section.on_capture(self)
-
-    def _on_beacon(self) -> None:
-        pairing_section.on_beacon(self)
-
-    def _on_reconnect(self) -> None:
-        pairing_section.on_reconnect(self)
-
-    def _arm_capture_deadline(self, seconds: int) -> None:
-        pairing_section.arm_capture_deadline(self, seconds)
-
-    def _cancel_capture_deadline(self) -> None:
-        pairing_section.cancel_capture_deadline(self)
-
-    def _on_capture_deadline(self) -> None:
-        pairing_section.on_capture_deadline(self)
-
-    def _drain_stale_capture_entries(self) -> int:
-        return int(pairing_section.drain_stale_capture_entries(self))
-
-    def _teardown_capture(self) -> None:
-        pairing_section.teardown_capture(self)
-
-    def _build_color_group(self, col_info: Any) -> None:
-        color_section.build_color_group(self, col_info)
-
-    def _load_initial_color(self) -> None:
-        color_section.load_initial_color(self)
-
-    def _refresh_color_preview(self) -> None:
-        color_section.refresh_color_preview(self)
-
-    def _on_color(self) -> None:
-        color_section.on_color(self)
-
-    def _build_keyboard_group(self, col_info: Any) -> None:
-        keyboard_section.build_keyboard_group(self, col_info)
-
-    def _keyboard_sender(
-        self, transport: Any, log: Callable[[str], None]
-    ) -> Callable[[bytes], bool] | None:
-        return keyboard_section.keyboard_sender(self, transport, log)
-
-    def _on_keyboard_send(self) -> None:
-        keyboard_section.on_keyboard_send(self)
-
-    def _release_keyboard(self, transport: Any, interval_s: float | None = None) -> bool:
-        if interval_s is None:
-            return bool(keyboard_section.release_keyboard(self, transport))
-        return bool(keyboard_section.release_keyboard(self, transport, interval_s))
-
-    def _keyboard_interval_s(self) -> float | None:
-        return keyboard_section.keyboard_interval_s(self)
-
-    def _on_keyboard_release(self) -> None:
-        keyboard_section.on_keyboard_release(self)
-
-    def _build_diag_group(self, col_info: Any, *, embedded: bool) -> None:
-        diag_section.build_diag_group(self, col_info, embedded=embedded)
-
-    def _on_status(self) -> None:
-        diag_section.on_status(self)
-
-    def _on_ping(self) -> None:
-        diag_section.on_ping(self)
-
-    def _on_wired_show(self) -> None:
-        diag_section.on_wired_show(self)
-
-    def _on_wired_off(self) -> None:
-        diag_section.on_wired_off(self)
-
-    def _on_wired_on(self) -> None:
-        diag_section.on_wired_on(self)
-
-    def _on_emulate_set(self, role: int) -> None:
-        diag_section.on_emulate_set(self, role)
-
-    def _notify_emulate_role(self, role: int) -> None:
-        diag_section.notify_emulate_role(self, role)
-
-    def _append(self, text: str) -> None:
-        diag_section.append_log(self, text)
-
-    def _trim_log(self) -> None:
-        diag_section.trim_log(self)
-
-    def _build_danger_group(self, col_info: Any) -> None:
-        danger_section.build_danger_group(self, col_info)
-
-    def _on_bootsel(self) -> None:
-        danger_section.on_bootsel(self)
-
-    def _on_delete_keys(self) -> None:
-        danger_section.on_delete_keys(self)
