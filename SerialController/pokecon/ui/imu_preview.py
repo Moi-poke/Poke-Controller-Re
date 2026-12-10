@@ -22,6 +22,17 @@ from typing import Any, Final
 
 from pokecon.domain.controller_preview import PreviewControls
 from pokecon.domain.imu_orientation import Orientation, relative_orientation
+from pokecon.ui.imu.preview_fonts import PreviewFonts as _Fonts
+from pokecon.ui.imu.preview_hud import (
+    _RESET_RECT,
+    _TAB_RECTS,
+    _badge as _badge,
+    _draw_ui,
+    _mix as _mix,
+    _point_in_rect,
+    _window_caption,
+    hud_state_key,
+)
 
 #: 子プロセスの窓サイズ（要件の目安 720x540）。
 WINDOW_W: Final = 720
@@ -50,45 +61,6 @@ _SEQ_INDEX: Final = 5
 _CONTROLS_STAMP_INDEX: Final = 12
 _ERROR_BYTES: Final = 4096
 
-_TAB_RECTS: Final = (
-    (20, 58, 160, 30),
-    (188, 58, 150, 30),
-    (346, 58, 150, 30),
-)
-_RESET_RECT: Final = (560, 58, 140, 30)
-
-# ---- 色 ----
-_PANEL = (32, 39, 52)
-_PANEL_HOVER = (44, 53, 69)
-_TEXT = (230, 236, 245)
-_MUTED = (140, 152, 170)
-_OK = (110, 220, 160)
-_WARN = (255, 190, 80)
-_DANGER = (255, 105, 105)
-
-_JOY_L = (0, 195, 227)
-_JOY_R = (255, 60, 40)
-
-#: 日本語が出るフォントを優先順に。Windows 標準を想定。
-_FONT_CANDIDATES: Final = (
-    "Meiryo UI",
-    "Meiryo",
-    "Yu Gothic UI",
-    "Yu Gothic",
-    "MS UI Gothic",
-    "MS Gothic",
-    "Noto Sans JP",
-)
-
-#: モデル選択キー（1=Pro, 2=Joy-Con L, 3=Joy-Con R）。
-_MODEL_NAMES: Final = (
-    "Proコントローラー",
-    "Joy-Con (L)",
-    "Joy-Con (R)",
-)
-_MODEL_ACCENTS: Final = ((96, 102, 116), _JOY_L, _JOY_R)
-
-
 class MotionPreview:
     """IMU の 3D プレビューを別プロセスで開く。
 
@@ -113,6 +85,7 @@ class MotionPreview:
         self._error_buf: Any = None
         self._write_lock: Any = threading.Lock()
         self._orientation = Orientation()
+        self._orient_lock = threading.Lock()
         self._last_stamp: float | None = None
         self._last_error_text = ""
         self._last_exitcode: int | None = None
@@ -175,19 +148,21 @@ class MotionPreview:
         if not self.is_alive():
             return
 
-        now = time.monotonic()
-        last = self._last_stamp
-        self._last_stamp = now
-        if last is None:
-            dt = 0.0
-        else:
-            dt = now - last
-            if dt <= 0.0 or dt > MAX_STEP_SECONDS:
-                # ギャップは回転を飛ばす。ドメインも >0.1s は積分しない。
+        with self._orient_lock:
+            now = time.monotonic()
+            last = self._last_stamp
+            self._last_stamp = now
+            if last is None:
                 dt = 0.0
+            else:
+                dt = now - last
+                if dt <= 0.0 or dt > MAX_STEP_SECONDS:
+                    # ギャップは回転を飛ばす。ドメインも >0.1s は積分しない。
+                    dt = 0.0
 
-        self._orientation.update(sample, dt)
-        self._publish(self._orientation.quaternion, now, controls, controls_stamp)
+            self._orientation.update(sample, dt)
+            quaternion = self._orientation.quaternion
+        self._publish(quaternion, now, controls, controls_stamp)
 
     def close(self) -> None:
         """子を止めて共有資源を解放する。多重呼び出し・未起動でも安全。"""
@@ -392,6 +367,7 @@ def _run_preview(
     reset_pending = False
     controls = PreviewControls()
     controls_stamp = 0.0
+    last_hud_key: tuple[Any, ...] | None = None
 
     if ready_event is not None:
         ready_event.set()
@@ -450,18 +426,36 @@ def _run_preview(
             if now - controls_stamp > STALE_SECONDS or not controls.connected:
                 controls = PreviewControls()
 
-            overlay.fill((0, 0, 0, 0))
-            _draw_ui(
-                pygame,
-                overlay,
-                fonts,
+            hud_key = hud_state_key(
                 model_id,
                 display_quaternion,
                 stamp,
                 age,
                 reset_pending,
+                pygame.mouse.get_pos(),
             )
-            renderer.render(display_quaternion, model_id, dim, overlay, controls)
+            hud_dirty = hud_key != last_hud_key
+            if hud_dirty:
+                overlay.fill((0, 0, 0, 0))
+                _draw_ui(
+                    pygame,
+                    overlay,
+                    fonts,
+                    model_id,
+                    display_quaternion,
+                    stamp,
+                    age,
+                    reset_pending,
+                )
+                last_hud_key = hud_key
+            renderer.render(
+                display_quaternion,
+                model_id,
+                dim,
+                overlay,
+                controls,
+                overlay_dirty=hud_dirty,
+            )
             pygame.display.flip()
             clock.tick(FPS)
     finally:
@@ -523,202 +517,6 @@ def _read_snapshot(
 
 
 # ====================================================================== 描画
-
-
-class _Fonts:
-    """日本語フォントを 1 度だけ探してサイズ別に保持する。"""
-
-    def __init__(self, pygame: Any) -> None:
-        self._pygame = pygame
-        path = None
-        for name in _FONT_CANDIDATES:
-            try:
-                path = pygame.font.match_font(name)
-            except Exception:
-                path = None
-            if path:
-                break
-        self._path = path
-        self.title = self._load(22, bold=True)
-        self.subtitle = self._load(12)
-        self.tab = self._load(16)
-        self.status = self._load(15)
-        self.hint = self._load(13)
-        self.q = self._load(12)
-
-    def _load(self, size: int, bold: bool = False) -> Any:
-        if self._path:
-            font = self._pygame.font.Font(self._path, size)
-        else:
-            font = self._pygame.font.Font(None, size)
-        font.set_bold(bold)
-        return font
-
-
-def _draw_ui(
-    pygame: Any,
-    surface: Any,
-    fonts: _Fonts,
-    model_id: int,
-    quaternion: tuple[float, float, float, float],
-    stamp: float,
-    age: float | None,
-    reset_pending: bool,
-) -> None:
-    pygame.draw.rect(surface, (13, 17, 24, 250), (0, 0, WINDOW_W, 101))
-    pygame.draw.rect(surface, (24, 31, 44, 250), (0, 472, WINDOW_W, 68))
-    pygame.draw.line(surface, (45, 55, 75), (0, 100), (WINDOW_W, 100))
-    pygame.draw.line(surface, (45, 55, 75), (0, 472), (WINDOW_W, 472))
-
-    _text(surface, fonts.title, "IMU 3D ジャイロプレビュー", (20, 12), _TEXT)
-    _text(
-        surface,
-        fonts.subtitle,
-        "Nintendo Switch コントローラー姿勢（送出値の積分・ヨーは磁気補正なし）",
-        (20, 40),
-        _MUTED,
-    )
-
-    mouse = pygame.mouse.get_pos()
-    for index, (rect, label, accent) in enumerate(
-        zip(_TAB_RECTS, _MODEL_NAMES, _MODEL_ACCENTS), start=1
-    ):
-        active = index == model_id
-        hovered = _point_in_rect(rect, mouse)
-        if active:
-            base = _mix(accent, (18, 22, 30), 0.72)
-        else:
-            base = _PANEL_HOVER if hovered else _PANEL
-        pygame.draw.rect(surface, base, rect, border_radius=8)
-        if active:
-            pygame.draw.rect(surface, accent, rect, 1, border_radius=8)
-        pygame.draw.circle(surface, accent, (rect[0] + 13, rect[1] + 15), 4)
-        label_surface = fonts.tab.render(label, True, _TEXT if active else _MUTED)
-        surface.blit(
-            label_surface,
-            label_surface.get_rect(midleft=(rect[0] + 24, rect[1] + rect[3] // 2)),
-        )
-
-    reset_hovered = _point_in_rect(_RESET_RECT, mouse)
-    reset_base = (66, 50, 36) if reset_pending else (48, 42, 36)
-    if reset_hovered:
-        reset_base = _mix(reset_base, (255, 255, 255), 0.08)
-    pygame.draw.rect(surface, reset_base, _RESET_RECT, border_radius=8)
-    pygame.draw.rect(
-        surface,
-        _WARN if reset_pending else (98, 78, 52),
-        _RESET_RECT,
-        1,
-        border_radius=8,
-    )
-    reset_label = fonts.tab.render("正面リセット", True, _WARN)
-    surface.blit(
-        reset_label,
-        reset_label.get_rect(
-            center=(
-                _RESET_RECT[0] + _RESET_RECT[2] // 2,
-                _RESET_RECT[1] + _RESET_RECT[3] // 2,
-            )
-        ),
-    )
-    if reset_hovered:
-        # 送出値ではなく、表示の基準だけを変える。
-        tip_rect = (430, 94, 280, 24)
-        pygame.draw.rect(surface, (42, 35, 26), tip_rect, border_radius=6)
-        pygame.draw.rect(surface, _WARN, tip_rect, 1, border_radius=6)
-        tip = fonts.hint.render("今の持ち方を正面の基準にする", True, _WARN)
-        surface.blit(tip, tip.get_rect(center=(570, 106)))
-
-    if stamp > 0.0:
-        q_text = (
-            f"W {quaternion[0]:+.3f}   X {quaternion[1]:+.3f}   "
-            f"Y {quaternion[2]:+.3f}   Z {quaternion[3]:+.3f}"
-        )
-    else:
-        q_text = "W ---   X ---   Y ---   Z ---"
-    _text(surface, fonts.q, q_text, (700, 18), _MUTED, anchor="topright")
-
-    if reset_pending:
-        status = "リセット待ち：最初のサンプルの姿勢を正面の基準にします"
-        status_color = _WARN
-    elif age is None:
-        status = "IMUサンプル待ち：パネルでジャイロ送出を開始してください"
-        status_color = _MUTED
-    elif age > STALE_SECONDS:
-        status = f"入力停止：最終受信から {age:.1f} 秒"
-        status_color = _DANGER
-    else:
-        status = f"受信中：最終受信 {age * 1000.0:.0f} ms 前"
-        status_color = _OK
-
-    pygame.draw.circle(surface, status_color, (24, 496), 4)
-    _text(surface, fonts.status, status, (38, 484), status_color)
-    _text(
-        surface,
-        fonts.hint,
-        "1/2/3 モデル切替　R 今の持ち方を正面にする　Esc 閉じる",
-        (20, 512),
-        _MUTED,
-    )
-
-    if age is None:
-        _badge(pygame, surface, fonts, "待機中", (78, 72, 46), _WARN)
-    elif age > STALE_SECONDS:
-        _badge(pygame, surface, fonts, "入力停止", (86, 36, 36), _DANGER)
-
-
-def _badge(
-    pygame: Any,
-    surface: Any,
-    fonts: _Fonts,
-    label: str,
-    background: tuple[int, int, int],
-    foreground: tuple[int, int, int],
-) -> None:
-    rect = (300, 112, 120, 28)
-    pygame.draw.rect(surface, background, rect, border_radius=14)
-    pygame.draw.rect(surface, foreground, rect, 1, border_radius=14)
-    image = fonts.hint.render(label, True, foreground)
-    surface.blit(image, image.get_rect(center=(360, 126)))
-
-
-def _window_caption(model_id: int) -> str:
-    index = model_id - 1
-    name = _MODEL_NAMES[index] if 0 <= index < len(_MODEL_NAMES) else _MODEL_NAMES[0]
-    return f"PokeCon 3Dジャイロプレビュー - {name}"
-
-
-def _mix(
-    first: tuple[int, int, int],
-    second: tuple[int, int, int],
-    amount: float,
-) -> tuple[int, int, int]:
-    return (
-        max(0, min(255, int(first[0] + (second[0] - first[0]) * amount))),
-        max(0, min(255, int(first[1] + (second[1] - first[1]) * amount))),
-        max(0, min(255, int(first[2] + (second[2] - first[2]) * amount))),
-    )
-
-
-def _point_in_rect(rect: tuple[int, int, int, int], point: tuple[int, int]) -> bool:
-    return (
-        rect[0] <= point[0] < rect[0] + rect[2]
-        and rect[1] <= point[1] < rect[1] + rect[3]
-    )
-
-
-def _text(
-    surface: Any,
-    font: Any,
-    text: str,
-    position: tuple[int, int],
-    color: tuple[int, int, int],
-    anchor: str = "topleft",
-) -> None:
-    image = font.render(text, True, color)
-    rect = image.get_rect()
-    setattr(rect, anchor, position)
-    surface.blit(image, rect)
 
 
 __all__ = ["MotionPreview"]
