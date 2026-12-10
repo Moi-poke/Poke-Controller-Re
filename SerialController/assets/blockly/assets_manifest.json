@@ -4,8 +4,8 @@
     "blocks_compressed.js",
     "python_compressed.js",
     "msg/ja.js",
-    "pokecon_blocks.js",
     "pokecon_capture.js",
+    "pokecon_blocks.js",
     "pokecon_editor.js"
   ],
   "editor_scripts": [
@@ -13,10 +13,11 @@
     "blocks_compressed.js",
     "python_compressed.js",
     "msg/ja.js",
-    "pokecon_blocks.js",
     "pokecon_capture.js",
+    "pokecon_blocks.js",
     "pokecon_editor.js",
-    "pokecon_quick.js"
+    "pokecon_quick.js",
+    "editor/api.js"
   ],
   "styles": [
     "editor.css"

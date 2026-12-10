@@ -8,10 +8,11 @@
 <script src="./blocks_compressed.js"></script>
 <script src="./python_compressed.js"></script>
 <script src="./msg/ja.js"></script>
-<script src="./pokecon_blocks.js"></script>
 <script src="./pokecon_capture.js"></script>
+<script src="./pokecon_blocks.js"></script>
 <script src="./pokecon_editor.js"></script>
 <script src="./pokecon_quick.js"></script>
+<script src="./editor/api.js"></script>
 <link rel="stylesheet" href="./editor.css">
 </head>
 <body>
@@ -356,9 +357,7 @@
       input.setAttribute('aria-invalid', s ? 'true' : 'false');
     }
   }
-  // CROP欄の保存前検査。空＝全体、書式は「x1,y1,x2,y2」（実画素・x2>x1・y2>y1）。
-  // 生成側は不正を黙って落とすため、ここで件数付きで知らせる。
-  var CROP_RE = /^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$/;
+  // CROP欄の保存前検査。空＝全体、書式は PokeconCapture.parseCropText を単一の正とする。
   function validateCropsLocal() {
     var bad = 0;
     var blocks = [];
@@ -369,8 +368,7 @@
       try { v = b.getFieldValue('CROP'); } catch (e) { v = ''; }
       v = String(v == null ? '' : v).trim();
       if (!v) { return; }
-      var m = v.match(CROP_RE);
-      if (!m || !(+m[3] > +m[1] && +m[4] > +m[2])) { bad++; }
+      if (!PokeconCapture.parseCropText(v)) { bad++; }
     });
     if (!bad) { return ''; }
     return '範囲（CROP）の書式が正しくないブロックが ' + bad + ' 個あります（例: 10,20,110,120）';

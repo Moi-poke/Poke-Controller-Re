@@ -55,6 +55,7 @@ def test_static_assets_are_never_served_from_browser_cache(server: str) -> None:
         "/editor.html",
         "/editor.css",
         "/assets_manifest.json",
+        "/editor/api.js",
         "/pokecon_blocks.js",
         "/pokecon_editor.js",
     ]:

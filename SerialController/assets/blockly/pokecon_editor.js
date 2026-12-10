@@ -358,9 +358,6 @@
         defCount[name] = (defCount[name] || 0) + 1;
       });
       var dupSeen = {};
-      // 範囲欄の規則は editor.html の validateCropsLocal と同じ
-      // （空は全体で正常・x1,y1,x2,y2・x2>x1・y2>y1）。
-      var CROP_RE = /^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$/;
       var programsSeen = 0;
       all.forEach(function (b) {
         if (!b) {
@@ -426,8 +423,12 @@
             crop = "";
           }
           if (crop) {
-            var m = crop.match(CROP_RE);
-            if (!m || !(+m[3] > +m[1] && +m[4] > +m[2])) {
+            var parsedCrop =
+              typeof PokeconCapture !== "undefined" &&
+              PokeconCapture.parseCropText
+                ? PokeconCapture.parseCropText(crop)
+                : null;
+            if (!parsedCrop) {
               errors.push({
                 level: "error",
                 message: "範囲（CROP）の書式が正しくありません（例: 10,20,110,120）",

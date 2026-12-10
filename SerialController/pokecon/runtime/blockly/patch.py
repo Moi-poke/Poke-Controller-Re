@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from pokecon.runtime.blockly import fields as blockly_fields
 from pokecon.runtime.blockly.models import (
-    _CROP_RE,
     PatchResult,
     _catalog_blocks,
     _iter_blocks,
@@ -653,56 +653,48 @@ def _coerce_field_value(
             "（workspace を直接編集するか、仕様から作り直してください）"
         )
     if kind == "checkbox":
-        if isinstance(value, bool):
-            return ("TRUE" if value else "FALSE"), None
-        if isinstance(value, str):
-            lowered = value.strip().lower()
-            if lowered in ("true", "false"):
-                return ("TRUE" if lowered == "true" else "FALSE"), None
+        parsed = blockly_fields.parse_checkbox(value)
+        if parsed is not None:
+            return parsed, None
         return None, f"{where}: {field} は true / false で書いてください"
     if kind == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            if isinstance(value, str):
-                try:
-                    value = float(value)
-                except ValueError:
-                    return None, f"{where}: {field} は数値で書いてください"
-            else:
-                return None, f"{where}: {field} は数値で書いてください"
-        number = float(value)
-        if not (number == number and number not in (float("inf"), float("-inf"))):
+        num = blockly_fields.parse_finite_number(value, allow_str=True)
+        if num is None:
             return None, f"{where}: {field} は有限の数値で書いてください"
-        if number.is_integer():
-            return int(number), None
-        return number, None
+        return num, None
     if kind == "crop":
         if not isinstance(value, str):
             return None, f"{where}: {field} は文字列（x1,y1,x2,y2）で書いてください"
         text = value.strip()
         if not text:
             return "", None
-        match = _CROP_RE.match(text)
-        if match is None:
-            return None, f"{where}: {field} は x1,y1,x2,y2 の形で書いてください"
-        x1, y1, x2, y2 = (int(part) for part in match.groups())
-        if x1 >= x2 or y1 >= y2:
-            return None, f"{where}: {field} は x2>x1 / y2>y1 にしてください"
+        err = blockly_fields.validate_crop_text(text)
+        if err is not None:
+            return None, f"{where}: {err}"
         return text, None
-    if kind in ("controller", "stickpad"):
-        options = spec.get("options")
-        if isinstance(options, list) and options:
-            allowed = {
-                str(item[1])
-                for item in options
-                if isinstance(item, (list, tuple)) and len(item) > 1
-            }
-            if not isinstance(value, str) or value not in allowed:
+    if kind == "controller":
+        if not isinstance(value, str):
+            return None, f"{where}: {field} は文字列で書いてください"
+        allowed = blockly_fields.extract_option_values(spec)
+        resolved = blockly_fields.resolve_controller_value(value, allowed)
+        if resolved is None:
+            return (
+                None,
+                f"{where}: {field} は次のどれかで書いてください: {sorted(set(allowed))}",
+            )
+        return resolved, None
+    if kind == "stickpad":
+        if not isinstance(value, str):
+            return None, f"{where}: {field} は文字列で書いてください"
+        allowed = blockly_fields.extract_option_values(spec)
+        if allowed:
+            if value not in allowed:
                 return (
                     None,
-                    f"{where}: {field} は次のどれかで書いてください: {sorted(allowed)}",
+                    f"{where}: {field} は次のどれかで書いてください: {sorted(set(allowed))}",
                 )
-        elif not isinstance(value, str):
-            return None, f"{where}: {field} は文字列で書いてください"
+        elif not blockly_fields.is_valid_stickpad(value):
+            return None, f"{where}: {field} は `角度,強さ` で書いてください"
         return value, None
     if kind == "template":
         if not isinstance(value, str) or not value.strip():

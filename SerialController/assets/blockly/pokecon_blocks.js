@@ -1115,10 +1115,28 @@
   }
   Blockly.fieldRegistry.register("field_capopen", CapOpenField);
 
-  // 範囲欄。空は画面全体の意味のため「全体」と見せる。書式は "x1,y1,x2,y2"
-  // （実画素・x2>x1・y2>y1）。生成側は不正な書式を黙って落とすため、
-  // 入口で受け付けない（打ち込み中は赤枠、確定時に直前の値へ戻る）。
-  var CROP_TEXT_RE = /^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/;
+  // 範囲欄。空は画面全体の意味のため「全体」と見せる。書式判定は
+  // PokeconCapture.parseCropText を単一の正とする。
+  function parseCropValue(raw) {
+    if (
+      typeof PokeconCapture !== "undefined" &&
+      PokeconCapture &&
+      typeof PokeconCapture.parseCropText === "function"
+    ) {
+      return PokeconCapture.parseCropText(raw);
+    }
+    var m = String(raw == null ? "" : raw).match(
+      /^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$/,
+    );
+    if (!m) {
+      return null;
+    }
+    var x1 = parseInt(m[1], 10);
+    var y1 = parseInt(m[2], 10);
+    var x2 = parseInt(m[3], 10);
+    var y2 = parseInt(m[4], 10);
+    return x2 > x1 && y2 > y1 ? { x1: x1, y1: y1, x2: x2, y2: y2 } : null;
+  }
   class CropField extends Blockly.FieldTextInput {
     constructor(value) {
       super(value);
@@ -1132,11 +1150,11 @@
       if (!t) {
         return "";
       }
-      var m = t.match(CROP_TEXT_RE);
-      if (!m || !(+m[3] > +m[1] && +m[4] > +m[2])) {
+      var p = parseCropValue(t);
+      if (!p) {
         return null;
       }
-      return [+m[1], +m[2], +m[3], +m[4]].join(",");
+      return [p.x1, p.y1, p.x2, p.y2].join(",");
     }
     getText_() {
       // 編集中は入力中の文字をそのまま出す（親の振る舞い）。
@@ -2833,10 +2851,9 @@
   };
 
   function visionCrop(block) {
-    var c = String(block.getFieldValue("CROP") || "").trim();
-    var m = c.match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
-    return m
-      ? ", crop=[" + m[1] + "," + m[2] + "," + m[3] + "," + m[4] + "]"
+    var p = parseCropValue(block.getFieldValue("CROP"));
+    return p
+      ? ", crop=[" + p.x1 + "," + p.y1 + "," + p.x2 + "," + p.y2 + "]"
       : "";
   }
 
@@ -3025,9 +3042,10 @@
     generator,
   ) {
     var cropPart = (function () {
-      var c = String(block.getFieldValue("CROP") || "").trim();
-      var m = c.match(/^(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)$/);
-      return m ? "[" + m[1] + "," + m[2] + "," + m[3] + "," + m[4] + "]" : "[]";
+      var p = parseCropValue(block.getFieldValue("CROP"));
+      return p
+        ? "[" + p.x1 + "," + p.y1 + "," + p.x2 + "," + p.y2 + "]"
+        : "[]";
     })();
     var code =
       "self.isSimilarColor(" +

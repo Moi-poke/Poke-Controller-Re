@@ -7,8 +7,8 @@ import re
 from typing import Any
 
 from pokecon.domain import blockly_validate
+from pokecon.runtime.blockly import fields as blockly_fields
 from pokecon.runtime.blockly.models import (
-    _CROP_RE,
     _DIALOG_BLOCKS,
     _DIALOG_RESERVED,
     _DYNAMIC_IF_INPUT_RE,
@@ -494,10 +494,9 @@ class _Builder:
                 return None
             return value
         if kind == "checkbox":
-            if isinstance(value, bool):
-                return "TRUE" if value else "FALSE"
-            if isinstance(value, str) and value.upper() in ("TRUE", "FALSE"):
-                return value.upper()
+            parsed = blockly_fields.parse_checkbox(value)
+            if parsed is not None:
+                return parsed
             self.error(f"{where}: `{name}` は true / false で書いてください")
             return None
         if kind == "controller":
@@ -506,10 +505,7 @@ class _Builder:
             text = self._require_str(value, where, name)
             if text is None:
                 return None
-            if (
-                re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*", text)
-                is None
-            ):
+            if not blockly_fields.is_valid_stickpad(text):
                 self.error(
                     f"{where}: `{name}` は `角度,強さ` で書いてください: {text!r}"
                 )
@@ -523,19 +519,13 @@ class _Builder:
         if name == "OPTIONS" and isinstance(value, list):
             # `_require_str` が先に落とすため、ここへは来ない（保険）。
             text = ",".join(str(item) for item in value)
-        options = spec.get("options")
-        if name not in ("NAME", "TEMPLATE") and isinstance(options, list) and options:
-            values = [
-                str(option[1])
-                for option in options
-                if isinstance(option, list | tuple) and len(option) > 1
-            ]
-            if values and text not in values:
-                self.error(
-                    f"{where}: `{name}` の値が不正です: {text!r}"
-                    + _suggest_hint(text, set(values))
-                )
-                return None
+        values = blockly_fields.extract_option_values(spec)
+        if name not in ("NAME", "TEMPLATE") and values and text not in values:
+            self.error(
+                f"{where}: `{name}` の値が不正です: {text!r}"
+                + _suggest_hint(text, set(values))
+            )
+            return None
         return text
 
     def _controller_value(
@@ -548,28 +538,10 @@ class _Builder:
         text = self._require_str(value, where, name)
         if text is None:
             return None
-        options = spec.get("options")
-        values = (
-            [
-                str(option[1])
-                for option in options
-                if isinstance(option, list | tuple) and len(option) > 1
-            ]
-            if isinstance(options, list)
-            else []
-        )
-        if not values:
-            return text
-        if text in values:
-            return text
-        if not text.startswith(("Button.", "Hat.", "Direction.")):
-            candidate = "Button." + text
-            if candidate in values:
-                return candidate
-        else:
-            bare = text.split(".", 1)[1]
-            if bare in values:
-                return bare
+        values = blockly_fields.extract_option_values(spec)
+        resolved = blockly_fields.resolve_controller_value(text, values)
+        if resolved is not None:
+            return resolved
         self.error(
             f"{where}: `{name}` のボタン名が不正です: {text!r}"
             + _suggest_hint(text, set(values))
@@ -577,13 +549,9 @@ class _Builder:
         return None
 
     def _validate_crop(self, text: str, where: str) -> None:
-        match = _CROP_RE.fullmatch(text)
-        if match is None:
-            self.error(f"{where}: CROP は空か `x1,y1,x2,y2` で書いてください: {text!r}")
-            return
-        x1, y1, x2, y2 = (int(match.group(i)) for i in range(1, 5))
-        if x2 <= x1 or y2 <= y1:
-            self.error(f"{where}: CROP は x2>x1 かつ y2>y1 にしてください: {text!r}")
+        err = blockly_fields.validate_crop_text(text)
+        if err is not None:
+            self.error(f"{where}: {err}")
 
     # -- 短縮形 -------------------------------------------------------------
 
