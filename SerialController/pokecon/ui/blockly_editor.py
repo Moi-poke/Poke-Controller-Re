@@ -89,6 +89,15 @@ def _bind_server() -> http.server.ThreadingHTTPServer:
         return _ExclusiveServer(("127.0.0.1", 0), handler)
 
 
+class BlocklyEditorState:
+    """Blockly HTTP サーバの開閉・共有状態をロックで保護するコンテナ。"""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+
+
+_STATE = BlocklyEditorState()
+
 _server: http.server.ThreadingHTTPServer | None = None
 _thread: threading.Thread | None = None
 
@@ -534,16 +543,17 @@ def _stop_server() -> None:
     エディタの窓を閉じたときに受け口の多重起動で残らないようにする。
     """
     global _server, _thread
-    try:
-        # 送信線の聞き手を外すだけなので、どのスレッドからでもよい。
-        _RECORDER.stop()
-    except Exception:
-        pass
-    server, _server = _server, None
+    with _STATE.lock:
+        try:
+            # 送信線の聞き手を外すだけなので、どのスレッドからでもよい。
+            _RECORDER.stop()
+        except Exception:
+            pass
+        server, _server = _server, None
+        thread, _thread = _thread, None
     if server is not None:
         server.shutdown()
         server.server_close()
-    thread, _thread = _thread, None
     if thread is not None:
 
         def _join() -> None:
@@ -586,15 +596,16 @@ def open_blockly_editor(
         tkmsg.showwarning("Blockly", "実行中はBlocklyエディタを開けません", parent=root)
         return
     global _GET_FRAME, _server, _thread
-    if _server is not None:
-        _stop_server()
-    _GET_FRAME = get_frame
-    _set_run_host(run_host)
-    _set_record_blocked(record_blocked)
-    _server = _bind_server()
-    port = _server.server_address[1]
-    _thread = threading.Thread(target=_server.serve_forever, daemon=True)
-    _thread.start()
+    with _STATE.lock:
+        if _server is not None:
+            _stop_server()
+        _GET_FRAME = get_frame
+        _set_run_host(run_host)
+        _set_record_blocked(record_blocked)
+        _server = _bind_server()
+        port = _server.server_address[1]
+        _thread = threading.Thread(target=_server.serve_forever, daemon=True)
+        _thread.start()
     url = f"http://127.0.0.1:{port}/editor.html"
     webbrowser.open(url)
 
