@@ -20,14 +20,12 @@ Keyboard は生成時に渡された古い KeyPress を持ち続けるため、
 
 from __future__ import annotations
 
-import csv
 import os
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -45,7 +43,6 @@ from pokecon.domain.serial.arbitration import (
 from pokecon.domain.serial.sender import Sender
 from pokecon.domain.transport.base import is_bcon_transport
 from pokecon.domain.transport.bcon_protocol import (
-    BAUD_TABLE,
     T_CONTROLLER_INFO,
     T_HELLO_ACK,
     T_PLAYER_INFO,
@@ -53,10 +50,9 @@ from pokecon.domain.transport.bcon_protocol import (
     T_STATUS,
 )
 from pokecon.plugins import transports as transport_plugins
-from pokecon.runtime import run_journal
-from pokecon.runtime.bcon_connect import connect_bcon
 from pokecon.runtime.manual_input_service import ManualInputMixin
-from pokecon.runtime.run_journal import read_m_counts
+from pokecon.runtime.run_journal_recorder import RunJournalRecorder
+from pokecon.runtime.serial_bcon_ops import BconConnectionMixin
 
 # 開閉判定の使い回し猶予(秒)。GuiAssets.SER_OPENED_TTL_S と同じ値に揃える。
 # is_open は表示ポンプ（200ms）や題名更新など Tk スレッドから高頻度で
@@ -86,8 +82,10 @@ class SenderSpec:
     live_min_dwell_ms: int
 
 
-class SerialService(ManualInputMixin):
+class SerialService(ManualInputMixin, BconConnectionMixin):
     """送り先（Sender）とその周辺の所有者。"""
+
+    MAX_RUN_ROWS = RunJournalRecorder.MAX_RUN_ROWS
 
     def __init__(
         self,
@@ -124,22 +122,12 @@ class SerialService(ManualInputMixin):
         # ゲームパッド入力の表示先（仮想パッドの鏡）。Tk スレッド制約の
         # ため、呼び出し側がスレッドの受け渡しまで持つ。None なら送らない。
         self._gamepad_display: Callable[[dict[str, Any]], None] | None = None
-        # 走行記録の進行中状態。begin/end 以外は触らない。
-        self._run_active = False
-        self._run_name = ""
-        self._run_t0 = 0.0
-        self._run_stats_before: dict[str, Any] = {}
-        self._run_csv_path = ""
-        self._run_file: Any = None
-        self._run_writer: Any = None
-        self._run_rows = 0
-        self._run_transport: Any = None
-        # 走行 CSV の書き込みと close を直列化する（送出スレッドと終了処理が
-        # 競合すると行が混ざる）。RLock なのは、書き込み失敗時に同じ錠の中で
-        # _close_run_file を呼ぶ経路があるため。
-        self._run_write_lock = threading.RLock()
-        # 前走終了時のM計数。次走の差分の基準にする（初走は基準なし）。
-        self.last_m: dict[str, int] | None = None
+        # 走行記録の進行中状態と CSV 書き出しは専用レコーダへ委譲する。
+        self._run_recorder = RunJournalRecorder(
+            get_sender=lambda: self.sender,
+            get_code_version=self.code_version,
+            log_dir=self._log_dir,
+        )
         # コード版の写し（走行開始行に付ける）。初回だけgitへ聞く。
         self._code_version_cache: str | None = None
         # 起動引数で指定された通信方式。設定より優先する（一時的な指定で、
@@ -173,6 +161,7 @@ class SerialService(ManualInputMixin):
     def set_log_dir(self, path: str) -> None:
         """走行記録CSVの置き場を変える（検証用）。"""
         self._log_dir = str(path)
+        self._run_recorder.set_log_dir(path)
 
     def code_version(self) -> str:
         """コード版（git短縮ハッシュ）。取れなければ空文字。
@@ -774,132 +763,6 @@ class SerialService(ManualInputMixin):
                 self.set_keyboard_enabled(True, setting_path)
         return self._current(generation)
 
-    def _establish_bcon(
-        self, generation: int, target: Any, sender: Any, *, discover: bool = False
-    ) -> bool:
-        if not all(
-            callable(getattr(target, name, None))
-            for name in (
-                "hello",
-                "hold_input",
-                "stop_live_loop",
-                "start_live_loop",
-                "current_baud",
-            )
-        ):
-            if self.connection_snapshot().phase != "ready":
-                self._clear_connection(
-                    generation,
-                    "failed",
-                    "この通信方式はこの操作に対応していません。",
-                    opened=bool(target.is_open()),
-                )
-            self._connection_log(
-                generation, "この通信方式はこの操作に対応していません。"
-            )
-            return False
-        self._publish(
-            generation,
-            phase="hello",
-            message="HELLO を確認しています。",
-            baud=None,
-            hello_ack=None,
-            status=None,
-            status_received_at=None,
-            player_info=b"",
-            controller_role=None,
-            rumble=b"",
-        )
-
-        def handshake() -> bool:
-            if not self._current(generation):
-                return False
-            hunt = getattr(target, "baud_hunt", None)
-            initial_rate = target.current_baud()
-            if discover and initial_rate is not None and initial_rate < 1000000:
-                if not callable(hunt) or hunt() is None:
-                    self._connection_log(
-                        generation,
-                        "通信速度を検出できませんでした。データ用ポートと配線を確認してください。",
-                    )
-                    return False
-            if not self._current(generation):
-                return False
-            if target.hello(timeout=0.2 if discover else 3.0, quiet=True):
-                return True
-            if (
-                discover
-                and self._current(generation)
-                and self.connection_snapshot().hello_ack is None
-                and callable(hunt)
-            ):
-                self._connection_log(
-                    generation, "応答がないため通信速度を自動で確認します。"
-                )
-                return (
-                    hunt() is not None
-                    and self._current(generation)
-                    and bool(target.hello(timeout=3.0, quiet=True))
-                )
-            return False
-
-        ok = connect_bcon(
-            target,
-            lambda text: self._connection_log(generation, text),
-            sender,
-            is_current=lambda: self._current(generation),
-            handshake=handshake,
-        )
-        if not self._current(generation):
-            return False
-        if not ok:
-            self._clear_connection(
-                generation,
-                "failed",
-                "HELLO を確認できませんでした。データ用ポート・配線・FWの版を確認してください。",
-                opened=bool(target.is_open()),
-            )
-            return False
-        rate_getter = getattr(target, "current_baud", None)
-        rate = rate_getter() if callable(rate_getter) else None
-        if not self._current(generation):
-            return False
-        if rate is not None and self._last_connect is not None:
-            port_num, port_name, _, keyboard_enabled, setting_path = self._last_connect
-            self._last_connect = (
-                port_num,
-                port_name,
-                rate,
-                keyboard_enabled,
-                setting_path,
-            )
-        request_status = getattr(target, "request_status", None)
-        if callable(request_status):
-            if request_status(timeout=0.5, quiet=True) is None:
-                self._connection_log(
-                    generation,
-                    "接続しましたが状態は未取得です。配線とFWを確認してください。",
-                )
-        if not self._current(generation):
-            return False
-        if not self._prepare_connection_inputs(generation, sender):
-            return False
-        snapshot = self.connection_snapshot()
-        message = (
-            f"BCON {snapshot.port_name} に接続しました（{snapshot.transport_name} / "
-            f"{rate if rate is not None else '不明'}bps、HELLO 確認済み）。"
-        )
-        self._publish(
-            generation,
-            phase="ready",
-            opened=True,
-            baud=rate,
-            operation=None,
-            message=message,
-        )
-        self._connection_log(generation, message)
-        return True
-
     def request_switch_transport(self, name: str, transport_logger: Any = None) -> bool:
         accepted = self._begin_connection("opening", "通信方式を切り替えています。")
         if accepted is None:
@@ -1000,187 +863,6 @@ class SerialService(ManualInputMixin):
         if was_open and closed:
             self._connection_log(generation, f"{port} を切断しました。")
         return was_open and closed
-
-    def _bcon_request(self, label: str, work: Callable[[int, Any, Any], Any]) -> bool:
-        accepted = self._begin_connection(message=label)
-        if accepted is None:
-            return False
-        generation, _ = accepted
-        self._publish(generation, operation=label)
-
-        def job() -> None:
-            sender = self.sender
-            target = getattr(sender, "transport", None)
-            if target is None or not is_bcon_transport(target):
-                self._connection_log(
-                    generation, "この通信方式はこの操作に対応していません。"
-                )
-            elif not target.is_open():
-                self._clear_connection(
-                    generation, "failed", "シリアルが開いていません。"
-                )
-            else:
-                work(generation, target, sender)
-
-        self._submit_connection(generation, job)
-        return True
-
-    def retry_bcon_hello(self) -> bool:
-        return self._bcon_request("HELLO", self._establish_bcon)
-
-    def change_bcon_baud(self, index: int) -> bool:
-        def work(generation: int, target: Any, sender: Any) -> None:
-            method = getattr(target, "set_baud_index", None)
-            if (
-                not callable(method)
-                or index not in BAUD_TABLE
-                or not all(
-                    callable(getattr(target, name, None))
-                    for name in ("hold_input", "current_baud")
-                )
-            ):
-                self._connection_log(
-                    generation, "この通信方式はこの操作に対応していません。"
-                )
-                return
-            old = self.connection_snapshot().baud
-            self._publish(
-                generation,
-                phase="hello",
-                baud=None,
-                hello_ack=None,
-                status=None,
-                status_received_at=None,
-                player_info=b"",
-                controller_role=None,
-                rumble=b"",
-            )
-            if not target.hold_input(True):
-                raise RuntimeError("入力を停止できませんでした。")
-            changed = bool(method(index))
-            if not self._current(generation):
-                return
-            current_baud = target.current_baud()
-            # 失敗時も旧速度で HELLO が通るまでは復帰と見なさない。
-            if not changed and (old is None or current_baud != old):
-                self._clear_connection(
-                    generation,
-                    "failed",
-                    "通信速度を確認できませんでした。",
-                    opened=True,
-                )
-                return
-            if self._establish_bcon(generation, target, sender) and not changed:
-                self._connection_log(
-                    generation,
-                    "速度変更に失敗しました。元の通信速度で HELLO を確認しました。",
-                )
-
-        return self._bcon_request("通信速度変更", work)
-
-    def hunt_bcon_baud(self) -> bool:
-        def work(generation: int, target: Any, sender: Any) -> None:
-            method = getattr(target, "baud_hunt", None)
-            if not callable(method) or not all(
-                callable(getattr(target, name, None))
-                for name in ("hold_input", "current_baud")
-            ):
-                self._connection_log(
-                    generation, "この通信方式はこの操作に対応していません。"
-                )
-                return
-            self._publish(
-                generation,
-                phase="hello",
-                baud=None,
-                hello_ack=None,
-                status=None,
-                status_received_at=None,
-                player_info=b"",
-                controller_role=None,
-                rumble=b"",
-            )
-            if not target.hold_input(True):
-                raise RuntimeError("入力を停止できませんでした。")
-            rate = method()
-            if not self._current(generation):
-                return
-            if rate is None:
-                self._clear_connection(
-                    generation,
-                    "failed",
-                    "通信速度を検出できませんでした。",
-                    opened=True,
-                )
-                return
-            self._establish_bcon(generation, target, sender)
-
-        return self._bcon_request("通信速度検出", work)
-
-    def run_bcon_operation(
-        self,
-        label: str,
-        work: Callable[[Any], bool],
-        *,
-        restarts_device: bool = False,
-        bootloader: bool = False,
-    ) -> bool:
-        def operation(generation: int, target: Any, sender: Any) -> None:
-            restart = restarts_device or bootloader
-            if restart:
-                if not all(
-                    callable(getattr(target, name, None))
-                    for name in ("hold_input", "stop_live_loop")
-                ):
-                    self._connection_log(
-                        generation, "この通信方式はこの操作に対応していません。"
-                    )
-                    return
-                if (
-                    not target.hold_input(True)
-                    or not target.stop_live_loop()
-                    or not sender.stopLiveWorker()
-                ):
-                    raise RuntimeError("入力送信を停止できませんでした。")
-                sender.releaseAll()
-                sender.discardLive()
-                self._clear_connection(
-                    generation,
-                    "bootloader" if bootloader else "restarting",
-                    "操作しています。",
-                    opened=True,
-                )
-                self._publish(generation, operation=label)
-            try:
-                ok = bool(work(target))
-            except Exception as exc:
-                self._connection_log(
-                    generation, f"{label} を完了できませんでした: {exc}"
-                )
-                ok = False
-            if not self._current(generation):
-                return
-            if restart and ok:
-                message = (
-                    "ファームウェア書込み後に『更新』→『接続』を行ってください。"
-                    if bootloader
-                    else "Pico が再起動します。ポートが戻ったら『更新』→『接続』で接続してください。"
-                )
-                self._clear_connection(
-                    generation, "bootloader" if bootloader else "restarting", message
-                )
-                self._note_open(False)
-                self._connection_log(generation, message)
-            elif not ok:
-                self._connection_log(generation, f"{label} に失敗しました。")
-                if restart and target.is_open():
-                    self._establish_bcon(generation, target, sender)
-                elif not target.is_open():
-                    self._clear_connection(
-                        generation, "failed", "接続が閉じられました。"
-                    )
-
-        return self._bcon_request(label, operation)
 
     # -- 状態・終了 ---------------------------------------------------------------
 
@@ -1321,284 +1003,21 @@ class SerialService(ManualInputMixin):
         return bool(result.result())
 
     # -- 走行記録（コマンドの開始・終了に付随する診断） ----------------------
-    # 10走0成功のような切り分けに使う。何が・どの条件で走り、PC側で
-    # 落としたか（dropped）・Picoが拒否したか（ng）・線に何が出たか
-    # （CSV）をファイルログへ残す。記録の失敗で実行は壊さない。
+    # 実体は RunJournalRecorder（pokecon.runtime.run_journal_recorder）へ委譲。
 
-    # 1走のワイヤ記録の上限行数。125Hzで約13分ぶん。超えたら記録だけ止める。
-    MAX_RUN_ROWS = 100000
+    @property
+    def last_m(self) -> dict[str, int] | None:
+        """前走終了時のM計数。次走の差分の基準にする（初走は基準なし）。"""
+        return self._run_recorder.last_m
 
-    @staticmethod
-    def _ms(value: Any) -> Any:
-        """秒→ミリ秒整数。取れなければ "—"。"""
-        try:
-            return int(round(float(value) * 1000.0))
-        except (TypeError, ValueError):
-            return "—"
-
-    def _live_stats(self) -> dict[str, Any]:
-        """いまのlive統計の写し。取れなければ空辞書。"""
-        try:
-            sender = self.sender
-            if sender is None:
-                return {}
-            stats = sender.getLiveStats()
-            return dict(stats) if isinstance(stats, dict) else {}
-        except Exception:
-            return {}
-
-    def _unwrap_run_rows(self) -> None:
-        """ワイヤ記録のフックを外す。無ければ何もしない。"""
-        transport = self._run_transport
-        self._run_transport = None
-        if transport is None:
-            return
-        try:
-            set_tap = getattr(transport, "set_wire_tap", None)
-            if callable(set_tap):
-                set_tap(None)
-                return
-            instance = getattr(transport, "__dict__", None)
-            if isinstance(instance, dict):
-                instance.pop("send_row", None)
-        except Exception:
-            logger.debug("ワイヤ記録の解除に失敗", exc_info=True)
-
-    def _close_run_file(self) -> None:
-        """記録CSVを閉じる。無ければ何もしない。"""
-        with self._run_write_lock:
-            try:
-                if self._run_file is not None:
-                    self._run_file.close()
-            except Exception:
-                logger.debug("記録CSVの close に失敗", exc_info=True)
-            finally:
-                self._run_file = None
-                self._run_writer = None
+    @last_m.setter
+    def last_m(self, value: dict[str, int] | None) -> None:
+        self._run_recorder.last_m = value
 
     def begin_command_run(self, cmd_name: Any, profile: str = "") -> None:
-        """走行記録を始める。runner が開始確定後に呼ぶ。
-
-        live統計の基準・ワイヤ記録CSV・開始1行を残す。線が無くても
-        開始行だけは残す（記録の欠落と実行の失敗を区別するため）。
-        """
-        try:
-            if self._run_active:
-                self._finish_run_rows("上書き終了")
-            name = str(cmd_name)
-            sender = self.sender
-            transport = getattr(sender, "transport", None) if sender else None
-            tname = getattr(transport, "name", "?") if transport else "?"
-            dwell = self._ms(getattr(sender, "_live_min_dwell_s", None))
-            repeat = self._ms(getattr(type(sender), "LIVE_REPEAT_S", None))
-            self._run_stats_before = self._live_stats()
-            self._run_name = name
-            self._run_t0 = time.perf_counter()
-            self._run_rows = 0
-            self._run_csv_path = ""
-            csv_path = ""
-            if transport is not None:
-                # 途中で失敗しても必ず閉じるため、開く前から名前を用意する。
-                handle = None
-                try:
-                    os.makedirs(self._log_dir, exist_ok=True)
-                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                    csv_path = os.path.join(
-                        self._log_dir,
-                        run_journal.run_csv_name(stamp, profile, name),
-                    )
-                    handle = open(  # noqa: SIM115  # end_command_run で閉じる
-                        csv_path, "w", newline="", encoding="utf-8"
-                    )
-                    writer = csv.writer(handle)
-                    writer.writerow(["t", "line"])
-                    set_tap = getattr(transport, "set_wire_tap", None)
-                    if callable(set_tap):
-                        set_tap(
-                            lambda started, row, _w=writer, _h=handle: (
-                                self._record_wire_row(_w, _h, started, row)
-                            )
-                        )
-                    else:
-                        orig = transport.send_row
-
-                        def _rec(
-                            row: str,
-                            measure_perf: bool = True,
-                            _o: Any = orig,
-                            _w: Any = writer,
-                            _h: Any = handle,
-                        ) -> Any:
-                            started = time.perf_counter()
-                            try:
-                                return _o(row, measure_perf)
-                            finally:
-                                self._record_wire_row(_w, _h, started, row)
-
-                        transport.send_row = _rec
-                    self._run_file = handle
-                    self._run_writer = writer
-                    self._run_transport = transport
-                    self._run_csv_path = csv_path
-                except Exception:
-                    # 記録が始まらなかったことは走行日誌側で分かるが、黙って
-                    # いると CSV が無い理由が追えない。警告として残す。
-                    logger.warning(
-                        "ワイヤ記録の開始に失敗。記録なしで続行します", exc_info=True
-                    )
-                    self._run_csv_path = ""
-                    # 開いていて所有権を渡していない handle は、ここで閉じる
-                    # （_close_run_file は self._run_file しか見ない）。
-                    if handle is not None:
-                        try:
-                            handle.close()
-                        except Exception:
-                            logger.debug("記録ファイルを閉じられません", exc_info=True)
-                        self._run_file = None
-                        self._run_writer = None
-                    # フック登録だけ済んでいた場合は外す。
-                    set_tap = getattr(transport, "set_wire_tap", None)
-                    if callable(set_tap):
-                        set_tap(None)
-                    else:
-                        instance = getattr(transport, "__dict__", None)
-                        if isinstance(instance, dict):
-                            instance.pop("send_row", None)
-            self._run_active = True
-            logger.info(
-                run_journal.format_run_start(
-                    cmd_name=name,
-                    profile=profile,
-                    transport=tname,
-                    dwell_ms=dwell,
-                    repeat_ms=repeat,
-                    version=self.code_version(),
-                )
-            )
-        except Exception:
-            logger.debug("走行記録の開始に失敗", exc_info=True)
-            self._run_active = False
-
-    def _record_wire_row(self, writer: Any, handle: Any, at: float, row: Any) -> None:
-        """送出1行をCSVへ写す。上限を超えたら記録だけ止める。"""
-        try:
-            # 同一性の確認も書き込みも同じ錠の中で行う（close と競合させない）。
-            with self._run_write_lock:
-                if (
-                    self._run_writer is not writer
-                    or self._run_rows >= self.MAX_RUN_ROWS
-                ):
-                    if (
-                        self._run_rows >= self.MAX_RUN_ROWS
-                        and self._run_writer is writer
-                    ):
-                        self._run_writer = None
-                        logger.warning("ワイヤ記録が上限に達したため記録を止めます")
-                    return
-                writer.writerow([f"{at:.6f}", str(row)])
-                self._run_rows += 1
-                if self._run_rows % 200 == 0:
-                    handle.flush()
-        except Exception:
-            logger.debug("ワイヤ記録の書き出しに失敗", exc_info=True)
-
-    def _finish_run_rows(self, reason: Any) -> dict[str, Any]:
-        """記録の包み外しと集計。end_command_run の本体（同期部）。"""
-        seconds = 0.0
-        try:
-            seconds = max(0.0, time.perf_counter() - self._run_t0)
-        except Exception:
-            seconds = 0.0
-        self._unwrap_run_rows()
-        self._close_run_file()
-        after = self._live_stats()
-        delta = run_journal.live_delta(self._run_stats_before, after)
-        summary: dict[str, Any] = {
-            "reason": str(reason),
-            "seconds": seconds,
-            "rows": int(self._run_rows),
-            "csv_path": self._run_csv_path,
-            "live_delta": delta,
-            "m_thread": None,
-        }
-        self._run_active = False
-        return summary
-
-    def _finish_m_counts(self, name: str) -> None:
-        """走行終了時のM計数を裏で読み、差分を残す。失敗は握る。"""
-        try:
-            sender = self.sender
-            transport = getattr(sender, "transport", None) if sender else None
-            if transport is None:
-                logger.debug("M取得なし（transportが無い）")
-                return
-            # 送信方式で切ってから生シリアルを取る（bcon には M を混ぜない）。
-            if run_journal.raw_serial_for_m(transport) is None:
-                logger.debug("M取得なし（生シリアルを持たない方式）")
-                return
-            now = read_m_counts(transport)
-            text = run_journal.format_m_delta(self.last_m, now if now else None)
-            if now:
-                self.last_m = now
-            logger.info(f"M確定[{name}]: {text}")
-        except Exception:
-            logger.debug("M確定の取得に失敗", exc_info=True)
+        """走行記録を始める。runner が開始確定後に呼ぶ。"""
+        self._run_recorder.begin_command_run(cmd_name, profile)
 
     def end_command_run(self, reason: Any = "完了") -> dict[str, Any]:
-        """走行記録を閉じる。runner が後始末確定時に呼ぶ。
-
-        終了1行（理由・秒数・live差分・M差分・CSV）を残す。M計数は
-        裏スレッドで読む（表を固めない）。戻り値は集計辞書。
-        """
-        try:
-            if not self._run_active:
-                return {
-                    "reason": str(reason),
-                    "seconds": 0.0,
-                    "rows": 0,
-                    "csv_path": "",
-                    "live_delta": {},
-                    "m_thread": None,
-                }
-            name = self._run_name
-            summary = self._finish_run_rows(reason)
-            live_text = run_journal.format_live_delta(summary["live_delta"])
-            if self.last_m is None:
-                m_text = "M基準なし（裏で取得中）"
-            else:
-                m_text = "前走基準あり（裏で取得中。確定行を待つこと）"
-            csv_path = summary["csv_path"] or "記録なし"
-            logger.info(
-                run_journal.format_run_end(
-                    cmd_name=name,
-                    reason=summary["reason"],
-                    seconds=summary["seconds"],
-                    live_text=live_text,
-                    m_text=m_text,
-                    csv_path=csv_path,
-                    rows=summary["rows"],
-                )
-            )
-            try:
-                thread = threading.Thread(
-                    target=self._finish_m_counts,
-                    args=(name,),
-                    name="PokeConRunM",
-                    daemon=True,
-                )
-                thread.start()
-                summary["m_thread"] = thread
-            except Exception:
-                logger.debug("M取得スレッドの起動に失敗", exc_info=True)
-            return summary
-        except Exception:
-            logger.debug("走行記録の終了に失敗", exc_info=True)
-            self._run_active = False
-            return {
-                "reason": str(reason),
-                "seconds": 0.0,
-                "rows": 0,
-                "csv_path": "",
-                "live_delta": {},
-                "m_thread": None,
-            }
+        """走行記録を閉じる。runner が後始末確定時に呼ぶ。"""
+        return self._run_recorder.end_command_run(reason)
