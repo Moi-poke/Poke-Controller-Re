@@ -96,6 +96,9 @@ class LogView(ttk.Frame):
         self.anchors: dict[int, int] = {}
         self._hits: list[str] = []
         self._hit_index = -1
+        self._hit_pattern = ""
+        self._hit_version = -1
+        self._content_version = 0
         self._jump_after: str | None = None
 
         self.rowconfigure(0, weight=1)
@@ -217,6 +220,7 @@ class LogView(ttk.Frame):
         # 隠した行の時刻だけが残ってしまう。
         # 型スタブは bool しか受けないが、Tk は "" を「未指定」として扱う。
         self.text.tag_configure("ts", elide="" if show else True)  # type: ignore[arg-type]
+        self._content_version += 1
 
     def _update_hanging_indent(self) -> None:
         """折り返した行の続きを、時刻と記号の幅だけ下げる。
@@ -242,6 +246,7 @@ class LogView(ttk.Frame):
                 level_tag(level),
                 elide=True if level in hidden else "",  # type: ignore[arg-type]
             )
+        self._content_version += 1
 
     def is_line_hidden(self, line: int) -> bool:
         for tag in self.text.tag_names(f"{line}.0 lineend"):
@@ -329,6 +334,7 @@ class LogView(ttk.Frame):
             self.new_count += added
             self._show_new_button()
         self._update_empty()
+        self._content_version += 1
         return abs_lines
 
     def _segments(self, entry: LogEntry, count: int, newline: bool = True) -> list[Any]:
@@ -374,6 +380,9 @@ class LogView(ttk.Frame):
         self.anchors.clear()
         self._hits = []
         self._hit_index = -1
+        self._hit_pattern = ""
+        self._hit_version = -1
+        self._content_version += 1
         self.new_count = 0
         self._hide_new_button()
         self._update_empty()
@@ -479,6 +488,26 @@ class LogView(ttk.Frame):
         数えるのは見えている一致だけになる。
         """
         text = self.text
+        if not pattern:
+            self.clear_find()
+            return 0, 0
+        # 同じ検索語かつ本文・可視状態が変わっていなければ、全件再走査を省いて
+        # 既存ヒット配列上で次／前へ進む。
+        if (
+            pattern == self._hit_pattern
+            and self._hit_version == self._content_version
+            and self._hits
+        ):
+            step = -1 if backwards else 1
+            pick = (self._hit_index + step) % len(self._hits)
+            self._hit_index = pick
+            text.tag_remove("hit_cur", "1.0", "end")
+            cur = self._hits[pick]
+            n = len(text.get(cur, f"{cur}+{len(pattern)}c"))
+            text.tag_add("hit_cur", cur, f"{cur}+{n}c")
+            text.see(cur)
+            return pick + 1, len(self._hits)
+
         prev = (
             self._hits[self._hit_index]
             if 0 <= self._hit_index < len(self._hits)
@@ -488,8 +517,6 @@ class LogView(ttk.Frame):
         text.tag_remove("hit_cur", "1.0", "end")
         self._hits = []
         self._hit_index = -1
-        if not pattern:
-            return 0, 0
         count = tk.IntVar(master=text)
         idx = "1.0"
         while len(self._hits) < _MAX_HITS:
@@ -500,6 +527,8 @@ class LogView(ttk.Frame):
             text.tag_add("hit", idx, f"{idx}+{n}c")
             self._hits.append(idx)
             idx = f"{idx}+{n}c"
+        self._hit_pattern = pattern
+        self._hit_version = self._content_version
         if not self._hits:
             return 0, 0
         if prev is None:
@@ -529,3 +558,5 @@ class LogView(ttk.Frame):
         self.text.tag_remove("hit_cur", "1.0", "end")
         self._hits = []
         self._hit_index = -1
+        self._hit_pattern = ""
+        self._hit_version = -1

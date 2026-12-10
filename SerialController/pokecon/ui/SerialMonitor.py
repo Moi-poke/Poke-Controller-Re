@@ -13,12 +13,9 @@
 来るので、時刻付け・キュー積み・ファイル記録だけ行い、描画は
 `after()` ポンプ (GUI スレッド) が行う。widget には触らない。
 
-量の対策:
-  ・窓内キューは有界 (`DropOldestQueue`)。溢れたら古い方を捨て、
-    件数だけ知らせる。live の Tx は最大125Hz相当で来る。
-  ・D/M の大量行は既定フィルタで畳む (件数は状態欄へ)。
-    畳んだ行も含め全行をファイル `logger` へ残すので、窓を閉じても
-    記録は `log/` に残る。
+表示欄は `LogView` を再利用し、縦スクロールバー・末尾自動追従（上を
+読んでいる間は強制スクロールしない）・行数上限トリム・`after_cancel`
+による確実な後始末を備える。
 """
 
 from __future__ import annotations
@@ -31,6 +28,8 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain.bounded_queue import DropOldestQueue
+from pokecon.domain.log_model import LogEntry
+from pokecon.ui.log_view import LogView
 
 FILTER_NORMAL = "通常のみ"
 FILTER_ALL = "全部"
@@ -70,6 +69,14 @@ def _visible(kind: str, text: str, mode: str) -> bool:
     )
 
 
+def _entry_level(text: str) -> str:
+    if "ERR" in text:
+        return "error"
+    if text.startswith("WD"):
+        return "warning"
+    return "info"
+
+
 class SerialMonitor:
     """送受信モニタの小窓。1つだけ開く前提で使う。"""
 
@@ -87,6 +94,7 @@ class SerialMonitor:
         self._dropped = 0
         self._noted_missing = False
         self._last_status_text: str | None = None
+        self._poll_after_id: str | None = None
 
         self.window = tk.Toplevel(master)
         self.window.title("シリアルモニタ")
@@ -111,8 +119,18 @@ class SerialMonitor:
         self._status = tk.StringVar(value="")
         ttk.Label(top, textvariable=self._status).pack(side=tk.LEFT, padx=8)
 
-        self._log = tk.Text(body, height=20, width=90, state=tk.DISABLED)
-        self._log.pack(fill=tk.BOTH, expand=True)
+        self._log_view = LogView(
+            body,
+            empty_hint="送受信ログはまだありません",
+            show_time=False,
+            wrap=False,
+            group_similar=False,
+            max_lines=5000,
+        )
+        self._log_view.text.configure(height=20, width=90)
+        self._log_view.pack(fill=tk.BOTH, expand=True)
+        # 互換エイリアス（既存の _log.get(...) 参照向け）。
+        self._log = self._log_view.text
 
         self._ensure_subscribed()
         self._poll()
@@ -125,6 +143,13 @@ class SerialMonitor:
             return
         self._closed = True
         self._stop = True
+        aid = getattr(self, "_poll_after_id", None)
+        self._poll_after_id = None
+        if aid is not None:
+            try:
+                self.window.after_cancel(aid)
+            except Exception:
+                pass
         self._unsubscribe()
         try:
             if self.window.winfo_exists():
@@ -149,15 +174,22 @@ class SerialMonitor:
             pass
         if isinstance(self._queue, DropOldestQueue):
             self._queue.take_dropped()
-        self._log.configure(state=tk.NORMAL)
-        self._log.delete("1.0", tk.END)
-        self._log.configure(state=tk.DISABLED)
+        if hasattr(self, "_log_view"):
+            self._log_view.clear()
+        else:
+            self._log.configure(state=tk.NORMAL)
+            self._log.delete("1.0", tk.END)
+            self._log.configure(state=tk.DISABLED)
         self._update_status()
 
     def _on_copy(self) -> None:
         """見えている内容をクリップボードへ写す。"""
         try:
-            text = self._log.get("1.0", "end-1c")
+            text = (
+                self._log_view.all_text()
+                if hasattr(self, "_log_view")
+                else self._log.get("1.0", "end-1c")
+            )
         except tk.TclError:
             return
         try:
@@ -178,8 +210,17 @@ class SerialMonitor:
         self._last_status_text = text
         self._status.set(text)
 
+    def _schedule_poll(self) -> None:
+        if self._stop:
+            return
+        try:
+            self._poll_after_id = self.window.after(120, self._poll)
+        except Exception:
+            self._poll_after_id = None
+
     def _poll(self) -> None:
         """購読からの届けを画面へ出す (GUI スレッド)。"""
+        self._poll_after_id = None
         if self._stop:
             return
         self._ensure_subscribed()
@@ -202,7 +243,7 @@ class SerialMonitor:
             # 空でも破棄数が増えていれば省略行の旨を出す必要があるため、
             # 状態更新だけは（同文ならTclなしで）通す。
             self._update_status()
-            self.window.after(120, self._poll)
+            self._schedule_poll()
             return
         if self._paused:
             # 止めている間も捨てる。記録はファイル側に残っている。
@@ -211,25 +252,33 @@ class SerialMonitor:
             mode = self._filter.get()
             if mode not in FILTERS:
                 mode = FILTER_NORMAL
-            lines: list[str] = []
+            entries: list[LogEntry] = []
+            now_ts = time.time()
             for stamp, kind, text in taken:
                 if _visible(kind, text, mode):
                     mark = "TX>" if kind == "TX" else "RX<"
-                    lines.append(f"[{stamp}] {mark} {text}\n")
+                    entries.append(
+                        LogEntry(
+                            ts=now_ts,
+                            level=_entry_level(text),
+                            text=f"[{stamp}] {mark} {text}",
+                        )
+                    )
                     self._shown += 1
                 else:
                     self._hidden += 1
-            if lines:
-                self._log.configure(state=tk.NORMAL)
-                self._log.insert(tk.END, "".join(lines))
-                # 行数に上限を設ける。Text は行数に比例して重くなる。
-                total = int(self._log.index("end-1c").split(".")[0])
-                if total > 5000:
-                    self._log.delete("1.0", f"end-{5000}l")
-                self._log.see(tk.END)
-                self._log.configure(state=tk.DISABLED)
+            if entries:
+                if hasattr(self, "_log_view"):
+                    self._log_view.append(entries)
+                else:
+                    self._log.configure(state=tk.NORMAL)
+                    self._log.insert(
+                        tk.END, "".join(f"{e.text}\n" for e in entries)
+                    )
+                    self._log.see(tk.END)
+                    self._log.configure(state=tk.DISABLED)
         self._update_status()
-        self.window.after(120, self._poll)
+        self._schedule_poll()
 
     # -- 購読 ------------------------------------------------------------
 

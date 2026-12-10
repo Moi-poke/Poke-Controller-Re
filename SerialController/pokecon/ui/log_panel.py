@@ -28,7 +28,6 @@ PokeControllerApp に混ぜて使う（多重継承）。状態は self 越し�
 from __future__ import annotations
 
 import functools
-import gc
 import time
 import tkinter as tk
 import tkinter.filedialog as filedialog
@@ -740,79 +739,25 @@ class LogPanelMixin:
     # -- 映像の実測 ----------------------------------------------------------
 
     def _log_video_stats(self) -> None:
-        """取込fpsと表示fpsを5秒ごとに1行出す（ラグの切り分け用）。
+        """取込fpsと表示fpsを5秒ごとに1行出す（ラグの切り分け用）。"""
+        telemetry = getattr(self, "_video_telemetry", None)
+        if telemetry is None:
+            from pokecon.runtime.video_telemetry import VideoTelemetryLogger
 
-        取込 < 設定なら機器・帯域側、表示 < 取込なら描画・GUI側が
-        遅い。呼ばれるたびの実測ではなく期間平均を見る。
-        """
-        ticks = getattr(self, "_stat_ticks", 0) + 1
-        self._stat_ticks = ticks
-        if ticks % 25 != 0:
-            return
-        try:
-            camera = getattr(self, "camera", None)
-            preview = getattr(self, "preview", None)
-            cap = camera.getStats() if camera is not None else None
-            shown = preview.getStats() if preview is not None else None
-        except Exception as e:
-            logger.debug(f"映像実測を取れませんでした: {e}")
-            return
-        if cap is None:
-            cap_text = "-"
-        else:
-            cap_text = f"{cap.get('fps', 0.0)}fps(avg {cap.get('avg_ms', 0.0)}ms)"
-        if shown is None:
-            shown_text = "-"
-        else:
-            # 同じ実測を下端の状態の 1 行にも出す（ログを読まなくても分かる）。
-            publish = getattr(self, "publishVideoStats", None)
-            if publish is not None:
-                publish(float(shown.get("fps", 0.0)))
-            shown_text = (
-                f"{shown.get('fps', 0.0)}fps"
-                f"(draw {shown.get('draw_ms', 0.0)}ms/max {shown.get('draw_max_ms', 0.0)}ms)"
-            )
-        log_ms = round(getattr(self, "_log_flush_ms", 0.0), 1)
-        log_max_ms = round(getattr(self, "_log_flush_max_ms", 0.0), 1)
-        gap_max_ms = round(getattr(self, "_pump_gap_max_ms", 0.0), 1)
-        self._log_flush_max_ms = 0.0
-        self._pump_gap_max_ms = 0.0
-        # 世代別GCの回収回数の差分。突発停止（スタッター）がGC由来かを見る。
-        # 回収そのものは裏で走るため、ここでは回数だけ拾う（安い）。
-        try:
-            gc_now = [g["collections"] for g in gc.get_stats()[:3]]
-        except Exception:
-            gc_now = []
-        gc_prev = getattr(self, "_gc_prev", None)
-        self._gc_prev = gc_now
-        if gc_prev is not None and len(gc_now) == 3 and len(gc_prev) == 3:
-            gc_text = f"gc +{gc_now[0] - gc_prev[0]}/+{gc_now[1] - gc_prev[1]}/+{gc_now[2] - gc_prev[2]}"
-        else:
-            gc_text = "gc -/-/-"
-        try:
-            run_state = self.runner.state
-        except Exception:
-            run_state = "?"
-        # 表示クロックの内訳。tick を落としているのか（sup）、遅れて届いている
-        # のか（draw max）を切り分ける。カウンタは累積なので前の行との差で見る。
-        clock_text = ""
-        try:
-            clock = getattr(preview, "_preview_clock", None)
-            if clock is not None:
-                snap = clock.health_snapshot()
-                clock_text = (
-                    f" / clock {clock.mode()}"
-                    f" tick={snap.get('main_dispatch_count', 0)}"
-                    f"/{snap.get('worker_tick_published_count', 0)}"
-                    f" sup+{snap.get('pending_tick_superseded_count', 0)}"
-                )
-        except Exception:
-            clock_text = ""
-        logger.debug(
-            f"映像: 取込 {cap_text} / 表示 {shown_text} / "
-            f"ログ {log_ms}ms(max {log_max_ms}ms) / ポンプ間隔max {gap_max_ms}ms"
-            f" / {gc_text}{clock_text} [{run_state}]"
+            telemetry = VideoTelemetryLogger()
+            self._video_telemetry = telemetry
+        emitted = telemetry.tick(
+            camera=getattr(self, "camera", None),
+            preview=getattr(self, "preview", None),
+            runner=getattr(self, "runner", None),
+            log_flush_ms=float(getattr(self, "_log_flush_ms", 0.0)),
+            log_flush_max_ms=float(getattr(self, "_log_flush_max_ms", 0.0)),
+            pump_gap_max_ms=float(getattr(self, "_pump_gap_max_ms", 0.0)),
+            publish_video_stats=getattr(self, "publishVideoStats", None),
         )
+        if emitted:
+            self._log_flush_max_ms = 0.0
+            self._pump_gap_max_ms = 0.0
 
     # -- 仕切り位置 ---------------------------------------------------------
 

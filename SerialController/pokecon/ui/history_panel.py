@@ -34,6 +34,7 @@ _HISTORY_TITLES: dict[str, str] = {
 }
 
 _HISTORY_COLUMNS: tuple[str, ...] = ("started", "kind", "name", "result", "seconds")
+_HISTORY_SEARCH_DEBOUNCE_MS = 120
 
 
 class HistoryPanelMixin:
@@ -233,6 +234,11 @@ class HistoryPanelMixin:
             wanted = int(iid)
         except (TypeError, ValueError):
             return None
+        index: dict[int, Any] | None = self.__dict__.get("_history_by_id")
+        if index is not None:
+            hit = index.get(wanted)
+            if hit is not None and hit in self.command_history:
+                return hit
         for entry in self.command_history:
             if getattr(entry, "id", None) == wanted:
                 return entry
@@ -281,6 +287,11 @@ class HistoryPanelMixin:
         tv = self.__dict__.get("history_tv")
         if tv is None:
             return
+        self._history_by_id: dict[int, Any] = {
+            int(e.id): e
+            for e in self.command_history
+            if getattr(e, "id", None) is not None
+        }
         query = str(self.history_query.get())
         entries = CommandHistory.filtered(self.command_history, query)
         column = self.__dict__.get("_history_sort_column", "started")
@@ -510,14 +521,34 @@ class HistoryPanelMixin:
         except Exception as e:
             logger.warning(f"履歴の写しに失敗しました: {e}")
 
-    def _on_history_search_changed(self, event: Any = None) -> None:
-        """検索欄の入力で絞り直す。"""
-        _ = event
+    def _cancel_history_search_debounce(self) -> None:
+        aid = self.__dict__.get("_history_search_after_id")
+        if aid is not None:
+            self._history_search_after_id: str | None = None
+            try:
+                self.root.after_cancel(aid)
+            except Exception:
+                pass
+
+    def _flush_history_search(self) -> None:
+        self._history_search_after_id = None
         self.refresh_history_view()
+
+    def _on_history_search_changed(self, event: Any = None) -> None:
+        """検索欄の入力でデバウンスして絞り直す。"""
+        _ = event
+        self._cancel_history_search_debounce()
+        try:
+            self._history_search_after_id = self.root.after(
+                _HISTORY_SEARCH_DEBOUNCE_MS, self._flush_history_search
+            )
+        except Exception:
+            self.refresh_history_view()
 
     def _on_history_search_escape(self, event: Any = None) -> str:
         """検索語を捨てて検索欄から抜ける（停止操作へ伝えない）。"""
         _ = event
+        self._cancel_history_search_debounce()
         self.history_query.set("")
         self.refresh_history_view()
         try:

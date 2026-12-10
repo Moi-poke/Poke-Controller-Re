@@ -3,16 +3,15 @@ This code has copied from https://qiita.com/Esfahan/items/275b0f124369ccf8cf18
 """
 
 # -*- coding:utf-8 -*-
+from __future__ import annotations
+
 import datetime as dt
 import logging
-import os
 from logging import Formatter, StreamHandler
+from pathlib import Path
 
 from loguru import logger
 from pokecon.paths import BASE_DIR
-
-now = dt.datetime.now()
-time = now.strftime("%Y%m%d-%H%M%S")
 
 mapping = {
     "TRACE": " trace ]",
@@ -33,44 +32,22 @@ class ColorfulHandler(logging.StreamHandler):
 
 
 def root_logger():
-    if os.getcwd() != BASE_DIR:
-        os.chdir(BASE_DIR)
-    # formatterを作成
+    # import 時ではなく呼び出し時の時刻でログファイル名を決め、os.chdir は行わない。
+    timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     formatter = Formatter(
         "%(asctime)s %(name)s %(funcName)s [%(levelname)s]: %(message)s"
     )
 
-    # handlerを作成しフォーマッターを設定
-    # handler = ColorfulHandler()
     handler = StreamHandler()
     handler.setFormatter(formatter)
 
-    try:
-        if "SerialController" in os.listdir():
-            path = r".\log"
-        else:
-            path = r"..\log"
-        os.makedirs(path)
-    except FileExistsError:
-        pass
+    log_dir = Path(BASE_DIR).resolve().parent / "log"
+    log_dir.mkdir(parents=True, exist_ok=True)
 
-    # ファイルハンドラを作成
     rh = logging.FileHandler(
-        r"../log/log_" + time + ".log",
+        log_dir / f"log_{timestamp}.log",
         encoding="utf-8",
     )
-
     rh.setFormatter(formatter)
-
-    # loggerにhandlerを設定、イベント捕捉のためのレベルを設定
-    # logger.add(handler)
     logger.add(rh)
-    # log levelを設定
-
-    # logger.debug("hello")
-    # logger.info("hello")
-    # logger.warning("hello")
-    # logger.error("hello")
-    # logger.critical("hello")
-
     return logger
