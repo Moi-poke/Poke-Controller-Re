@@ -11,14 +11,13 @@ from __future__ import annotations
 
 import atexit
 import logging
+import pickle
 import queue
 import secrets as secrets
 import socket as socket
 import subprocess as subprocess
 import threading
 import time
-from collections import deque
-from collections.abc import Callable
 from typing import Any
 
 from pokecon.domain.transport.base import BCON_STATE, Transport
@@ -50,25 +49,23 @@ from pokecon.domain.transport.bcon_ipc import (
     _default_spawn as _default_spawn,
     _enable_tcp_nodelay as _enable_tcp_nodelay,
     _imu_plan_for_worker as _imu_plan_for_worker,
+    _pack_frame as _pack_frame,
     _picklable as _picklable,
     _queue_get_nowait as _queue_get_nowait,
     _recv_framed as _recv_framed,
 )
+from pokecon.domain.transport.bcon_proc_imu import BconProcImuMixin
 from pokecon.domain.transport.bcon_shared import (
     add_unique_listener,
-    clamp_imu_tuple,
-    imu_combine as _imu_combine,
     normalize_live_stats,
     normalize_status,
-    notify_imu_listeners,
     notify_tx_listeners,
-    precise_timer as _precise_timer,
     remove_registered_listener,
 )
 from pokecon.domain.transport.bcon_worker import _worker_main as _worker_main
 
 
-class BconProcTransport(Transport):
+class BconProcTransport(BconProcImuMixin, Transport):
     """別プロセスbconの親側プロキシ。操作面は本家と同一にする。
 
     Sender・BconSetup・スクリプトは本家と同じ呼び方で使える。
@@ -120,34 +117,7 @@ class BconProcTransport(Transport):
         self._rpc_log_t = 0.0
         self._rx_fanout_total = 0
         self._rx_fanout_last = 0
-        # IMU loopは親側で回す（sourceはコールバックのため子へ渡せない）。
-        self._imu_loop_thread: threading.Thread | None = None
-        self._imu_loop_stop = threading.Event()
-        self._imu_gen = 0
-        # いまループを回している持ち主（"panel" / "macro:<id>" / ""）。
-        self._imu_owner = ""
-        self._imu_lock = threading.Lock()
-        self._imu_stats_lock = threading.Lock()
-        self._imu_sent = 0
-        self._imu_dropped = 0
-        self._imu_coalesced = 0
-        self._imu_frames = 0
-        self._imu_delivered = 0
-        self._imu_stale = 0
-        # 子のack待ちIMUフレーム番号。子が詰まっている間はここが増えず、
-        # 新しいサンプルは下のメールボックスへ畳まれる（FIFOを伸ばさない）。
-        self._imu_tx_lock = threading.Lock()
-        self._imu_inflight: set[int] = set()
-        self._imu_seq = 0
-        self._imu_mailbox: deque[tuple[float, tuple[int, int, int, int, int, int]]] = (
-            deque()
-        )
-        # hold中は子へIMUを積まない（解除時に古い角度を送らない）。
-        self._imu_hold = False
-        # 親が投入したIMUサンプルを配る相手（Blocklyの記録など）。
-        self._imu_listeners: list[
-            Callable[[tuple[int, int, int, int, int, int]], None]
-        ] = []
+        self._init_imu_state()
         try:
             atexit.register(self._terminate_worker)
         except Exception:
@@ -177,42 +147,6 @@ class BconProcTransport(Transport):
             except Exception:
                 pass
         self._reset_imu_delivery()
-
-    def _reset_imu_delivery(self) -> None:
-        """子の入れ替え・死亡でIMUの持ち越しを捨てる。
-
-        メールボックスに残ったサンプルはもう線へ出せない（子が死んだ/
-        作り直された）。黙って消さず stale として数える。
-        """
-        with self._imu_tx_lock:
-            stale = len(self._imu_mailbox)
-            self._imu_mailbox.clear()
-            self._imu_inflight.clear()
-            self._imu_hold = False
-        if stale:
-            with self._imu_stats_lock:
-                self._imu_stale += int(stale)
-                self._imu_coalesced = max(0, self._imu_coalesced - int(stale))
-
-    def _drop_imu_mailbox(self) -> int:
-        """合算待ちだけを捨てる（ack待ちのフレームは取り消せない）。"""
-        with self._imu_tx_lock:
-            stale = len(self._imu_mailbox)
-            self._imu_mailbox.clear()
-        if stale:
-            with self._imu_stats_lock:
-                self._imu_stale += int(stale)
-                self._imu_coalesced = max(0, self._imu_coalesced - int(stale))
-        return int(stale)
-
-    def _send_imu_reset(self) -> None:
-        """子側の繰越角度を捨てる（stop/startの境目で使う）。"""
-        try:
-            cmd_q = self._cmd_q
-            if cmd_q is not None and self._worker_alive():
-                cmd_q.put(("imu_reset",))
-        except Exception:
-            pass
 
     def _warn(self, msg: str) -> None:
         """親側の失敗理由を残す。振る舞いは変えない（落とさない）。"""
@@ -437,6 +371,56 @@ class BconProcTransport(Transport):
                 "rx_fanout_last": 0,
             }
 
+    def _send_and_wait(
+        self,
+        make_msg: Any,
+        wait_s: float,
+        *,
+        check_picklable: bool = False,
+        mark_dead_on_put_error: bool = True,
+    ) -> tuple[str, dict[str, Any], Exception | None]:
+        """call_id 採番→送信→応答待ちの共通手順。
+
+        戻り値は (status, box, error)。
+        status は "ok" / "not_picklable" / "put_error" / "timeout"。
+        """
+        cmd_q = self._cmd_q
+        if cmd_q is None:
+            return "put_error", {}, RuntimeError("worker queue closed")
+        with self._pending_lock:
+            self._call_seq += 1
+            call_id = self._call_seq
+            event = threading.Event()
+            box: dict[str, Any] = {}
+            self._pending[call_id] = (event, box)
+        msg = make_msg(call_id)
+        try:
+            if isinstance(cmd_q, _SocketQueue):
+                try:
+                    blob = _pack_frame(msg)
+                except (pickle.PicklingError, TypeError, AttributeError) as err:
+                    with self._pending_lock:
+                        self._pending.pop(call_id, None)
+                    return "not_picklable", {}, err
+                cmd_q.put_raw(blob)
+            else:
+                if check_picklable and not _picklable(msg):
+                    with self._pending_lock:
+                        self._pending.pop(call_id, None)
+                    return "not_picklable", {}, None
+                cmd_q.put(msg)
+        except Exception as err:
+            with self._pending_lock:
+                self._pending.pop(call_id, None)
+            if mark_dead_on_put_error:
+                self._mark_dead()
+            return "put_error", {}, err
+        if not event.wait(wait_s):
+            with self._pending_lock:
+                self._pending.pop(call_id, None)
+            return "timeout", box, None
+        return "ok", box, None
+
     def _call(
         self,
         method: str,
@@ -447,27 +431,17 @@ class BconProcTransport(Transport):
         """子へ会話opを送り応答を待つ。(成否, 結果)を返す。"""
         if not self._worker_alive():
             return False, None
-        if not _picklable(args):
-            return False, None
         started = time.perf_counter()
-        with self._pending_lock:
-            self._call_seq += 1
-            call_id = self._call_seq
-            event = threading.Event()
-            box: dict = {}
-            self._pending[call_id] = (event, box)
-        try:
-            self._cmd_q.put(("call", call_id, method, tuple(args)))
-        except Exception:
-            with self._pending_lock:
-                self._pending.pop(call_id, None)
-            self._mark_dead()
-            return False, None
         limit = float(timeout) if timeout else 10.0
         extra = PROC_RPC_MARGIN_S if margin is None else float(margin)
-        if not event.wait(limit + extra):
-            with self._pending_lock:
-                self._pending.pop(call_id, None)
+        status, box, _err = self._send_and_wait(
+            lambda cid: ("call", cid, method, tuple(args)),
+            limit + extra,
+            check_picklable=True,
+        )
+        if status in ("not_picklable", "put_error"):
+            return False, None
+        if status == "timeout":
             if not self._worker_alive():
                 self._mark_dead()
             self._note_rpc(method, (time.perf_counter() - started) * 1000.0)
@@ -516,26 +490,17 @@ class BconProcTransport(Transport):
         with self._imu_tx_lock:
             self._imu_hold = True
             self._clear_imu_mailbox_locked()
-        with self._pending_lock:
-            self._call_seq += 1
-            call_id = self._call_seq
-            event = threading.Event()
-            box: dict = {}
-            self._pending[call_id] = (event, box)
-        try:
-            self._cmd_q.put(("open", call_id, num, name, rate))
-        except Exception as e:
-            self._open_error = str(e)
-            with self._pending_lock:
-                self._pending.pop(call_id, None)
-            self._mark_dead()
-            self._warn(f"bcon-procのopen指示を子へ送れませんでした({label}): {e!r}")
-            return False
         limit = 10.0 + PROC_RPC_MARGIN_S
-        if not event.wait(limit):
+        status, box, err = self._send_and_wait(
+            lambda cid: ("open", cid, num, name, rate),
+            limit,
+        )
+        if status == "put_error":
+            self._open_error = str(err)
+            self._warn(f"bcon-procのopen指示を子へ送れませんでした({label}): {err!r}")
+            return False
+        if status != "ok":
             self._open_error = "BCON 子プロセスの open 応答がタイムアウトしました。"
-            with self._pending_lock:
-                self._pending.pop(call_id, None)
             self._mark_dead()
             self._warn(
                 f"bcon-procのopen応答待ちがtimeoutしました({label} {limit}s待機): "
@@ -568,16 +533,6 @@ class BconProcTransport(Transport):
     def last_open_error(self) -> str | None:
         return self._open_error
 
-    def _clear_imu_mailbox_locked(self) -> None:
-        """合算メールボックスを空にし、捨てた件数を stale へ移す（_imu_tx_lock 保持）。"""
-        stale = len(self._imu_mailbox)
-        if not stale:
-            return
-        self._imu_mailbox.clear()
-        with self._imu_stats_lock:
-            self._imu_stale += int(stale)
-            self._imu_coalesced = max(0, self._imu_coalesced - int(stale))
-
     def hold_input(self, hold: bool) -> bool:
         """入力を抑止する。hold中/解除直後に古い角度を送らない。"""
         want = bool(hold)
@@ -607,20 +562,11 @@ class BconProcTransport(Transport):
             pass
         try:
             if self._worker_alive():
-                with self._pending_lock:
-                    self._call_seq += 1
-                    call_id = self._call_seq
-                    event = threading.Event()
-                    box: dict = {}
-                    self._pending[call_id] = (event, box)
-                try:
-                    self._cmd_q.put(("close", call_id))
-                    event.wait(5.0)
-                except Exception:
-                    pass
-                finally:
-                    with self._pending_lock:
-                        self._pending.pop(call_id, None)
+                self._send_and_wait(
+                    lambda cid: ("close", cid),
+                    5.0,
+                    mark_dead_on_put_error=False,
+                )
         except Exception:
             pass
         finally:
@@ -780,68 +726,6 @@ class BconProcTransport(Transport):
     def hello_established(self) -> bool:
         return self._rpc_bool("hello_established", (), 3.0)
 
-    def _emit_imu_locked(self, vals: tuple[int, int, int, int, int, int]) -> bool:
-        """IMUフレームを1本だけ子へ積む（呼び側が `_imu_tx_lock` を持つ）。"""
-        cmd_q = self._cmd_q
-        if cmd_q is None:
-            return False
-        self._imu_seq += 1
-        seq = self._imu_seq
-        try:
-            cmd_q.put(("imu", *vals, seq))
-        except Exception:
-            return False
-        self._imu_inflight.add(seq)
-        with self._imu_stats_lock:
-            self._imu_frames += 1
-        return True
-
-    def _expire_imu_mailbox_locked(self, now: float) -> None:
-        """子の停止中に古くなった合算待ちを、復帰時にも再生しない。"""
-        expired = 0
-        while self._imu_mailbox and now - self._imu_mailbox[0][0] > PROC_IMU_WINDOW_S:
-            self._imu_mailbox.popleft()
-            expired += 1
-        if expired:
-            with self._imu_stats_lock:
-                self._imu_stale += expired
-                self._imu_coalesced -= expired
-
-    def _on_imu_ack(self, seq: Any, delivered: bool = True) -> None:
-        """子がIMUフレームを処理し終えた合図。ack待ちを減らして再開する。
-
-        子がRPCで詰まっている間はackが来ないので、`_imu_inflight` が
-        上限に達したままになり、新しいサンプルは送らずメールボックスへ
-        畳まれる。ackが戻った時点で畳んだ1フレームだけを流す（40本の
-        古いフレームを一気に書かせない）。
-
-        未知・重複・前世代のackは何もしない。それでメールボックスを
-        押し出すと、新しい世代の最初の1フレームを古い合図で送ってしまう。
-        """
-        try:
-            seq_i = int(seq)
-        except (TypeError, ValueError):
-            return
-        with self._imu_tx_lock:
-            if seq_i not in self._imu_inflight:
-                # 前の世代・重複・未知のack。新しい世代のメールボックスを
-                # これで押し出さない（flushの引き金にしない）。
-                return
-            self._imu_inflight.discard(seq_i)
-            if delivered:
-                with self._imu_stats_lock:
-                    self._imu_delivered += 1
-            self._expire_imu_mailbox_locked(time.monotonic())
-            if (
-                self._imu_mailbox
-                and not self._imu_hold
-                and len(self._imu_inflight) < PROC_IMU_INFLIGHT_MAX
-                and self._worker_alive()
-            ):
-                merged = _imu_combine([sample for _, sample in self._imu_mailbox])
-                if self._emit_imu_locked(merged):
-                    self._imu_mailbox.clear()
-
     def send_keyboard(self, report: bytes) -> bool:
         """8Bレポートを子の BconTransport へ渡し、子の write 成否を返す。
 
@@ -863,229 +747,6 @@ class BconProcTransport(Transport):
         except Exception:
             return False
         return self._rpc_bool("send_keyboard", (body,), 2.0)
-
-    def send_imu(
-        self,
-        ax: int,
-        ay: int,
-        az: int,
-        gx: int,
-        gy: int,
-        gz: int,
-    ) -> bool:
-        """子のIMU送出キューへ載せる（返信待ちはしない）。
-
-        子がRPCで詰まっている間は、線へ出すのを最大
-        `PROC_IMU_INFLIGHT_MAX` フレームで止め、残りは加速度=最新・
-        ジャイロ=和として最大 `PROC_IMU_MERGE_MAX` 件・実時間100msまで
-        メールボックスへ畳む。200ms止まっても40本の古いIMUを書かない。
-        100msを超えた古いサンプルは stale として数えて捨てる（FWも
-        100ms超の古い動きを捨てる前提）。合計角度が厳密に残るのは
-        窓の内側だけで、cap/hold/stop/open で捨てた分は戻らない。
-        これは遅延を有界にするための不可避な取引。
-
-        統計（`imu_stats`）の意味:
-        - sent: 受理した入力サンプル数（200Hzの入力そのもの）
-        - coalesced: 合算待ち/合算フレームとして残っている受理サンプル数
-          （staleへ転じた分はここから差し引く）
-        - frames: 子へ積んだIMUフレーム数（畳んだ分は1）
-        - delivered: 子が線へ出せたとackしたフレーム数
-        - dropped: 受理しなかった入力（死んでいる・hold中・不正値）
-        - stale: cap/hold/stop/open/死亡で捨てたサンプル（coalescedから移る）
-
-        受理サンプルは sent = 単独フレームで出した数 + coalesced + stale。
-        """
-        try:
-            vals = clamp_imu_tuple(
-                (int(ax), int(ay), int(az), int(gx), int(gy), int(gz))
-            )
-        except (TypeError, ValueError):
-            with self._imu_stats_lock:
-                self._imu_dropped += 1
-            return False
-        with self._imu_tx_lock:
-            if self._imu_hold or not self._worker_alive():
-                with self._imu_stats_lock:
-                    self._imu_dropped += 1
-                return False
-            now = time.monotonic()
-            self._expire_imu_mailbox_locked(now)
-            if len(self._imu_inflight) < PROC_IMU_INFLIGHT_MAX:
-                if not self._emit_imu_locked(vals):
-                    with self._imu_stats_lock:
-                        self._imu_dropped += 1
-                    return False
-            else:
-                if len(self._imu_mailbox) >= PROC_IMU_MERGE_MAX:
-                    self._imu_mailbox.popleft()
-                    with self._imu_stats_lock:
-                        self._imu_stale += 1
-                        # staleへ転じた分は「畳んで残った」数から外す。
-                        if self._imu_coalesced > 0:
-                            self._imu_coalesced -= 1
-                self._imu_mailbox.append((now, vals))
-                with self._imu_stats_lock:
-                    self._imu_coalesced += 1
-            with self._imu_stats_lock:
-                self._imu_sent += 1
-        # 記録・プレビュー用の聞き手には入力サンプルを1件も欠かさず配る。
-        # 線への畳み込みは下流（子）の都合であり、記録の角度積分を変えない。
-        self._notify_imu(vals)
-        return True
-
-    def _notify_imu(self, sample: tuple[int, int, int, int, int, int]) -> None:
-        """投入済みのIMUサンプルを聞き手へ配る。例外は外へ出さない。"""
-        notify_imu_listeners(self._imu_stats_lock, self._imu_listeners, sample)
-
-    def add_imu_listener(self, func: Any) -> bool:
-        """投入したIMUサンプルを受け取る相手を足す（Blocklyの記録用）。"""
-        return add_unique_listener(self._imu_stats_lock, self._imu_listeners, func)
-
-    def remove_imu_listener(self, func: Any) -> None:
-        """IMU の聞き手を外す。例外は投げない。"""
-        remove_registered_listener(self._imu_stats_lock, self._imu_listeners, func)
-
-    def imu_loop_running(self) -> bool:
-        thread = self._imu_loop_thread
-        return bool(thread is not None and thread.is_alive())
-
-    def imu_loop_owner(self) -> str:
-        """いまIMUループを回している持ち主。空なら誰も回していない。"""
-        try:
-            with self._imu_lock:
-                return str(self._imu_owner)
-        except Exception:
-            return ""
-
-    def start_imu_loop(
-        self,
-        source: Any,
-        interval_s: float = IMU_INTERVAL_S,
-        *,
-        replace: bool = False,
-        owner: str = "",
-    ) -> bool:
-        """親側でサンプルを読み、子のIMUキューへ載せる。
-
-        source は関数のため子プロセスへ渡せない。送出は子が行うので、
-        親は読むだけの薄いループを持つ。
-
-        replace=True は、既に動いていても source を差し替える（マクロの
-        ジャイロ再生が、パネルの送出を引き継ぐ用途）。
-
-        停止要求中に旧スレッドが生き残っていても（stopのjoinが0.5秒で
-        諦めた場合）、世代を進めて新しいsourceで起こす。旧スレッドは
-        自分の世代でないと気づき次第抜けるため「開始したのに送出0」に
-        ならない。
-        """
-        with self._imu_lock:
-            thread = self._imu_loop_thread
-            if (
-                thread is not None
-                and thread.is_alive()
-                and not self._imu_loop_stop.is_set()
-                and not replace
-            ):
-                return True
-            self._imu_gen += 1
-            generation = self._imu_gen
-            self._imu_owner = str(owner)
-            # 新しい持ち主の開始に、前の持ち主が畳んだ角度を持ち越さない。
-            self._drop_imu_mailbox()
-            self._send_imu_reset()
-            stop = threading.Event()
-            self._imu_loop_stop = stop
-            worker = threading.Thread(
-                target=self._imu_loop_run,
-                args=(generation, stop, source, float(interval_s)),
-                name="bcon-proc-imu",
-                daemon=True,
-            )
-            self._imu_loop_thread = worker
-            worker.start()
-        return True
-
-    def _imu_loop_run(
-        self,
-        generation: int,
-        stop: threading.Event,
-        source: Any,
-        interval_s: float,
-    ) -> None:
-        _precise_timer(True)
-        try:
-            deadline = time.perf_counter()
-            while not stop.is_set():
-                deadline += interval_s
-                with self._imu_lock:
-                    if self._imu_gen != generation:
-                        break
-                try:
-                    # 本家と同じくhold中はsourceを読まない（PC側の未送出
-                    # 角度を進めない。記録にも残さない）。
-                    with self._imu_tx_lock:
-                        held = self._imu_hold
-                    sample = None if held else source()
-                except Exception:
-                    sample = None
-                if sample is not None:
-                    with self._imu_lock:
-                        if self._imu_gen != generation:
-                            break
-                    try:
-                        self.send_imu(*sample)
-                    except Exception:
-                        pass
-                remain = deadline - time.perf_counter()
-                if remain > 0:
-                    stop.wait(remain)
-                else:
-                    deadline = time.perf_counter()
-        finally:
-            _precise_timer(False)
-
-    def stop_imu_loop(self, owner: str | None = None) -> bool:
-        """止まるまで待つ（上限0.5秒）。死んでいなければ handle を残す。
-
-        owner を渡したときは、いまの持ち主が一致する場合だけ止める
-        （パネルの停止でマクロの再生を巻き込まない・その逆も避ける）。
-
-        joinを打ち切ってもhandleを消さないのは、startが「まだ生きている
-        旧スレッド」を把握して世代を進めるため。停止イベントは世代ごとに
-        別物なので、旧スレッドが次世代の開始で生き返ることはない。
-        """
-        with self._imu_lock:
-            if owner is not None and self._imu_owner != str(owner):
-                return False
-            stop = self._imu_loop_stop
-            thread = self._imu_loop_thread
-            self._imu_owner = ""
-            # 停止後に古い合算を流さない。ack待ちの数フレーム（<=10ms）は
-            # 停止指示より先に子が処理するので、ここでは畳んだ分だけ捨てる。
-            # startとの順序が入れ替わらないよう、世代の錠の中で送る。
-            self._drop_imu_mailbox()
-            self._send_imu_reset()
-        stop.set()
-        if thread is None:
-            return True
-        thread.join(0.5)
-        alive = thread.is_alive()
-        if not alive:
-            with self._imu_lock:
-                if self._imu_loop_thread is thread:
-                    self._imu_loop_thread = None
-        return not alive
-
-    def imu_stats(self) -> dict[str, int]:
-        with self._imu_stats_lock:
-            return {
-                "sent": int(self._imu_sent),
-                "dropped": int(self._imu_dropped),
-                "coalesced": int(self._imu_coalesced),
-                "frames": int(self._imu_frames),
-                "delivered": int(self._imu_delivered),
-                "stale": int(self._imu_stale),
-            }
 
     def live_stats(self) -> dict[str, Any]:
         ok, result = self._call("live_stats", (), timeout=3.0)

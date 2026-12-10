@@ -156,6 +156,12 @@ def _imu_plan_for_worker(
     return _imu_plan_frames(samples, carry, chunks_max=PROC_IMU_CHUNKS_MAX)
 
 
+def _pack_frame(obj: Any) -> bytes:
+    """オブジェクトを 4B 長さ接頭辞つきの pickle バイト列へ詰める。"""
+    raw = pickle.dumps(obj, protocol=4)
+    return len(raw).to_bytes(4, "big") + raw
+
+
 class _SocketQueue:
     """TCP上のキュー代役。put/get(timeout)の口だけ持つ。
 
@@ -163,37 +169,70 @@ class _SocketQueue:
     包み毎に独立。送受信の混用はしないこと）。
     """
 
+    _COMPACT_THRESHOLD = 65536
+
     def __init__(self, sock: socket.socket, name: str = "") -> None:
         self._sock = sock
         self._name = name
         self._buf = bytearray()
+        self._pos = 0
         self._send_lock = threading.Lock()
         try:
             sock.setblocking(True)
         except Exception:
             pass
 
-    def put(self, obj: Any) -> None:
-        raw = pickle.dumps(obj, protocol=4)
-        blob = len(raw).to_bytes(4, "big") + raw
+    def put_raw(self, blob: bytes) -> None:
+        """既にフレーム化済みのバイト列を送る（二重 pickle 回避用）。"""
         with self._send_lock:
             self._sock.sendall(blob)
+
+    def put(self, obj: Any) -> None:
+        self.put_raw(_pack_frame(obj))
+
+    def _compact_buf(self) -> None:
+        if self._pos >= len(self._buf):
+            self._buf.clear()
+            self._pos = 0
+        elif self._pos >= self._COMPACT_THRESHOLD:
+            del self._buf[: self._pos]
+            self._pos = 0
+
+    def _pop_frame(self) -> tuple[bool, Any]:
+        """受信バッファから完全な 1 フレームを取り出す。(有無, 値) を返す。"""
+        buf = self._buf
+        while len(buf) - self._pos >= 4:
+            pos = self._pos
+            mv = memoryview(buf)
+            size = int.from_bytes(mv[pos : pos + 4], "big")
+            end = pos + 4 + size
+            if len(buf) < end:
+                mv.release()
+                return False, None
+            payload_view = mv[pos + 4 : end]
+            try:
+                item = pickle.loads(payload_view)
+            except Exception:
+                payload_view.release()
+                mv.release()
+                self._pos = end
+                self._compact_buf()
+                continue
+            payload_view.release()
+            mv.release()
+            self._pos = end
+            self._compact_buf()
+            return True, item
+        return False, None
 
     def get(self, timeout: float | None = None) -> Any:
         import select as _select
 
         deadline = None if timeout is None else time.monotonic() + float(timeout)
         while True:
-            while len(self._buf) >= 4:
-                size = int.from_bytes(bytes(self._buf[:4]), "big")
-                if len(self._buf) >= 4 + size:
-                    raw = bytes(self._buf[4 : 4 + size])
-                    del self._buf[: 4 + size]
-                    try:
-                        return pickle.loads(raw)
-                    except Exception:
-                        continue
-                break
+            found, item = self._pop_frame()
+            if found:
+                return item
             if deadline is not None:
                 remain = deadline - time.monotonic()
                 if remain <= 0:
@@ -219,16 +258,9 @@ class _SocketQueue:
         import select as _select
 
         while True:
-            while len(self._buf) >= 4:
-                size = int.from_bytes(bytes(self._buf[:4]), "big")
-                if len(self._buf) < 4 + size:
-                    break
-                raw = bytes(self._buf[4 : 4 + size])
-                del self._buf[: 4 + size]
-                try:
-                    return pickle.loads(raw)
-                except Exception:
-                    continue
+            found, item = self._pop_frame()
+            if found:
+                return item
             try:
                 ready, _, _ = _select.select([self._sock], [], [], 0)
             except Exception as err:
