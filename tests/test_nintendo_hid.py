@@ -356,8 +356,8 @@ def _install_fake_hid(monkeypatch):
 
     fake = types.ModuleType("hid")
     factory = _FakeHidModule()
-    fake.device = factory.device  # type: ignore[attr-defined]
-    fake.enumerate = lambda vid, pid: []  # type: ignore[attr-defined]
+    fake.device = factory.device
+    fake.enumerate = lambda vid, pid: []
     monkeypatch.setitem(sys.modules, "hid", fake)
     return factory
 
@@ -451,8 +451,8 @@ def test_open_does_not_block_readers(monkeypatch):
 
     dev = _SlowOpenHidDevice()
     fake = types.ModuleType("hid")
-    fake.device = lambda: dev  # type: ignore[attr-defined]
-    fake.enumerate = lambda vid, pid: []  # type: ignore[attr-defined]
+    fake.device = lambda: dev
+    fake.enumerate = lambda vid, pid: []
     monkeypatch.setitem(sys.modules, "hid", fake)
     reader = nh.NintendoHidReader()
     result = []
@@ -596,7 +596,7 @@ def test_ensure_live_stale_calls_open_with_two_retries():
         calls.append(retries)
         return False
 
-    reader.open = _open  # type: ignore[method-assign]
+    reader.open = _open
     assert reader.ensure_live() is False
     assert calls == [2]
     assert reader._latest is None  # 古い値は捨てる
@@ -701,8 +701,8 @@ def _install_arming_hid(monkeypatch, device_cls=_ArmingHidDevice, **kwargs):
 
     fake = types.ModuleType("hid")
     factory = _ArmingHidModule(device_cls=device_cls, **kwargs)
-    fake.device = factory.device  # type: ignore[attr-defined]
-    fake.enumerate = lambda vid, pid: []  # type: ignore[attr-defined]
+    fake.device = factory.device
+    fake.enumerate = lambda vid, pid: []
     monkeypatch.setitem(sys.modules, "hid", fake)
     monkeypatch.setattr(nh, "_HANDSHAKE_REPLY_TIMEOUT_S", 0.02)
     monkeypatch.setattr(nh, "_ARM_REPLY_TIMEOUT_S", 0.1)

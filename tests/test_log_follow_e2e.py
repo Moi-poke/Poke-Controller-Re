@@ -210,7 +210,7 @@ def _child_main() -> int:
         pump(host, root)
         _run_scenario(scenario, host, root, LogPane, rows)
         status = "passed"
-    except BaseException as exc:  # noqa: BLE001 - child evidence boundary
+    except BaseException as exc:
         error = str(exc)
         print(error, file=sys.stderr)
     finally:

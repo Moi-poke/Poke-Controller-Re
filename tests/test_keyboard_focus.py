@@ -109,7 +109,7 @@ def test_service_passes_predicate_to_keyboard(tmp_path: Path) -> None:
     )
     ini = tmp_path / "settings.ini"
     ini.write_text("[KeyMap-Button]\nButton.A = a\n", encoding="utf-8")
-    service.key_press = FakeKeyPress()  # type: ignore[assignment]
+    service.key_press = FakeKeyPress()
     assert service.set_keyboard_enabled(True, str(ini)) is None
     assert service.keyboard is not None
     assert service.keyboard.is_active is not None

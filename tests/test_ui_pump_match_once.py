@@ -55,7 +55,7 @@ def test_upload_array_decodes_once() -> None:
     finally:
         import cv2 as _cv2b
 
-        _cv2b.imdecode = orig  # type: ignore[method-assign]
+        _cv2b.imdecode = orig
     assert isinstance(img, np.ndarray)
     assert img.shape == (100, 200, 3)
     assert calls["n"] == 1
@@ -85,7 +85,7 @@ def test_match_accepts_ndarray_without_frame_redecode(tmp_path: Path) -> None:
     frame = _frame()
     app = _app_with_template(tmp_path, frame)
     # ndarray受付が無い現状は失敗（RED）するはず。
-    res = blockly_match.match_template(app, frame, "pack/part.png", 0.7)  # type: ignore[arg-type]
+    res = blockly_match.match_template(app, frame, "pack/part.png", 0.7)
     assert res.status == "ok"
     assert res.matched is True
     assert res.rect == {"x": 60, "y": 30, "width": 80, "height": 40}
@@ -105,11 +105,11 @@ def test_match_ndarray_skips_frame_imdecode(tmp_path: Path) -> None:
             return orig(arr, flags)  # type: ignore[call-overload]
 
         _cv2.imdecode = counting  # type: ignore[assignment]
-        res = blockly_match.match_template(app, frame, "pack/part.png", 0.7)  # type: ignore[arg-type]
+        res = blockly_match.match_template(app, frame, "pack/part.png", 0.7)
     finally:
         import cv2 as _cv2b
 
-        _cv2b.imdecode = orig  # type: ignore[method-assign]
+        _cv2b.imdecode = orig
     assert res.status == "ok"
     # frame を ndarray で渡しているので、復号はテンプレ画像の読込（最大1回）だけ。
     # frame を復号し直す実装に戻ると 2 回以上になる。

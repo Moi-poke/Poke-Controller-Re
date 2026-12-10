@@ -41,7 +41,7 @@ GUI 層（[`Window.py`](../SerialController/Window.py)・[`GuiAssets.py`](../Ser
 取得と描画は別の契約であり、間に「最新1枚」しか無い（キューを持たないため遅延が積み上がらない）。
 
 ```
-CameraBackend (pokecon/domain/camera_backend.py)      … core.Camera / core.CameraQueue
+CameraBackend (pokecon/domain/camera_backend.py)      … pokecon.domain.Camera / pokecon.domain.CameraQueue
         │  readFrameWithSeq()（seq は上書きごとに進む）
         ▼
 VideoRenderer (pokecon/domain/preview_renderer.py)    … アプリが知る唯一の描画面
@@ -56,8 +56,8 @@ VideoRenderer (pokecon/domain/preview_renderer.py)    … アプリが知る唯�
 
 ## pokecon/domain/ への移し方
 
-- 同名ファイルで [`pokecon/domain/`](../SerialController/pokecon/domain) へ移動し、旧位置には再公開シムだけを残す（`from core.X import Y as Y` 形式）。`from Commands.X import ...` はそのまま動き、新規コードは `core` から読み込む。
-- [`pokecon/domain/`](../SerialController/pokecon/domain) 内の相互参照は `core.*` の絶対 import にし、相対 import は禁止する。
+- 同名ファイルで [`pokecon/domain/`](../SerialController/pokecon/domain) へ移動し、旧位置には再公開シムだけを残す（`from pokecon.domain.X import Y as Y` 形式）。`from Commands.X import ...` はそのまま動き、新規コードは `pokecon.domain` から読み込む。
+- [`pokecon/domain/`](../SerialController/pokecon/domain) 内の相互参照は `pokecon.domain.*` の絶対 import にし、相対 import は禁止する。
 
 ## 送信の経路（2系統）
 

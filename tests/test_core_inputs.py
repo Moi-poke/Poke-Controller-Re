@@ -15,7 +15,7 @@ def _touch(path: Path) -> None:
     path.write_bytes(b"image")
 
 
-@pytest.fixture()
+@pytest.fixture
 def app_dir(tmp_path: Path) -> Path:
     root = tmp_path / "SerialController"
     for name in ("potion", "ball", "revive"):

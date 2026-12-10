@@ -46,7 +46,7 @@ def make_service() -> tuple[audio_service.AudioService, FakeCapture, list[str]]:
     notes: list[str] = []
     svc = audio_service.AudioService(notify_user=notes.append)
     fake = FakeCapture()
-    svc.capture = fake  # type: ignore[assignment]
+    svc.capture = fake
     return svc, fake, notes
 
 

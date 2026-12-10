@@ -742,7 +742,7 @@ def _capture_device_index() -> int | None:
             camera = cv2.VideoCapture(index, cv2.CAP_DSHOW)
             if bool(camera.isOpened()):
                 return index
-        except Exception:  # noqa: BLE001 - a raising backend means "no device"
+        except Exception:
             return None
         finally:
             if camera is not None:

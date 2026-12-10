@@ -131,7 +131,7 @@ def _normalize_axis(value: Any) -> float:
     ノイズであり、全倒れへ増幅してはいけない。
     """
     raw = value() if callable(value) else value
-    number = float(raw)  # type: ignore[arg-type]
+    number = float(raw)
     if isinstance(raw, Real) and not isinstance(raw, Integral):
         # float 実装（pygame-ce 等）は既に -1〜1 の正規化済み。
         return max(-1.0, min(1.0, number))

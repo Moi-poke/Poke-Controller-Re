@@ -19,13 +19,13 @@ import pytest
 
 pytest.importorskip("tkinter")
 
-from blockly_node import NEEDS_NODE, run_blockly, run_editor  # noqa: E402
-from fakes import FakeTransport  # noqa: E402
-from pokecon.domain import InputLog as InputLog  # noqa: E402
-from pokecon.domain.Keys import Button, Direction, Hat, KeyPress  # noqa: E402
+from blockly_node import NEEDS_NODE, run_blockly, run_editor
+from fakes import FakeTransport
+from pokecon.domain import InputLog as InputLog
+from pokecon.domain.Keys import Button, Direction, Hat, KeyPress
 from pokecon.domain.serial import sender as Sender
-from pokecon.runtime import blockly_record  # noqa: E402
-from pokecon.ui import blockly_editor  # noqa: E402
+from pokecon.runtime import blockly_record
+from pokecon.ui import blockly_editor
 
 pytestmark = NEEDS_NODE
 
@@ -484,7 +484,7 @@ def test_recording_follows_a_swapped_transport() -> None:
     sender = Sender.Sender(is_show_serial=False, transport=first)
     keys = KeyPress(sender)
     host = _FakeHost(first)
-    host.serial.sender = sender  # type: ignore[assignment]  # 本物の sender に差し替える
+    host.serial.sender = sender
     addr, httpd, stop, gui = _serve_with_host(host)
     try:
         assert _post(addr, "/record/start", {})["ok"] is True

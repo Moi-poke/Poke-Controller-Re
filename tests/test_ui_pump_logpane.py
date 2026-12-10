@@ -12,7 +12,7 @@ from pokecon.ui.LogPane import DropOldestQueue, QueueStdoutRedirector
 def _make_redirector() -> tuple[QueueStdoutRedirector, DropOldestQueue]:
     q: DropOldestQueue = DropOldestQueue(maxsize=10000)
     r = QueueStdoutRedirector()
-    r.buffer = q  # type: ignore[assignment]
+    r.buffer = q
     return r, q
 
 

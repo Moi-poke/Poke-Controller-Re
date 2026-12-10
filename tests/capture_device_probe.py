@@ -131,7 +131,7 @@ def find_capture_device(limit: int = PROBE_INDEX_LIMIT) -> int | None:
             capture = _open(index)
             if bool(capture.isOpened()):
                 return index
-        except Exception:  # noqa: BLE001 - a raising backend means "no device"
+        except Exception:
             return None
         finally:
             if capture is not None:

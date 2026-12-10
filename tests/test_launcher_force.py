@@ -42,7 +42,7 @@ def test_launch_force_steals_lock(monkeypatch, tmp_path: Path) -> None:
 
     monkeypatch.setattr(launcher, "write_lock", fake_write_lock)
     # force=True で奪えること。現行は引数なしのため TypeError (RED).
-    pid = launcher.launch("prof", force=True)  # type: ignore[call-arg]
+    pid = launcher.launch("prof", force=True)
     assert pid == 12345
     assert written["pid"] == 12345
 

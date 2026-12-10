@@ -108,7 +108,7 @@ def _run_dialog(
         state["reloaded"] = True
 
     script_pack_dialogs.install_script_zip(
-        root,  # type: ignore[arg-type]
+        root,
         str(app),
         is_busy=lambda: False,
         reload_commands=_reload,
@@ -173,7 +173,7 @@ def test_overwrite_still_works(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     assert fake.calls[0][0] == "上書き確認"
     assert state["reloaded"] is True
     assert script_pack.read_record(app, "my-pack") is not None
-    assert script_pack.read_record(app, "my-pack").version == "2.0.0"  # type: ignore[union-attr]
+    assert script_pack.read_record(app, "my-pack").version == "2.0.0"
 
 
 def test_deps_then_overwrite_sequential(
@@ -190,7 +190,7 @@ def test_deps_then_overwrite_sequential(
     fake, state, _root = _run_dialog(monkeypatch, zip_v2, app, [True, True])
     assert [c[0] for c in fake.calls] == ["依存確認", "上書き確認"]
     assert state["reloaded"] is True
-    assert script_pack.read_record(app, "my-pack").version == "2.0.0"  # type: ignore[union-attr]
+    assert script_pack.read_record(app, "my-pack").version == "2.0.0"
 
 
 def test_cli_deps_needs_yes_then_installs(

@@ -113,7 +113,7 @@ class _Macro:
 def test_time_leap_goes_back_and_forth() -> None:
     macro = _Macro()
 
-    OperateMixin.timeLeap(macro, True)  # type: ignore[arg-type]
+    OperateMixin.timeLeap(macro, True)
 
     pressed = [args[0] for args, _ in macro.calls]
     # 設定画面を開き、年月を増やして戻す（LEFT を含む）
@@ -127,8 +127,8 @@ def test_time_leap_one_way_skips_the_rollback() -> None:
     back = _Macro()
     forward = _Macro()
 
-    OperateMixin.timeLeap(back, True)  # type: ignore[arg-type]
-    OperateMixin.timeLeap(forward, False)  # type: ignore[arg-type]
+    OperateMixin.timeLeap(back, True)
+    OperateMixin.timeLeap(forward, False)
 
     back_pressed = [args[0] for args, _ in back.calls]
     forward_pressed = [args[0] for args, _ in forward.calls]

@@ -39,7 +39,7 @@ class Probe(VisionMixin):
         _ = seconds
         self.waits += 1
 
-    def _deadline(self, timeout: float):  # type: ignore[no-untyped-def]
+    def _deadline(self, timeout: float):
         calls = 0
 
         def expired() -> bool:

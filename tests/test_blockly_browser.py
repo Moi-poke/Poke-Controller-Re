@@ -2807,16 +2807,16 @@ def test_samples_carry_unified_tags() -> None:
         assert tags == ["blockly", "Sample"], f"{stem}.py のTAGS: {tags}"
         ws = json.loads((base / f"{stem}.blockly.json").read_text(encoding="utf-8"))
 
-        def walk(block: object) -> None:
+        def walk(block: object, _stem: str = stem) -> None:
             assert isinstance(block, dict)
             if block.get("type") == "pokecon_program":
-                assert block.get("fields", {}).get("TAGS") == "blockly,Sample", stem
+                assert block.get("fields", {}).get("TAGS") == "blockly,Sample", _stem
                 return
             inputs = block.get("inputs", {})
             assert isinstance(inputs, dict)
             for slot in inputs.values():
                 if isinstance(slot, dict) and isinstance(slot.get("block"), dict):
-                    walk(slot["block"])
+                    walk(slot["block"], _stem)
 
         for top in ws["blocks"]["blocks"]:
             if isinstance(top, dict) and top.get("type") == "pokecon_program":

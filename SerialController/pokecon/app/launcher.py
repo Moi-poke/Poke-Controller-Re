@@ -393,7 +393,7 @@ def launch(profile: str, force: bool = False) -> int:
     if profile:
         command += ["--profile", profile]
 
-    log_file = tempfile.NamedTemporaryFile(
+    log_file = tempfile.NamedTemporaryFile(  # noqa: SIM115  # 起動後 finally で閉じる
         mode="w+",
         suffix=".log",
         prefix="pokecon_boot_",

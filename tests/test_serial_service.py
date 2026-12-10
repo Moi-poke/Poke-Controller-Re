@@ -36,7 +36,7 @@ def make_spec(**over: object) -> SenderSpec:
         "live_min_dwell_ms": 16,
     }
     values.update(over)
-    return SenderSpec(**values)  # type: ignore[arg-type]
+    return SenderSpec(**values)
 
 
 def test_build_sender_legacy() -> None:
@@ -84,7 +84,7 @@ def test_switch_alias_of_current_transport_is_noop() -> None:
             return True
 
     sender = _BconSender()
-    service.sender = sender  # type: ignore[assignment]
+    service.sender = sender
     assert service.switch_transport("switch-bcon") == (False, True)
     assert sender.set_calls == 0
     assert service.sender is sender
@@ -154,7 +154,8 @@ def test_low_baud_connection_upgrades_or_keeps_confirmed_rate(monkeypatch) -> No
     for adopt, expected in ((True, 1000000), (False, 115200)):
         wire = Wire(adopt_1m=adopt)
         monkeypatch.setattr(
-            "pokecon.domain.transport.bcon.serial.Serial", lambda **kwargs: wire
+            "pokecon.domain.transport.bcon.serial.Serial",
+            lambda _wire=wire, **kwargs: _wire,
         )
         service, notices = make_service()
         line = BconTransport()

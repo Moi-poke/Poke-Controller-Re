@@ -28,7 +28,7 @@ def test_record_clamps_i16_and_rejects_bad():
         path = os.path.join(tmp, "rec.pgyro")
         with MotionRecorder(path) as rec:
             assert rec.write((99999, -99999, 4096, 0, 0, 0)) is True
-            assert rec.write(("x", 0, 0, 0, 0, 0)) is False  # type: ignore[arg-type]
+            assert rec.write(("x", 0, 0, 0, 0, 0)) is False
             assert rec.count == 1
         player = MotionPlayer(path)
         assert player.load() is True

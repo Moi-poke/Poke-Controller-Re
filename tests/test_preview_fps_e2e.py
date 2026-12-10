@@ -1,4 +1,4 @@
-# noqa: E501  # noqa: SIZE_OK - approved single-file Task 3 E2E matrix.
+# noqa: SIZE_OK - approved single-file Task 3 E2E matrix.
 """Opt-in real-Tk preview FPS E2E entry points and child-admission contracts."""
 
 from __future__ import annotations

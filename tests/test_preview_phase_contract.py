@@ -57,7 +57,7 @@ def _area(
         scheduled.append((delay_ms, callback))
         return f"after-{len(scheduled)}"
 
-    area.after = after  # type: ignore[method-assign]  # Tk の after の代役
+    area.after = after
     return area, camera, scheduled, now
 
 
@@ -128,7 +128,7 @@ def test_realign_callback_reaches_the_clock_only_while_capturing() -> None:
     # Given: 表示中の面と、その表示クロック
     area = CaptureArea.__new__(CaptureArea)
     clock = _Clock()
-    area._preview_clock = clock  # type: ignore[assignment]  # PreviewClock の代役
+    area._preview_clock = clock
     area._capturing = True
     area._preview_stop_requested = False
     area._realign_after_id = "after-1"
@@ -153,16 +153,16 @@ def test_dispatch_tick_feeds_the_drawn_seq_to_phase_tracking(
     area = CaptureArea.__new__(CaptureArea)
     area._capturing = True
     area._preview_stop_requested = False
-    area.is_show_var = types.SimpleNamespace(get=lambda: True)  # type: ignore[assignment]
+    area.is_show_var = types.SimpleNamespace(get=lambda: True)
     area._stat_shown = 0
     area._stat_began_at = None
     area._stat_draw_ms = 0.0
     area._stat_draw_max_ms = 0.0
     frame = np.zeros((2, 2, 3), dtype=np.uint8)
-    area._readLatest = lambda: (frame, 42)  # type: ignore[method-assign]
-    area._drawFrame = lambda f, seq=None: True  # type: ignore[method-assign]
+    area._readLatest = lambda: (frame, 42)
+    area._drawFrame = lambda f, seq=None: True
     tracked: list[int] = []
-    area._trackPhase = tracked.append  # type: ignore[method-assign]
+    area._trackPhase = tracked.append
 
     # When: tick を 1 回処理する
     area._dispatch_tick()

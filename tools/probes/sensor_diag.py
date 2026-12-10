@@ -16,7 +16,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SerialController"))
 
-from pokecon.domain.sdl_sensor import SdlSensorReader  # noqa: E402
+from pokecon.domain.sdl_sensor import SdlSensorReader
 
 
 def main() -> int:

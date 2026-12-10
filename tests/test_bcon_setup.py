@@ -207,7 +207,7 @@ def test_busy_and_disconnected_handlers_never_submit_work() -> None:
         (Service(opened=True, phase="ready"), True),
     ]:
         obj = setup(service)
-        obj._command_busy = lambda: busy
+        obj._command_busy = lambda _busy=busy: _busy
         for handler in (
             obj._on_connect,
             obj._on_hunt,

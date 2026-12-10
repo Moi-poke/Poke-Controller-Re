@@ -1403,7 +1403,9 @@ class SerialService(ManualInputMixin):
                         self._log_dir,
                         run_journal.run_csv_name(stamp, profile, name),
                     )
-                    handle = open(csv_path, "w", newline="", encoding="utf-8")
+                    handle = open(  # noqa: SIM115  # end_command_run で閉じる
+                        csv_path, "w", newline="", encoding="utf-8"
+                    )
                     writer = csv.writer(handle)
                     writer.writerow(["t", "line"])
                     orig = transport.send_row
@@ -1417,7 +1419,7 @@ class SerialService(ManualInputMixin):
                         finally:
                             self._record_wire_row(writer, handle, started, row)
 
-                    transport.send_row = _rec  # type: ignore[method-assign]
+                    transport.send_row = _rec
                     self._run_file = handle
                     self._run_writer = writer
                     self._run_transport = transport

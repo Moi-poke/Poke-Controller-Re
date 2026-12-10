@@ -165,7 +165,7 @@ def test_keyboard_rejects_bad_report_before_rpc(
         return True, True
 
     monkeypatch.setattr(made, "_call", call)
-    assert made.send_keyboard(body) is False  # type: ignore[arg-type]
+    assert made.send_keyboard(body) is False
     assert calls == []
 
 

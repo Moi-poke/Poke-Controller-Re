@@ -15,7 +15,7 @@ def _touch(path: Path, data: bytes = b"not-a-real-image") -> None:
     path.write_bytes(data)
 
 
-@pytest.fixture()
+@pytest.fixture
 def app_dir(tmp_path: Path) -> Path:
     root = tmp_path / "SerialController"
     _touch(root / "Template" / "mypack" / "items" / "potion.png")

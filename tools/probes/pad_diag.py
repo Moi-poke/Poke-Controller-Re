@@ -14,7 +14,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SerialController"))
 
-from pokecon.domain.pad_source import PadSource  # noqa: E402
+from pokecon.domain.pad_source import PadSource
 
 
 def main() -> None:

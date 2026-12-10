@@ -36,7 +36,7 @@ _CONTROLLER_DIR = os.path.join(os.path.dirname(__file__), "..", "SerialControlle
 if _CONTROLLER_DIR not in sys.path:
     sys.path.insert(0, _CONTROLLER_DIR)
 
-from pokecon.domain.transport.bcon_protocol import (  # noqa: E402
+from pokecon.domain.transport.bcon_protocol import (
     BAUD_TABLE,
     T_HELLO,
     T_PING,

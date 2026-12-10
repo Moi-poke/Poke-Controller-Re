@@ -37,7 +37,7 @@ def keyboard_ui(
     transport.ser = wire
     transport._hello_established = True
     service = Service(transport)
-    setup = BconSetup(tk_root, service, keyboard_enabled=lambda: True)  # type: ignore[arg-type]
+    setup = BconSetup(tk_root, service, keyboard_enabled=lambda: True)
     setup._color_loaded = True
     service.publish(
         generation=7,
@@ -226,9 +226,9 @@ def test_keyboard_focus_gate_and_warnings(keyboard_ui: Any) -> None:
     )
     SerialPanelMixin.onFocusInController(
         host, SimpleNamespace(widget=setup._btn_kb_send)
-    )  # type: ignore[arg-type]
+    )
     assert host._kb_window_active.is_set()
-    SerialPanelMixin.onFocusInController(host, SimpleNamespace(widget=setup._kb_text))  # type: ignore[arg-type]
+    SerialPanelMixin.onFocusInController(host, SimpleNamespace(widget=setup._kb_text))
     assert not host._kb_window_active.is_set()
     assert "入力欄の外" in setup._kb_focus_note.cget("text")
     service.publish(status=(0, 0, 0, 0, 0))

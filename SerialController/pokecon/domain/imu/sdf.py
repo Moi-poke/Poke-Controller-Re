@@ -192,7 +192,7 @@ class _ProShape:
             self._holes.append(
                 (np.asarray(floor), np.asarray(normal), _PRO_STICK_HOLE_RADIUS)
             )
-            self.stick_frames[name] = (floor, normal)  # type: ignore[assignment]
+            self.stick_frames[name] = (floor, normal)
 
     def sdf(
         self, x: np.ndarray, y: np.ndarray, z: np.ndarray, *, base: bool = False
@@ -851,12 +851,12 @@ def _add_pro_shoulders(mesh: _MeshBuilder, shape: _ProShape) -> None:
                     mesh,
                     path,
                     normals,
-                    lambda _t: _mm(z_center),
+                    lambda _t, _zc=z_center: _mm(_zc),
                     _mm(width),
                     _mm(height),
                     _mm(radius),
                     color_fn,
-                    lambda _p, role: rough if role == "face" else rough + 0.12,
+                    lambda _p, role, _r=rough: _r if role == "face" else _r + 0.12,
                     taper=0.14,
                     profile_segments=5,
                 )

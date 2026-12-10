@@ -247,8 +247,13 @@ def _check_subroutines(tree: ast.AST) -> list[str]:
             graph[caller] = edges
         visited: dict[str, int] = {}
 
-        def _visit(cur: str, stack: list[str]) -> None:
-            state = visited.get(cur, 0)
+        def _visit(
+            cur: str,
+            stack: list[str],
+            _visited: dict[str, int] = visited,
+            _graph: dict[str, set[str]] = graph,
+        ) -> None:
+            state = _visited.get(cur, 0)
             if state == 2:
                 return
             if state == 1:
@@ -258,10 +263,10 @@ def _check_subroutines(tree: ast.AST) -> list[str]:
                     + " -> ".join(f"self.{c}()" for c in cycle)
                 )
                 return
-            visited[cur] = 1
-            for nxt in sorted(graph.get(cur, set())):
-                _visit(nxt, [*stack, cur])
-            visited[cur] = 2
+            _visited[cur] = 1
+            for nxt in sorted(_graph.get(cur, set())):
+                _visit(nxt, [*stack, cur], _visited, _graph)
+            _visited[cur] = 2
 
         for start in sorted(graph):
             _visit(start, [])

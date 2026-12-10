@@ -33,8 +33,8 @@ class _FakeKey:
 def _make_obj(kc: object) -> PokeKeycon:
     # __init__（実Tk生成）を避け、_on_pressに必要な属性だけ持たせる。
     obj = PokeKeycon.__new__(PokeKeycon)
-    obj.capturing = _button("A", "A", "#ff4554")  # type: ignore[attr-defined]
-    obj.kc = kc  # type: ignore[attr-defined]
+    obj.capturing = _button("A", "A", "#ff4554")
+    obj.kc = kc
     return obj
 
 
@@ -43,7 +43,7 @@ def test_on_press_after_tclerror_exits_cleanly() -> None:
     obj = _make_obj(_FakeKc(exc=tkinter.TclError("invalid command")))
     # 例外が出たらテスト失敗（握り潰しが仕様）。
     obj._on_press(_FakeKey(char="a"))
-    assert obj.kc.calls == 1  # type: ignore[attr-defined]
+    assert obj.kc.calls == 1
 
 
 def test_on_press_blocked_key_does_not_schedule() -> None:
@@ -51,4 +51,4 @@ def test_on_press_blocked_key_does_not_schedule() -> None:
     obj = _make_obj(_FakeKc())
     # Key.tab相当（charなし・nameあり）はBLOCKED_KEYSに当たる。
     obj._on_press(_FakeKey(char=None, name="tab"))
-    assert obj.kc.calls == 0  # type: ignore[attr-defined]
+    assert obj.kc.calls == 0

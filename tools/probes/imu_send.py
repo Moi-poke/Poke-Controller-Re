@@ -17,9 +17,9 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SerialController"))
 
-from pokecon.domain.imu_wave import SineWave, StaticRest, StepWave  # noqa: E402
-from pokecon.domain.sdl_sensor import SdlSensorReader  # noqa: E402
-from pokecon.domain.transport.bcon import BconTransport  # noqa: E402
+from pokecon.domain.imu_wave import SineWave, StaticRest, StepWave
+from pokecon.domain.sdl_sensor import SdlSensorReader
+from pokecon.domain.transport.bcon import BconTransport
 
 
 def main() -> int:
@@ -96,7 +96,7 @@ def main() -> int:
                 recorder.write(sample)
             return sample
 
-        gen = recording_gen  # type: ignore[assignment]
+        gen = recording_gen
 
     made = BconTransport()
     port_num = 0

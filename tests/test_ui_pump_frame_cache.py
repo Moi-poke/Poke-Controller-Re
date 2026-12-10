@@ -38,7 +38,7 @@ def test_rapid_polls_collapse_encodes() -> None:
     finally:
         import cv2 as _cv2b
 
-        _cv2b.imencode = orig  # type: ignore[method-assign]
+        _cv2b.imencode = orig
     assert all(o is not None and o[:8] == b"\x89PNG\r\n\x1a\n" for o in outs)
     assert calls["n"] <= 2, f"毎回エンコードしています: {calls['n']}回/10 polls"
 

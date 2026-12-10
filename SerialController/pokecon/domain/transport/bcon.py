@@ -209,7 +209,7 @@ class BconTransport(BconSessionMixin, BconRxMixin, BconLoopsMixin, Transport):
                 self._live_latest = None
         self._open_error = None
         try:
-            rate = int(baudrate)  # type: ignore[arg-type]
+            rate = int(baudrate)
         except (TypeError, ValueError, OverflowError):
             self._open_error = f"通信速度の指定が不正です: {baudrate!r}"
             self._logger.warning(self._open_error)

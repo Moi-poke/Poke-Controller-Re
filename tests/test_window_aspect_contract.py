@@ -45,7 +45,7 @@ def window(tk_root: tk.Tk) -> Iterator[tk.Toplevel]:
 
 
 def _user32() -> Any:
-    return ctypes.windll.user32  # type: ignore[attr-defined]  # Windows だけ
+    return ctypes.windll.user32
 
 
 def _frame_size(win: tk.Toplevel) -> tuple[int, int]:

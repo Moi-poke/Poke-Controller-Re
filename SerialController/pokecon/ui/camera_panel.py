@@ -1207,7 +1207,7 @@ class CameraPanelMixin:
         )
 
     def OpenCommandDir(self) -> None:
-        if self.Command_nb.index("current") == 0:  # type: ignore
+        if self.Command_nb.index("current") == 0:
             directory = os.path.join(WindowUtils.APP_DIR, "Commands", "PythonCommands")
         else:
             directory = os.path.join(WindowUtils.APP_DIR, "Commands", "McuCommands")

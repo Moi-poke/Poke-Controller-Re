@@ -66,7 +66,7 @@ def test_run_to_pauses_once_before_the_block_then_never_again() -> None:
 # -- 受け口：/run の runTo ------------------------------------------------------
 
 
-@pytest.fixture()
+@pytest.fixture
 def trial_server() -> Iterator[tuple[str, FakeHost]]:
     """受け口＋偽の本体＋GUIスレッド役の糸（runTo 検証用）。"""
     host = FakeHost()

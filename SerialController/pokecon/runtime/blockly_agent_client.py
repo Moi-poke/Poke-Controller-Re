@@ -28,7 +28,7 @@ MAX_RESPONSE_BYTES = 12 * 1024 * 1024
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """転送は追わない（localhost の外へ出る経路を作らない）。"""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 

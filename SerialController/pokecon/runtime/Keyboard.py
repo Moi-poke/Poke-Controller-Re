@@ -6,10 +6,10 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from Commands.Keys import Button, Direction, Hat
 from loguru import logger
 from pokecon import paths
 from pokecon.domain import config
+from pokecon.domain.Keys import Button, Direction, Hat
 from pynput.keyboard import Key, Listener
 
 

@@ -31,11 +31,11 @@ _CONTROLLER_DIR = os.path.join(os.path.dirname(__file__), "..", "SerialControlle
 if _CONTROLLER_DIR not in sys.path:
     sys.path.insert(0, _CONTROLLER_DIR)
 
-from pokecon.domain import (  # noqa: E402
-    AudioCapture as AC,  # noqa: E402
-    audio_latency as AL,  # noqa: E402
+from pokecon.domain import (
+    AudioCapture as AC,
+    audio_latency as AL,
 )
-from pokecon.domain.AudioCapture import AudioCapture  # noqa: E402
+from pokecon.domain.AudioCapture import AudioCapture
 
 # ---------------------------------------------------------------------------
 # ボタン表は tools/probes/pico_probe.py の BTN と同じ値を使う。

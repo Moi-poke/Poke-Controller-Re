@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "SerialController"))
 
-from pokecon.domain.mouse_capture import (  # noqa: E402
+from pokecon.domain.mouse_capture import (
     RawMouseCapture,
     mouse_capture_available,
 )

@@ -31,14 +31,14 @@ _CONTROLLER_DIR = os.path.join(os.path.dirname(__file__), "..", "SerialControlle
 if _CONTROLLER_DIR not in sys.path:
     sys.path.insert(0, _CONTROLLER_DIR)
 
-from pokecon.domain import (  # noqa: E402
-    AudioCapture as AC,  # noqa: E402
-    audio_latency as AL,  # noqa: E402
+from pokecon.domain import (
+    AudioCapture as AC,
+    audio_latency as AL,
 )
-from pokecon.domain.AudioCapture import AudioCapture  # noqa: E402
-from pokecon.domain.Keys import Button, KeyPress  # noqa: E402
-from pokecon.domain.serial.sender import Sender  # noqa: E402
-from pokecon.domain.transport.text_serial import PicoUartTransport  # noqa: E402
+from pokecon.domain.AudioCapture import AudioCapture
+from pokecon.domain.Keys import Button, KeyPress
+from pokecon.domain.serial.sender import Sender
+from pokecon.domain.transport.text_serial import PicoUartTransport
 
 # ---------------------------------------------------------------------------
 # ボタン表は tools/probes/pico_probe.py の BTN と同じ値を使う。
@@ -229,7 +229,9 @@ def main() -> int:
         ser.write(line.encode("ascii"))
         wire_writer.writerow([f"{time.perf_counter():.6f}", line.strip(), kind])
 
-    wire_file = open(wire_path, "w", newline="", encoding="utf-8")
+    wire_file = open(  # noqa: SIM115  # finally で閉じる
+        wire_path, "w", newline="", encoding="utf-8"
+    )
     wire_writer = csv.writer(wire_file)
     if via_app:
         assert transport is not None

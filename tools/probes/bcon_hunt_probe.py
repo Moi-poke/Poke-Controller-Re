@@ -29,7 +29,7 @@ _CONTROLLER_DIR = os.path.join(os.path.dirname(__file__), "..", "SerialControlle
 if _CONTROLLER_DIR not in sys.path:
     sys.path.insert(0, _CONTROLLER_DIR)
 
-from pokecon.domain.transport.bcon import BconTransport  # noqa: E402
+from pokecon.domain.transport.bcon import BconTransport
 
 # Pico の BREAK 判定は 20ms 以上の low (src/main.c BREAK_LOW_MS)。余裕を見る。
 BREAK_S = 0.1

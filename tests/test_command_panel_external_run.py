@@ -8,9 +8,9 @@ import pytest
 
 pytest.importorskip("tkinter")
 
-from fakes import FakeCommand, FakeScheduler, FakeSer  # noqa: E402
-from pokecon.runtime.command_runner import CommandRunner  # noqa: E402
-from pokecon.ui.command_panel import CommandPanelMixin  # noqa: E402
+from fakes import FakeCommand, FakeScheduler, FakeSer
+from pokecon.runtime.command_runner import CommandRunner
+from pokecon.ui.command_panel import CommandPanelMixin
 
 
 class _Button(dict[str, Any]):

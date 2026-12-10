@@ -314,7 +314,7 @@ class _FrameHandler(BaseHTTPRequestHandler):
 
     png: bytes = b""
 
-    def do_GET(self) -> None:  # noqa: N802 (http.server の規約)
+    def do_GET(self) -> None:
         if self.path != "/frame":
             self.send_response(404)
             self.end_headers()

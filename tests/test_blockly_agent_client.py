@@ -70,7 +70,7 @@ def _handler_class(rec: _Recorder) -> type[http.server.BaseHTTPRequestHandler]:
     return Handler
 
 
-@pytest.fixture()
+@pytest.fixture
 def editor_server() -> Iterator[tuple[str, _Recorder]]:
     """127.0.0.1 の空きポートで本物の受け口を立てる。"""
     rec = _Recorder()

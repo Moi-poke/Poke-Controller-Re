@@ -34,7 +34,7 @@ BAUD_DISPLAY_LABELS: dict[int, str] = {
 def baud_bps_for_index(index: int) -> int:
     """indexに対応するbpsを返す。表に無いindexは送らず ValueError。"""
     try:
-        key = int(index)  # type: ignore[arg-type]
+        key = int(index)
     except (TypeError, ValueError):
         raise ValueError(f"baud指定が不正です: {index!r}") from None
     try:
@@ -67,7 +67,7 @@ def baud_index_for_label(label: object) -> int | None:
 def baud_label_for_index(index: int) -> str:
     """indexに対応するCombobox表示。表に無いindexは ValueError。"""
     baud_bps_for_index(index)
-    return BAUD_DISPLAY_LABELS[int(index)]  # type: ignore[arg-type]
+    return BAUD_DISPLAY_LABELS[int(index)]
 
 
 def baud_combo_state(uses_bcon: bool) -> str:

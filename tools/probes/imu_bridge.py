@@ -20,8 +20,8 @@ import serial
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SerialController"))
 
-from pokecon.domain.nintendo_hid import _RUMBLE_NEUTRAL, NintendoHidReader  # noqa: E402
-from pokecon.domain.transport.bcon_protocol import (  # noqa: E402
+from pokecon.domain.nintendo_hid import _RUMBLE_NEUTRAL, NintendoHidReader
+from pokecon.domain.transport.bcon_protocol import (
     T_EMULATE_MODE,
     T_IMU_SAMPLE,
     T_NEUTRAL,

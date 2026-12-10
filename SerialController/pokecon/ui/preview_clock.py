@@ -110,7 +110,7 @@ class PreviewClock:
         self._generation = 0
         self._runtime: _NativeRuntime | None = None
         self._cleanup_evidence: _CleanupEvidence | None = None
-        self._archived_evidence: tuple[Mapping[str, object], ...] = ()  # noqa: E501  # noqa: OBJECT_OK
+        self._archived_evidence: tuple[Mapping[str, object], ...] = ()  # noqa: OBJECT_OK
         self._native_stop_signal_succeeded: bool | None = None
         self._last_schedule: Literal["active", "idle"] = "active"
         self._fallback_deadline_s: float | None = None
@@ -287,7 +287,7 @@ class PreviewClock:
             return
         try:
             hook()
-        except Exception:  # noqa: E501  # noqa: BROAD_EXCEPT_OK - Tk callback boundary.
+        except Exception:  # noqa: BROAD_EXCEPT_OK - Tk callback boundary.
             logger.exception("preview poll hook failed")
 
     def set_fps(self, fps: int) -> None:
@@ -462,7 +462,7 @@ class PreviewClock:
     def _invoke_dispatch(self) -> DispatchResult:
         try:
             result = self._dispatch_tick()
-        except Exception:  # noqa: E501  # noqa: BROAD_EXCEPT_OK - Tk callback boundary.
+        except Exception:  # noqa: BROAD_EXCEPT_OK - Tk callback boundary.
             logger.exception("preview dispatch failed")
             self._last_health_callback_result = -1
             return DispatchResult(schedule=self._last_schedule)
@@ -958,7 +958,7 @@ class PreviewClock:
         self._blit_skipped_at_window_start = 0
         return result
 
-    def _drain_evidence(self) -> tuple[Mapping[str, object], ...]:  # noqa: E501  # noqa: OBJECT_OK
+    def _drain_evidence(self) -> tuple[Mapping[str, object], ...]:  # noqa: OBJECT_OK
         self._assert_owner()
         active_rows = (
             self._runtime.drain_evidence() if self._runtime is not None else ()

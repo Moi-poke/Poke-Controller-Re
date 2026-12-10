@@ -129,7 +129,7 @@ class RealCameraFrameSource:
         if callable(running):
             try:
                 return bool(running())
-            except Exception:  # noqa: BLE001 - liveness must never raise
+            except Exception:
                 return False
         return self._started and not self._stopped
 
@@ -204,7 +204,7 @@ class RealCameraFrameSource:
         if callable(getter):
             try:
                 readback = getter()
-            except Exception:  # noqa: BLE001 - a failing getter is not a measurement
+            except Exception:
                 readback = None
         if readback is not None:
             return {"claim": CLAIM_PHYSICAL, **asdict(readback)}

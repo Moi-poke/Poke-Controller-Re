@@ -50,7 +50,7 @@ def vision_code() -> str:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """実HTTP受け口を立てる。"""
     app = make_app(tmp_path)

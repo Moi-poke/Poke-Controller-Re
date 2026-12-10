@@ -15,13 +15,13 @@ class _LoopTransport:
         self.owner = ""
         self.source: Any = None
 
-    def start_imu_loop(self, source, interval_s=0.005, *, replace=False, owner=""):  # noqa: ANN001
+    def start_imu_loop(self, source, interval_s=0.005, *, replace=False, owner=""):
         self.source = source
         self.owner = owner
         self.started.append((float(interval_s), bool(replace), owner))
         return True
 
-    def stop_imu_loop(self, owner=None) -> bool:  # noqa: ANN001
+    def stop_imu_loop(self, owner=None) -> bool:
         self.stop_calls.append(owner)
         if owner is not None and self.owner != owner:
             return False
@@ -36,7 +36,7 @@ class _Cmd:
 
     checkIfAlive = _Mix.checkIfAlive
 
-    def __init__(self, transport) -> None:  # noqa: ANN001
+    def __init__(self, transport) -> None:
         self.keys = SimpleNamespace(ser=SimpleNamespace(transport=transport))
         self.alive = True
 

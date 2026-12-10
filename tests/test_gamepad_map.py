@@ -55,11 +55,11 @@ def test_gamepad_deadzone_clamped() -> None:
     from pokecon.runtime.Gamepad import SwitchGamepadController
     from test_gamepad import FakeSender
 
-    assert SwitchGamepadController(FakeSender(), deadzone=-5).deadzone == 0  # type: ignore[arg-type]
+    assert SwitchGamepadController(FakeSender(), deadzone=-5).deadzone == 0
     assert (
         SwitchGamepadController(FakeSender(), deadzone=99999).deadzone == DEADZONE_MAX
-    )  # type: ignore[arg-type]
-    assert SwitchGamepadController(FakeSender(), deadzone=1600).deadzone == 1600  # type: ignore[arg-type]
+    )
+    assert SwitchGamepadController(FakeSender(), deadzone=1600).deadzone == 1600
 
 
 def test_pressed_names_bits_to_names() -> None:

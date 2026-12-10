@@ -456,7 +456,7 @@ class BconSessionMixin:
                     return None
                 for item in raw_list:
                     try:
-                        value = int(item)  # type: ignore[arg-type]
+                        value = int(item)
                     except (TypeError, ValueError):
                         continue
                     if 0 <= value <= 4 and value in BAUD_TABLE:
@@ -596,7 +596,7 @@ class BconSessionMixin:
         """BAUD_SETでPicoとhostのbaudを切り替える。失敗はFalse＋可視log。"""
         try:
             try:
-                idx = int(index)  # type: ignore[arg-type]
+                idx = int(index)
             except (TypeError, ValueError):
                 self._gui(f"bconのbaud指定が不正です: {index!r}", False)
                 return False

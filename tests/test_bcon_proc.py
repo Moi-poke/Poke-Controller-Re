@@ -354,7 +354,7 @@ def test_proc_send_imu_queues_without_rpc(monkeypatch):
         calls.append(method)
         return real_call(method, args, **kwargs)
 
-    made._call = _counting  # type: ignore[method-assign]
+    made._call = _counting
     try:
         assert made.hello(timeout=2.0)
         calls.clear()

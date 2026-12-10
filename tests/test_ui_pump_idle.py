@@ -73,7 +73,7 @@ def test_display_text_idle_skips_tcl_but_keeps_stats() -> None:
     host.serial = FakeSerial()  # type: ignore[attr-defined]
 
     # 高速路：空ならVar.get（Tcl往復）を省く。現状は毎回呼ぶためRED。
-    log_panel.LogPanelMixin.display_text(host)  # type: ignore[arg-type]
+    log_panel.LogPanelMixin.display_text(host)
     assert host.log_autoscroll.get_calls == 0, "空なのにVar取得しています"  # type: ignore[attr-defined]
     assert host.show_input_log.get_calls == 0  # type: ignore[attr-defined]
     # 統計は生きている（ポンプ間隔の最大だけは初回None→設定なしでも属性あり）。
@@ -87,19 +87,19 @@ def test_serial_monitor_idle_skips_status_tcl() -> None:
     from pokecon.ui.SerialMonitor import SerialMonitor
 
     mon = SerialMonitor.__new__(SerialMonitor)
-    mon._stop = False  # type: ignore[attr-defined]
-    mon._closed = False  # type: ignore[attr-defined]
-    mon._paused = False  # type: ignore[attr-defined]
+    mon._stop = False
+    mon._closed = False
+    mon._paused = False
     mon._bound = (
         object()
     )  # _ensure_subscribedを素通りさせるダミー # type: ignore[attr-defined]
     mon._noted_missing = True  # 注記行の混入を防ぐ # type: ignore[attr-defined]
-    mon._shown = 0  # type: ignore[attr-defined]
-    mon._hidden = 0  # type: ignore[attr-defined]
-    mon._dropped = 0  # type: ignore[attr-defined]
+    mon._shown = 0
+    mon._hidden = 0
+    mon._dropped = 0
     from pokecon.ui.LogPane import DropOldestQueue as _DQ
 
-    mon._queue = _DQ(maxsize=100)  # type: ignore[attr-defined]
+    mon._queue = _DQ(maxsize=100)
 
     status_sets = {"n": 0}
 
@@ -107,13 +107,13 @@ def test_serial_monitor_idle_skips_status_tcl() -> None:
         def set(self, _s: str) -> None:
             status_sets["n"] += 1
 
-    mon._status = FakeStatus()  # type: ignore[attr-defined]
+    mon._status = FakeStatus()
 
     class FakeFilter:
         def get(self) -> str:
             return "通常のみ"
 
-    mon._filter = FakeFilter()  # type: ignore[attr-defined]
+    mon._filter = FakeFilter()
 
     class FakeLog:
         def __init__(self) -> None:
@@ -131,7 +131,7 @@ def test_serial_monitor_idle_skips_status_tcl() -> None:
         def see(self, *a: object) -> None:
             self.see_calls += 1
 
-    mon._log = FakeLog()  # type: ignore[attr-defined]
+    mon._log = FakeLog()
 
     after_n = {"n": 0}
 
@@ -140,9 +140,9 @@ def test_serial_monitor_idle_skips_status_tcl() -> None:
             after_n["n"] += 1
             return "id"
 
-    mon.window = FakeWin()  # type: ignore[attr-defined]
+    mon.window = FakeWin()
     # 購読の結び直しを無効化（輸送層なしの単体検証）。
-    mon._ensure_subscribed = lambda: None  # type: ignore[method-assign]
+    mon._ensure_subscribed = lambda: None
 
     mon._poll()
     mon._poll()

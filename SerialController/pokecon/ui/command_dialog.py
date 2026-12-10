@@ -633,7 +633,7 @@ class _ChoiceGrid:
         rows = max(1, (len(self._items) + 3) // 4)
         if rows <= 3:
             # 少ないときはスクロールバーを出さない（見た目のノイズを減らす）。
-            self._canvas = None  # type: ignore[assignment]
+            self._canvas = None
             self._body = ttk.Frame(self.frame)
             self._body.pack(fill="both", expand=True)
             for column in range(4):
@@ -860,7 +860,7 @@ def _open_folder(path: str) -> bool:
         return False
     try:
         if sys.platform == "win32":
-            os.startfile(path)  # type: ignore[attr-defined]
+            os.startfile(path)
         elif sys.platform == "darwin":
             subprocess.Popen(["open", path])
         else:

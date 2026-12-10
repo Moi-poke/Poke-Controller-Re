@@ -219,7 +219,7 @@ def ready_snapshot(**changes: Any) -> ConnectionSnapshot:
 
 
 @pytest.mark.parametrize(
-    "role,expected",
+    ("role", "expected"),
     [(0, "Pro Con"), (1, "Joy-Con L"), (2, "Joy-Con R"), (3, "不明"), (255, "不明")],
 )
 def test_controller_type_uses_received_role_only(role: int, expected: str) -> None:
@@ -251,7 +251,7 @@ def test_controller_type_clears_through_restart_and_reloads_actual_role() -> Non
 
 
 @pytest.mark.parametrize(
-    "ack,expected",
+    ("ack", "expected"),
     [((4, 0, 15, 0), "未対応（FW 0.16 以降）"), ((4, 0, 16, 0), "未確認")],
 )
 def test_controller_type_never_defaults_missing_response_to_procon(
@@ -327,7 +327,7 @@ def test_switch_details_live_in_the_bcon_tab_and_the_serial_tab_keeps_a_summary(
     assert set(detail._lamp_canvas.colors.values()) == {""}
 
 
-@pytest.mark.parametrize("flags,mode", [(0x20, "有線"), (0, "無線")])
+@pytest.mark.parametrize(("flags", "mode"), [(0x20, "有線"), (0, "無線")])
 def test_status_freshness_is_display_only(
     monkeypatch: pytest.MonkeyPatch, flags: int, mode: str
 ) -> None:
@@ -509,10 +509,11 @@ def test_transport_switch_reopens_using_destination_saved_baud(
             before = service.connection_snapshot().generation
             host.transport_name.set(destination)
             host.applyTransport()
-            drain_until(
-                lambda snapshot: snapshot.generation > before
-                and snapshot.phase == "ready"
-            )
+
+            def _advanced(snapshot: Any, _before: int = before) -> bool:
+                return bool(snapshot.generation > _before and snapshot.phase == "ready")
+
+            drain_until(_advanced)
             assert host._connection_view.baud == rate
         assert opened_rates == [9600, 2000000, 9600]
     finally:

@@ -257,14 +257,14 @@ class _SocketQueue:
                 remain = None
             try:
                 ready, _, _ = _select.select([self._sock], [], [], remain)
-            except Exception:
-                raise _PeerGone(f"{self._name} select failed")
+            except Exception as err:
+                raise _PeerGone(f"{self._name} select failed") from err
             if not ready:
                 raise queue.Empty()
             try:
                 chunk = self._sock.recv(65536)
-            except Exception:
-                raise _PeerGone(f"{self._name} recv failed")
+            except Exception as err:
+                raise _PeerGone(f"{self._name} recv failed") from err
             if not chunk:
                 raise _PeerGone(f"{self._name} EOF")
             self._buf.extend(chunk)
@@ -286,16 +286,16 @@ class _SocketQueue:
                     continue
             try:
                 ready, _, _ = _select.select([self._sock], [], [], 0)
-            except Exception:
-                raise _PeerGone(f"{self._name} select failed")
+            except Exception as err:
+                raise _PeerGone(f"{self._name} select failed") from err
             if not ready:
                 return _NO_IMU
             try:
                 chunk = self._sock.recv(65536)
-            except Exception:
+            except Exception as err:
                 # ブロッキングソケットのselect(0)直後は通常起きない。
                 # 起きたら「まだ無い」と誤認せず相手死亡として扱う。
-                raise _PeerGone(f"{self._name} recv failed")
+                raise _PeerGone(f"{self._name} recv failed") from err
             if not chunk:
                 raise _PeerGone(f"{self._name} EOF")
             self._buf.extend(chunk)
@@ -336,7 +336,7 @@ def _worker_main(cmd_q: Any, evt_q: Any, cfg: dict) -> None:
     親が死ぬとcmd口がEOFになるため、そこで線を閉じて抜ける
     （TerminateProcess殺しではdaemon指定が効かないための対策）。
     """
-    sys.stdout = _QueueLogWriter(evt_q)  # type: ignore[assignment]
+    sys.stdout = _QueueLogWriter(evt_q)
     _precise_timer(True)
     try:
         import logging
@@ -616,8 +616,8 @@ def _default_spawn(entry: Any, cfg: dict) -> tuple[Any, Any, Any]:
         token = secrets.token_hex(16)
         try:
             cfg_raw = pickle.dumps(dict(cfg or {}), protocol=4)
-        except Exception:
-            raise RuntimeError("proc cfg not picklable")
+        except Exception as err:
+            raise RuntimeError("proc cfg not picklable") from err
         cfg_b64 = base64.b64encode(cfg_raw).decode("ascii")
         env = dict(os.environ)
         path_key = "PYTHONPATH"
@@ -652,17 +652,17 @@ def _default_spawn(entry: Any, cfg: dict) -> tuple[Any, Any, Any]:
         )
         try:
             conn, _addr = listener.accept()
-        except Exception:
+        except Exception as err:
             try:
                 proc.terminate()
             except Exception:
                 pass
-            raise RuntimeError("proc child did not connect")
+            raise RuntimeError("proc child did not connect") from err
         _enable_tcp_nodelay(conn)
         try:
             conn.settimeout(15.0)
             hello = _recv_framed(conn)
-        except Exception:
+        except Exception as err:
             try:
                 proc.terminate()
             except Exception:
@@ -671,7 +671,7 @@ def _default_spawn(entry: Any, cfg: dict) -> tuple[Any, Any, Any]:
                 conn.close()
             except Exception:
                 pass
-            raise RuntimeError("proc child hello failed")
+            raise RuntimeError("proc child hello failed") from err
         finally:
             try:
                 listener.close()

@@ -1,4 +1,4 @@
-# noqa: E501  # noqa: SIZE_OK - approved one-file E2E harness requirement.
+# noqa: SIZE_OK - approved one-file E2E harness requirement.
 """Opt-in real-Tk preview FPS measurement, evidence, and child-process harness."""
 
 from __future__ import annotations
@@ -196,7 +196,7 @@ class FilePin:
     sha256: str
 
 
-@dataclass(slots=True)  # noqa: E501  # noqa: MUTABLE_OK - brief-required in-place completion.
+@dataclass(slots=True)  # noqa: MUTABLE_OK - brief-required in-place completion.
 class DispatchRecord:
     """Mutable while its dispatch is in flight, then frozen by teardown timing."""
 

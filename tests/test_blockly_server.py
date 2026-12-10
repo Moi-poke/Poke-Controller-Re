@@ -18,7 +18,7 @@ tkinter = pytest.importorskip("tkinter")
 from pokecon.ui import blockly_editor  # noqa: E402
 
 
-@pytest.fixture()
+@pytest.fixture
 def server() -> Iterator[str]:
     """本物の受け口を一時ポートで立てる。"""
     handler = functools.partial(blockly_editor._Handler)
@@ -140,7 +140,7 @@ def post(
     return resp.status, resp.read()
 
 
-@pytest.fixture()
+@pytest.fixture
 def save_server(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[tuple[str, Path]]:

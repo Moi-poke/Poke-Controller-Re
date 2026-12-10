@@ -281,7 +281,7 @@ def test_axes_come_from_raw_joystick(monkeypatch) -> None:
     import sys
 
     monkeypatch.setattr(
-        sys.modules["pygame"].joystick,  # type: ignore[attr-defined]
+        sys.modules["pygame"].joystick,
         "Joystick",
         lambda i: joy_stick,
     )
@@ -306,7 +306,7 @@ def test_dead_raw_handle_reopens(monkeypatch) -> None:
     import sys
 
     monkeypatch.setattr(
-        sys.modules["pygame"].joystick,  # type: ignore[attr-defined]
+        sys.modules["pygame"].joystick,
         "Joystick",
         lambda i: live_joy,
     )
@@ -329,7 +329,7 @@ def test_device_id_change_reopens(monkeypatch) -> None:
     import sys
 
     monkeypatch.setattr(
-        sys.modules["pygame"].joystick,  # type: ignore[attr-defined]
+        sys.modules["pygame"].joystick,
         "Joystick",
         lambda i: new_joy,
     )
@@ -378,7 +378,7 @@ def test_sdl_ensure_failure_logs_once(monkeypatch) -> None:
     fake_sdl2 = fake._sdl2
     fake_gc = types.ModuleType("pygame._sdl2.controller")
     fake_gc.init = lambda: None  # type: ignore[attr-defined]
-    fake_sdl2.controller = fake_gc  # type: ignore[attr-defined]
+    fake_sdl2.controller = fake_gc
     fake.init = lambda: (_ for _ in ()).throw(RuntimeError("no sdl"))  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pygame", fake)
     monkeypatch.setitem(sys.modules, "pygame._sdl2", fake_sdl2)

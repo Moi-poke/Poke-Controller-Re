@@ -377,4 +377,4 @@ def test_webhook_gui_empty_webhooks_guard() -> None:
         webhook_options=[""],
         selected_webhook=SimpleNamespace(get=lambda: ""),
     )
-    assert WebhookGUI._selected_index(gui) is None  # type: ignore[arg-type]
+    assert WebhookGUI._selected_index(gui) is None

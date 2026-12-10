@@ -58,10 +58,10 @@ def _make_script(transport: Any) -> tuple[Any, list[str], list[str]]:
 
     logs: list[str] = []
     direct: list[str] = []
-    script.print2 = logs.append  # type: ignore[method-assign]
-    script.finish = lambda: None  # type: ignore[method-assign]
-    script.wait = lambda _sec: None  # type: ignore[method-assign]
-    script.direct_serial = lambda rows, _waits: direct.extend(rows)  # type: ignore[method-assign]
+    script.print2 = logs.append
+    script.finish = lambda: None
+    script.wait = lambda _sec: None
+    script.direct_serial = lambda rows, _waits: direct.extend(rows)
     return script, logs, direct
 
 
@@ -70,7 +70,7 @@ def test_bcon_path_sends_color_set_once() -> None:
     transport = _FakeBconTransport()
     script, logs, direct = _make_script(transport)
     choice = "公式 ネオン (青/赤)"
-    script.dialogue6widget = lambda *a, **k: [choice, False]  # type: ignore[method-assign]
+    script.dialogue6widget = lambda *a, **k: [choice, False]
 
     base = PRESET[choice]
     slots = [parse_color_hex(c) for c in base]
@@ -96,7 +96,7 @@ def test_non_bcon_transport_refuses_without_sending() -> None:
     transport.open(0, "COM3", 9600)
     script, logs, direct = _make_script(transport)
     choice = "公式 ネオン (青/赤)"
-    script.dialogue6widget = lambda *a, **k: [choice, False]  # type: ignore[method-assign]
+    script.dialogue6widget = lambda *a, **k: [choice, False]
 
     script.do()
 

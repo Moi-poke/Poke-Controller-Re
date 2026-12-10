@@ -124,7 +124,7 @@ def test_get_frame_refreshes_after_clear_with_seq() -> None:
     assert tuple(int(v) for v in img[0, 0]) == (255, 0, 0)
 
 
-def test_get_frame_seq_key_expiry_bounded(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_get_frame_seq_key_expiry_bounded(monkeypatch) -> None:
     """seq 鍵でも陳腐化は FRAME_CACHE_SEC に有界（期限切れは符号化し直す）。"""
     import pokecon.runtime.blockly_capture as bc
 
@@ -142,7 +142,7 @@ def test_get_frame_seq_key_expiry_bounded(monkeypatch) -> None:  # type: ignore[
     encodes = {"n": 0}
     orig_encode = cv2.imencode
 
-    def _count_encode(*a, **k):  # type: ignore[no-untyped-def]
+    def _count_encode(*a, **k):
         encodes["n"] += 1
         return orig_encode(*a, **k)
 

@@ -27,7 +27,7 @@ def test_conversion_saturates_and_rejects_nonfinite():
     assert accel_to_raw(float("nan")) == 0
     assert accel_to_raw(float("inf")) == 0
     assert gyro_to_raw(float("nan")) == 0
-    assert gyro_to_raw("bad") == 0  # type: ignore[arg-type]
+    assert gyro_to_raw("bad") == 0
 
 
 def test_default_map_is_sdl_inverse():
@@ -36,7 +36,7 @@ def test_default_map_is_sdl_inverse():
     # SDLのSwitch→SDL変換（SDL_X=-Sw_Y・SDL_Y=+Sw_Z・SDL_Z=-Sw_X）の逆写像。
     # Sw_X=-SDL_Z・Sw_Y=-SDL_X・Sw_Z=+SDL_Y。
     reader = SdlSensorReader()
-    reader.read_raw = lambda: ((1.0, 2.0, 3.0), (0.1, 0.2, 0.3))  # type: ignore[method-assign]
+    reader.read_raw = lambda: ((1.0, 2.0, 3.0), (0.1, 0.2, 0.3))
     got = reader.read()
     assert got is not None
     from pokecon.domain.sdl_sensor import accel_to_raw, gyro_to_raw
@@ -59,7 +59,7 @@ def test_axis_map_and_bias_applied():
         calls["n"] += 1
         return ((1.0, 2.0, 3.0), (0.1, 0.2, 0.3))
 
-    reader.read_raw = fake_raw  # type: ignore[method-assign]
+    reader.read_raw = fake_raw
     base = reader.read()
     assert base is not None
     # 軸入替: accel恒等、gyro恒等へ戻す
@@ -82,7 +82,7 @@ def test_axis_map_rejects_invalid():
     from pokecon.domain.sdl_sensor import SdlSensorReader
 
     reader = SdlSensorReader()
-    reader.read_raw = lambda: ((9.80665, 0.0, 0.0), (0.0, 0.0, 0.0))  # type: ignore[method-assign]
+    reader.read_raw = lambda: ((9.80665, 0.0, 0.0), (0.0, 0.0, 0.0))
     before = reader.read()
     reader.set_axis_map((5, 0, 1), (1, 1, 1), (0, 1, 2), (1, 1, 1))
     reader.set_gyro_bias((float("nan"), 0.0, 0.0))
@@ -165,12 +165,12 @@ def test_sensor_sdl_ensure_failure_logs_once(monkeypatch):
     from loguru import logger
 
     fake = types.ModuleType("pygame")
-    fake._sdl2 = types.ModuleType("pygame._sdl2")  # type: ignore[attr-defined]
+    fake._sdl2 = types.ModuleType("pygame._sdl2")
     fake_sdl2 = fake._sdl2
     fake_gc = types.ModuleType("pygame._sdl2.controller")
-    fake_gc.init = lambda: None  # type: ignore[attr-defined]
-    fake_sdl2.controller = fake_gc  # type: ignore[attr-defined]
-    fake.init = lambda: (_ for _ in ()).throw(RuntimeError("no sdl"))  # type: ignore[attr-defined]
+    fake_gc.init = lambda: None
+    fake_sdl2.controller = fake_gc
+    fake.init = lambda: (_ for _ in ()).throw(RuntimeError("no sdl"))
     monkeypatch.setitem(sys.modules, "pygame", fake)
     monkeypatch.setitem(sys.modules, "pygame._sdl2", fake_sdl2)
     monkeypatch.setitem(sys.modules, "pygame._sdl2.controller", fake_gc)
@@ -267,7 +267,7 @@ def test_read_pad_uses_existing_handle_without_open_or_close():
     reader = _pad_reader(lib)
     reader._ready = False
     calls = []
-    reader._ensure = lambda: calls.append(True) or False  # type: ignore[method-assign]
+    reader._ensure = lambda: calls.append(True) or False
 
     state = reader.read_pad()
 

@@ -1,4 +1,4 @@
-# noqa: E501  # noqa: SIZE_OK - approved single-file Task 3 contract matrix.
+# noqa: SIZE_OK - approved single-file Task 3 contract matrix.
 """Deterministic contracts for preview FPS measurement and evidence."""
 
 from __future__ import annotations
@@ -1473,11 +1473,11 @@ def test_summary_mean_ignores_nominal_window_time_the_stream_never_ran() -> None
 
 @pytest.mark.parametrize(
     ("event_count", "interval_ns", "measurement_s"),
-    (
+    [
         (49, 200_000_000, 10.0),
         (90, 33_333_333, 3.5),
         (3_601, 16_666_666, 60.0),
-    ),
+    ],
 )
 def test_summary_mean_is_unbiased_for_a_window_that_is_not_a_stream_multiple(
     event_count: int,
@@ -1689,7 +1689,7 @@ def test_no_suppressed_intervals_are_reported_when_no_dispatch_lacked_a_frame(
 # A1: N in-window events always yield exactly N-1 adjacent intervals.
 
 
-@pytest.mark.parametrize("event_count", (0, 1, 2, 3, 5, 50))
+@pytest.mark.parametrize("event_count", [0, 1, 2, 3, 5, 50])
 def test_in_window_events_always_yield_exactly_one_fewer_interval(
     event_count: int,
 ) -> None:
@@ -1714,14 +1714,14 @@ def test_in_window_events_always_yield_exactly_one_fewer_interval(
 
 @pytest.mark.parametrize(
     ("event_count", "reconstruction_holds"),
-    (
+    [
         (0, False),
         (1, True),
         (2, True),
         (3, True),
         (5, True),
         (50, True),
-    ),
+    ],
 )
 def test_interval_count_plus_one_reconstructs_the_event_count_except_when_empty(
     event_count: int,
@@ -1787,11 +1787,11 @@ def test_empty_dispatch_stream_reports_every_nominal_dispatch_as_suppressed(
 
 @pytest.mark.parametrize(
     ("configured_fps", "interval_ns", "event_count", "measurement_s"),
-    (
+    [
         (5, 200_000_000, 30, 6.93),
         (30, 33_333_333, 100, 3.71),
         (60, 16_666_666, 400, 6.93),
-    ),
+    ],
 )
 def test_endpoint_rate_is_exact_at_each_production_rate_on_a_partial_window(
     configured_fps: int,
@@ -1828,11 +1828,11 @@ def test_endpoint_rate_is_exact_at_each_production_rate_on_a_partial_window(
         "expected_suppressed",
         "expected_within_reference",
     ),
-    (
+    [
         (_paced_entries(200_000_000, 50), 50, 5.0, 0, True),
         (_real_five_hz_entries(), 49, 4.99996, 1, False),
         (_paced_entries(250_000_000, 40), 40, 4.0, 10, False),
-    ),
+    ],
 )
 def test_recorded_boundary_shortfall_is_distinguishable_from_a_real_shortfall(
     tmp_path: Path,

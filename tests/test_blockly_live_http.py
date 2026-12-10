@@ -137,7 +137,7 @@ def _wait_block(workspace: dict[str, Any]) -> dict[str, Any]:
     return next(b for b in blocks if b.get("type") == "pokecon_wait")
 
 
-@pytest.fixture()
+@pytest.fixture
 def live_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[str, Path]]:

@@ -17,7 +17,7 @@ import hid
 
 sys.path.insert(0, "SerialController")
 
-from pokecon.domain.nintendo_hid import _RUMBLE_NEUTRAL  # noqa: E402
+from pokecon.domain.nintendo_hid import _RUMBLE_NEUTRAL
 
 
 def _is_usb(path: bytes) -> bool:

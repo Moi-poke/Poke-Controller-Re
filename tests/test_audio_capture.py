@@ -171,8 +171,8 @@ def _monitor_pair(
         return stream
 
     cap = AC.AudioCapture(
-        input_factory=in_factory,  # type: ignore[arg-type]
-        output_factory=out_factory,  # type: ignore[arg-type]
+        input_factory=in_factory,
+        output_factory=out_factory,
         jitter_chunks=jitter,
     )
     assert cap.openInput("dummy") is True
@@ -192,8 +192,8 @@ def test_streams_use_low_latency_params() -> None:
         return FakeStream(**kwargs)
 
     cap = AC.AudioCapture(
-        input_factory=in_factory,  # type: ignore[arg-type]
-        output_factory=out_factory,  # type: ignore[arg-type]
+        input_factory=in_factory,
+        output_factory=out_factory,
     )
     assert cap.openInput(None) is True
     assert cap.setMonitorEnabled(True) is True
@@ -273,12 +273,12 @@ class FakeSD:
 
 def test_probe_openable_filters() -> None:
     real = AC._import_sounddevice
-    AC._import_sounddevice = lambda: FakeSD  # type: ignore[assignment]
+    AC._import_sounddevice = lambda: FakeSD
     try:
         assert AC.probe_openable(True) == [(0, "Good Mic"), (4, "Dup"), (5, "Dup")]
         assert AC.probe_openable(False) == [(2, "Good Spk")]
     finally:
-        AC._import_sounddevice = real  # type: ignore[assignment]
+        AC._import_sounddevice = real
 
 
 def test_display_parse_roundtrip() -> None:
@@ -290,7 +290,7 @@ def test_display_parse_roundtrip() -> None:
 
 def test_resolve_device() -> None:
     real = AC._import_sounddevice
-    AC._import_sounddevice = lambda: FakeSD  # type: ignore[assignment]
+    AC._import_sounddevice = lambda: FakeSD
     try:
         assert AC.resolve_device(True, None) is None
         assert AC.resolve_device(True, "") is None
@@ -304,12 +304,12 @@ def test_resolve_device() -> None:
         # 未知の名前はそのまま渡す（open時の成否に任せる後方互換）
         assert AC.resolve_device(True, "nope") == "nope"
     finally:
-        AC._import_sounddevice = real  # type: ignore[assignment]
+        AC._import_sounddevice = real
 
 
 def test_device_entries_indexed() -> None:
     real = AC._import_sounddevice
-    AC._import_sounddevice = lambda: FakeSD  # type: ignore[assignment]
+    AC._import_sounddevice = lambda: FakeSD
     try:
         assert AC.device_entries(True)[0] == (0, "Good Mic")
         assert len(AC.device_entries(False)) == 2
@@ -318,7 +318,7 @@ def test_device_entries_indexed() -> None:
         assert AC.display_for(True, "") == ""
         assert AC.display_for(True, "unknown") == "unknown"
     finally:
-        AC._import_sounddevice = real  # type: ignore[assignment]
+        AC._import_sounddevice = real
 
 
 def test_guess_capture_input() -> None:

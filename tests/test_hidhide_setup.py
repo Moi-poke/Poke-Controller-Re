@@ -397,11 +397,11 @@ def test_executable_candidates_keep_the_path_casing() -> None:
     original = sys.executable
     original_base = getattr(sys, "_base_executable", None)
     try:
-        sys.executable = r"C:\Apps\Python312\python.exe"  # type: ignore[misc]
+        sys.executable = r"C:\Apps\Python312\python.exe"
         sys._base_executable = r"C:\Apps\Python312\python.exe"  # type: ignore[attr-defined]
         assert executable_candidates() == (r"C:\Apps\Python312\python.exe",)
     finally:
-        sys.executable = original  # type: ignore[misc]
+        sys.executable = original
         if original_base is None:
             del sys._base_executable  # type: ignore[attr-defined]
         else:

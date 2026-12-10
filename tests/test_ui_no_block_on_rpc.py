@@ -89,7 +89,7 @@ def _make_service(tmp_path: Any) -> Any:
         base_dir=str(tmp_path),
         input_log_emit=None,
     )
-    service.sender = _StalledSender()  # type: ignore[assignment]
+    service.sender = _StalledSender()
     return service
 
 
@@ -97,23 +97,23 @@ def _make_log_host(service: Any) -> Any:
     from pokecon.ui import log_panel
 
     host = log_panel.LogPanelMixin.__new__(log_panel.LogPanelMixin)
-    host._closing = False  # type: ignore[attr-defined]
-    host._log_flush_ms = 0.0  # type: ignore[attr-defined]
-    host._log_flush_max_ms = 0.0  # type: ignore[attr-defined]
-    host._pump_gap_max_ms = 0.0  # type: ignore[attr-defined]
-    host._pump_last_at = None  # type: ignore[attr-defined]
-    host._stat_ticks = 0  # type: ignore[attr-defined]
-    host._display_after_id = None  # type: ignore[attr-defined]
-    host.log_autoscroll = _FakeVar(True)  # type: ignore[attr-defined]
-    host.show_input_log = _FakeVar(True)  # type: ignore[attr-defined]
-    host.logArea = _FakeArea()  # type: ignore[attr-defined]
-    host.subLogArea = _FakeArea()  # type: ignore[attr-defined]
-    host.inputLogArea = _FakeArea()  # type: ignore[attr-defined]
-    host.camera = None  # type: ignore[attr-defined]
-    host.preview = None  # type: ignore[attr-defined]
-    host.runner = type("R", (), {"state": "idle"})()  # type: ignore[attr-defined]
-    host._log_video_stats = lambda: None  # type: ignore[attr-defined]
-    host.serial = service  # type: ignore[attr-defined]
+    host._closing = False
+    host._log_flush_ms = 0.0
+    host._log_flush_max_ms = 0.0
+    host._pump_gap_max_ms = 0.0
+    host._pump_last_at = None
+    host._stat_ticks = 0
+    host._display_after_id = None
+    host.log_autoscroll = _FakeVar(True)
+    host.show_input_log = _FakeVar(True)
+    host.logArea = _FakeArea()
+    host.subLogArea = _FakeArea()
+    host.inputLogArea = _FakeArea()
+    host.camera = None
+    host.preview = None
+    host.runner = type("R", (), {"state": "idle"})()
+    host._log_video_stats = lambda: None
+    host.serial = service
     return host
 
 
@@ -137,15 +137,15 @@ def test_display_text_returns_fast_with_stalled_transport(
     monkeypatch.setattr(LogPane, "flushQueue", lambda _q, _w, _f: None)
 
     began = time.perf_counter()
-    log_panel.LogPanelMixin.display_text(host)  # type: ignore[arg-type]
+    log_panel.LogPanelMixin.display_text(host)
     elapsed = time.perf_counter() - began
     assert elapsed < FAST_S, f"display_text が停滞しました: {elapsed:.1f}秒"
 
     began = time.perf_counter()
-    log_panel.LogPanelMixin.display_text(host)  # type: ignore[arg-type]
+    log_panel.LogPanelMixin.display_text(host)
     elapsed2 = time.perf_counter() - began
     assert elapsed2 < FAST_S, f"display_text が停滞しました: {elapsed2:.1f}秒"
-    gap_ms = float(host._pump_gap_max_ms)  # type: ignore[attr-defined]
+    gap_ms = float(host._pump_gap_max_ms)
     assert gap_ms < FAST_S * 1000.0, f"ポンプ間隔が崩れました: {gap_ms:.0f}ms"
 
 
@@ -155,20 +155,20 @@ def test_update_title_returns_fast_with_stalled_transport(tmp_path: Any) -> None
 
     service = _make_service(tmp_path)
     host = Window.PokeControllerApp.__new__(Window.PokeControllerApp)
-    host.profile = ""  # type: ignore[attr-defined]
-    host.com_port_name = _FakeVar("COM9")  # type: ignore[attr-defined]
-    host.serial = service  # type: ignore[attr-defined]
-    host._running_command = ""  # type: ignore[attr-defined]
-    host._paused = False  # type: ignore[attr-defined]
-    host.runner = type("R", (), {"stop_waited": 0})()  # type: ignore[attr-defined]
-    host.root = _FakeRoot()  # type: ignore[attr-defined]
-    host.inbox = _make_inbox()  # type: ignore[attr-defined]
+    host.profile = ""
+    host.com_port_name = _FakeVar("COM9")
+    host.serial = service
+    host._running_command = ""
+    host._paused = False
+    host.runner = type("R", (), {"stop_waited": 0})()
+    host.root = _FakeRoot()
+    host.inbox = _make_inbox()
 
     began = time.perf_counter()
-    Window.PokeControllerApp._update_title(host)  # type: ignore[arg-type]
+    Window.PokeControllerApp._update_title(host)
     elapsed = time.perf_counter() - began
     assert elapsed < FAST_S, f"_update_title が停滞しました: {elapsed:.1f}秒"
-    assert host.root.titles  # type: ignore[attr-defined]
+    assert host.root.titles
 
 
 def test_connect_button_only_submits_plain_values() -> None:

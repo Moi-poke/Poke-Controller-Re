@@ -19,7 +19,7 @@ import serial
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SerialController"))
 
-from pokecon.domain.transport.bcon_protocol import (  # noqa: E402
+from pokecon.domain.transport.bcon_protocol import (
     PROTO_SYNC,
     T_HELLO,
     T_HELLO_ACK,

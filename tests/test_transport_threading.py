@@ -189,7 +189,7 @@ def _quiet_transport() -> Transport.TextSerialTransport:
 def test_send_row_does_not_hold_lock_during_notify() -> None:
     """課題1: 遅い聞き手がいても聞き手の追加は詰まらない。"""
     t = _quiet_transport()
-    t.ser = _FastSer()  # type: ignore[assignment]
+    t.ser = _FastSer()
     received: list[str] = []
 
     def _slow(row: str) -> None:
@@ -220,7 +220,7 @@ def test_send_row_order_preserved_single_thread() -> None:
     """課題1: 順序は保つ（単スレッドの回帰）。"""
     t = _quiet_transport()
     fake = _FastSer()
-    t.ser = fake  # type: ignore[assignment]
+    t.ser = fake
     got: list[str] = []
     t.add_listener(got.append)
     rows = ["0x0004 8", "0x0008 8", "0x0010 8"]
@@ -235,7 +235,7 @@ def test_contended_send_row_all_delivered_quickly() -> None:
     """課題1: N スレッド x 行でも欠けず、直列より速い。"""
     t = _quiet_transport()
     fake = _FastSer()
-    t.ser = fake  # type: ignore[assignment]
+    t.ser = fake
 
     def _slow(row: str) -> None:
         _ = row
@@ -298,7 +298,7 @@ def test_set_transport_double_switch_no_leak() -> None:
     pico = FakeLiveTransport()
     sender = Sender.Sender(is_show_serial=False, transport=pico)
     fake = _FastSer()
-    pico.ser = fake  # type: ignore[assignment]
+    pico.ser = fake
     assert sender.isLiveWorkerRunning()
     from fakes import FakeTransport
 
@@ -322,7 +322,7 @@ def test_set_transport_double_switch_no_leak() -> None:
 def test_start_rx_pump_concurrent_single_thread() -> None:
     """課題3: 読みポンプの二重起動は1本だけ残る。"""
     t = _quiet_transport()
-    t.ser = _ScriptedSer()  # type: ignore[assignment]
+    t.ser = _ScriptedSer()
     # 先行テストの漏れを基準に含め、この検証の増分だけを見る。
     before_pump = sum(1 for th in threading.enumerate() if th.name == "PokeConRxPump")
     n = 20
@@ -353,7 +353,7 @@ def test_start_live_worker_concurrent_single_thread() -> None:
     """課題3: live worker の二重起動は1本だけ残る。"""
     pico = FakeLiveTransport()
     sender = Sender.Sender(is_show_serial=False, transport=pico)
-    sender.transport.ser = _FastSer()  # type: ignore[attr-defined]
+    sender.transport.ser = _FastSer()
     assert sender.stopLiveWorker(1.0)
     before = sum(1 for th in threading.enumerate() if th.name == "PicoLiveWorker")
     n = 20
@@ -397,10 +397,10 @@ def test_open_closes_previous_ser() -> None:
         _ = (path, baudrate, timeout, write_timeout)
         fake = _ScriptedSer()
         made.append(fake)
-        return fake  # type: ignore[return-value]
+        return fake
 
     try:
-        pyserial.Serial = _factory  # type: ignore[assignment]
+        pyserial.Serial = _factory
         assert t.open(0, "COM1", 9600) is True
         assert t.open(0, "COM2", 9600) is True
     finally:
@@ -417,7 +417,7 @@ def test_close_clears_ser() -> None:
     """課題4: 閉じたら ser は None（閉じた物を返さない）。"""
     t = Transport.TextSerialTransport()
     fake = _ScriptedSer()
-    t.ser = fake  # type: ignore[assignment]
+    t.ser = fake
     t.close()
     assert t.ser is None
     assert t.get_raw_serial() is None
@@ -432,7 +432,7 @@ def test_rx_loop_death_warns_and_recovers() -> None:
     """
     t = Transport.TextSerialTransport()
     bad = _FailOnceSer(fails=8)
-    t.ser = bad  # type: ignore[assignment]
+    t.ser = bad
     warnings: list[str] = []
     errors: list[str] = []
 
@@ -451,7 +451,7 @@ def test_rx_loop_death_warns_and_recovers() -> None:
             _ = kwargs
             errors.append(" ".join(str(a) for a in args))
 
-    t._logger = _Rec()  # type: ignore[assignment]
+    t._logger = _Rec()
     assert t.start_rx_pump() is True
     deadline = time.perf_counter() + 2.0
     while t.rx_pump_running() and time.perf_counter() < deadline:
@@ -461,7 +461,7 @@ def test_rx_loop_death_warns_and_recovers() -> None:
     assert errors or warnings, "落ちたのに記録が残っていない"
     # 復帰: まともな線に差し替えて購読し直したら動く。
     good = _ScriptedSer()
-    t.ser = good  # type: ignore[assignment]
+    t.ser = good
     got: list[str] = []
     t.subscribe_rx(got.append)
     assert t.rx_pump_running(), "購読し直してもポンプが戻らない"
@@ -487,7 +487,7 @@ def test_sender_write_uses_locked_send_row() -> None:
 def test_wait_rx_clamps_inf() -> None:
     """課題7: wait_rx(inf) は 5 秒で打ち切る（固まらない）。"""
     t = Transport.TextSerialTransport()
-    t.ser = _ScriptedSer()  # type: ignore[assignment]
+    t.ser = _ScriptedSer()
     assert t.start_rx_pump() is True
     try:
         out: dict[str, object] = {}
@@ -511,7 +511,7 @@ def test_wait_rx_clamps_inf() -> None:
 def test_wait_rx_nan_returns_immediately() -> None:
     """課題7: wait_rx(nan) は 0 秒扱いで即返す。"""
     t = Transport.TextSerialTransport()
-    t.ser = _ScriptedSer()  # type: ignore[assignment]
+    t.ser = _ScriptedSer()
     assert t.start_rx_pump() is True
     try:
         start = time.perf_counter()
@@ -525,11 +525,11 @@ def test_live_stats_guarded_by_lock() -> None:
     """課題8: live 統計の更新は _live_lock の内側で行う。"""
     pico = FakeLiveTransport()
     sender = Sender.Sender(is_show_serial=False, transport=pico)
-    sender.transport.ser = _FastSer()  # type: ignore[attr-defined]
+    sender.transport.ser = _FastSer()
     try:
         base = threading.Lock()
         tracked = _TrackLock(base)
-        sender._live_lock = tracked  # type: ignore[assignment]
+        sender._live_lock = tracked
         tracked.entries = 0
         sender._recordLiveOrder({"revision": 1})
         assert tracked.entries >= 1, "_live_stats を錠の外で触っている"
@@ -545,7 +545,7 @@ def test_sender_hooks_guarded_by_lock() -> None:
     sender.setPerfRecording(True)
     base = threading.RLock()
     tracked = _TrackLock(base)
-    sender._lock = tracked  # type: ignore[assignment]
+    sender._lock = tracked
     tracked.entries = 0
     sender._onWriteBegin("0x0004 8", True)
     begin_entries = tracked.entries
@@ -561,7 +561,7 @@ def test_inputlog_format_and_enabled_take_lock() -> None:
     logger = InputLog.InputLogger(emit=lambda line: None)
     base = threading.Lock()
     tracked = _TrackLock(base)
-    logger._lock = tracked  # type: ignore[assignment]
+    logger._lock = tracked
     tracked.entries = 0
     logger.set_format("simple")
     assert tracked.entries >= 1, "set_format が錠を取っていない"

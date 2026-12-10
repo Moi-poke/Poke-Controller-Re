@@ -122,7 +122,7 @@ def _windows_tick_1ms() -> Callable[[], None]:
     try:
         import ctypes
 
-        winmm = ctypes.windll.winmm  # type: ignore[attr-defined]
+        winmm = ctypes.windll.winmm
         if int(winmm.timeBeginPeriod(1)) != 0:
             return _noop
     except Exception:

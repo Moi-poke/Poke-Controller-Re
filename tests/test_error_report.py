@@ -22,7 +22,7 @@ def test_resolve_log_dir_is_absolute_and_cwd_independent() -> None:
     assert got == want
 
 
-def test_latest_log_file_picks_newest(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_latest_log_file_picks_newest(tmp_path) -> None:
     """log_*.log のうち更新時刻が新しい物を選ぶ。無ければ None。"""
     import time
 
@@ -39,7 +39,7 @@ def test_latest_log_file_picks_newest(tmp_path) -> None:  # type: ignore[no-unty
     assert er.latest_log_file(str(tmp_path / "missing")) is None
 
 
-def test_read_tail_lines_caps_lines_and_bytes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_read_tail_lines_caps_lines_and_bytes(tmp_path) -> None:
     """末尾 N 行・最大バイトで打ち切る。無い物は空で返す。"""
     from pokecon.domain import error_report as er
 

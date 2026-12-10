@@ -125,7 +125,7 @@ def test_concurrent_keyboard_and_state_keep_wire_sequence(
             self._lock.release()
 
     observed = ObservedLock()
-    transport._write_lock = observed  # type: ignore[assignment]
+    transport._write_lock = observed
     original = wire.write
 
     def write(data: bytes) -> int:

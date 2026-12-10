@@ -202,7 +202,7 @@ class FakeNativeRuntime:
 
     def consume_tick(
         self,
-    ) -> preview_clock.PreviewTick | preview_clock._StaleTickDrop | None:  # noqa: E501
+    ) -> preview_clock.PreviewTick | preview_clock._StaleTickDrop | None:
         if not self.pending:
             return None
         tick = self.pending[-1]
@@ -235,7 +235,7 @@ class FakeNativeRuntime:
             ),
         }
 
-    def drain_evidence(self) -> tuple[dict[str, object], ...]:  # noqa: E501  # noqa: OBJECT_OK
+    def drain_evidence(self) -> tuple[dict[str, object], ...]:  # noqa: OBJECT_OK
         return ()
 
     def emit_wake(self, source: WakeSource) -> None:
@@ -494,7 +494,7 @@ def test_stop_capture_returns_stop_result_and_blocks_post_teardown_reads(
     assert area._preview_evidence_snapshot()["post_teardown_camera_read_count"] == 0
 
 
-@pytest.mark.parametrize("configured_fps", (5, 15, 30, 45, 60))
+@pytest.mark.parametrize("configured_fps", [5, 15, 30, 45, 60])
 def test_public_clock_accepts_only_production_fps(configured_fps: int) -> None:
     clock = preview_clock.PreviewClock(
         FakeRoot(),
@@ -505,7 +505,7 @@ def test_public_clock_accepts_only_production_fps(configured_fps: int) -> None:
     assert clock.health_snapshot()["configured_fps"] == configured_fps
 
 
-@pytest.mark.parametrize("fps", (1, 24, 59, 60.01, 60.03, 60.06, 61))
+@pytest.mark.parametrize("fps", [1, 24, 59, 60.01, 60.03, 60.06, 61])
 def test_public_clock_rejects_non_production_fps(fps: float) -> None:
     with pytest.raises(ValueError, match="configured FPS"):
         preview_clock.PreviewClock(
@@ -518,7 +518,7 @@ def test_public_clock_rejects_non_production_fps(fps: float) -> None:
 
 @pytest.mark.parametrize(
     ("frequency_hz", "fps", "expected"),
-    ((10_000_000, 60, 166_667), (10_000_000, 5, 2_000_000)),
+    [(10_000_000, 60, 166_667), (10_000_000, 5, 2_000_000)],
 )
 def test_qpc_interval_uses_integer_ceiling(
     frequency_hz: int, fps: int, expected: int
@@ -563,13 +563,13 @@ def test_deadline_skip_uses_one_arithmetic_grid_step() -> None:
         "expected_new_deadline_qpc",
         "expected_periods_skipped",
     ),
-    (
+    [
         pytest.param(100, 200, 100, 200, 0, id="not_yet_due"),
         pytest.param(100, 100, 100, 200, 0, id="exactly_on_time"),
         pytest.param(199, 100, 100, 200, 0, id="one_tick_short_of_a_full_period"),
         pytest.param(200, 100, 100, 300, 1, id="one_period_behind"),
         pytest.param(451, 100, 100, 500, 3, id="many_periods_behind"),
-    ),
+    ],
 )
 def test_advance_deadline_reports_whole_periods_skipped(
     now_qpc: int,

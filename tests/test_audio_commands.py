@@ -30,7 +30,7 @@ class Probe(AudioMixin):
     def wait(self, seconds: float) -> None:
         _ = seconds
 
-    def _deadline(self, timeout: float):  # type: ignore[no-untyped-def]
+    def _deadline(self, timeout: float):
         calls = 0
 
         def expired() -> bool:

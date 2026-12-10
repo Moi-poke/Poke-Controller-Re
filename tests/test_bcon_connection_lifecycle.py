@@ -198,7 +198,11 @@ def test_controller_role_crosses_wire_and_clears_on_disconnect(
         assert service.connection_snapshot().controller_role is None
         for role in (0, 1, 2, 255):
             wires[0].inject(T_CONTROLLER_INFO, bytes([role]))
-            wait_snapshot(service, lambda snapshot: snapshot.controller_role == role)
+
+            def _role_matches(snapshot: ConnectionSnapshot, _role: int = role) -> bool:
+                return snapshot.controller_role == _role
+
+            wait_snapshot(service, _role_matches)
         # 不正長は直前の種別を別の既知値に化けさせない。
         wires[0].inject(T_CONTROLLER_INFO, b"\x00\x01")
         wires[0].inject(T_PLAYER_INFO, b"\x05\x03")
@@ -224,8 +228,10 @@ def test_status_decodes_real_len7_without_periodic_log_flood(
         log_count = len(logs)
         for sequence in range(4):
 
-            def status_matches(snapshot: ConnectionSnapshot) -> bool:
-                return snapshot.status == (3, sequence, 0x1234, 0x5678, 5)
+            def status_matches(
+                snapshot: ConnectionSnapshot, _seq: int = sequence
+            ) -> bool:
+                return snapshot.status == (3, _seq, 0x1234, 0x5678, 5)
 
             wires[0].inject(T_STATUS, bytes([3, sequence, 0x34, 0x12, 0x78, 0x56, 5]))
             wait_snapshot(service, status_matches)

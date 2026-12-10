@@ -186,7 +186,7 @@ def test_joy_con_layouts_only_hold_the_buttons_on_their_own_side() -> None:
     assert right == {"ZR", "R", "PLUS", "X", "Y", "A", "B", "RCLICK", "HOME"}
 
 
-@pytest.mark.parametrize("layout", (PROCON, JOYCON_L, JOYCON_R))
+@pytest.mark.parametrize("layout", [PROCON, JOYCON_L, JOYCON_R])
 def test_every_layout_has_big_non_overlapping_targets_inside_the_body(
     layout: str,
 ) -> None:
@@ -208,7 +208,7 @@ def test_every_layout_has_big_non_overlapping_targets_inside_the_body(
             )
 
 
-@pytest.mark.parametrize("layout", (PROCON, JOYCON_L, JOYCON_R))
+@pytest.mark.parametrize("layout", [PROCON, JOYCON_L, JOYCON_R])
 def test_hitting_the_centre_of_a_shape_names_that_shape(layout: str) -> None:
     # Then: 十字キー（ProCon の dpad）の中心以外は、その名前が返る。
     for shape in layout_shapes(layout):
@@ -217,7 +217,7 @@ def test_hitting_the_centre_of_a_shape_names_that_shape(layout: str) -> None:
         assert hit_test(shape.cx, shape.cy, layout) == shape.name, shape.name
 
 
-@pytest.mark.parametrize("layout", (PROCON, JOYCON_L, JOYCON_R))
+@pytest.mark.parametrize("layout", [PROCON, JOYCON_L, JOYCON_R])
 def test_outside_each_layout_hits_nothing(layout: str) -> None:
     pad_w, pad_h = layout_size(layout)
     assert hit_test(-10, -10, layout) is None

@@ -48,8 +48,8 @@ class _StubKeycon:
 def _make_menubar(app: _FakeApp) -> Menubar.PokeController_Menubar:
     # __init__（実tk.Menu生成）を避け、OpenKeyConfigに必要な属性だけ持たせる。
     obj = Menubar.PokeController_Menubar.__new__(Menubar.PokeController_Menubar)
-    obj.app = app  # type: ignore[attr-defined]
-    obj.key_config = None  # type: ignore[attr-defined]
+    obj.app = app
+    obj.key_config = None
     return obj
 
 

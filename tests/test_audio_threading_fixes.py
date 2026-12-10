@@ -51,8 +51,8 @@ def _open_cap(
         return stream
 
     cap = AC.AudioCapture(
-        input_factory=in_factory,  # type: ignore[arg-type]
-        output_factory=out_factory,  # type: ignore[arg-type]
+        input_factory=in_factory,
+        output_factory=out_factory,
         jitter_chunks=jitter,
     )
     assert cap.openInput("dummy") is True
@@ -63,7 +63,7 @@ def test_1_input_callback_minimal_48k() -> None:
     """48k原生でもコールバック内で重い変換・記録をしない（消費者側へ）。"""
     cap, box = _open_cap()
     # 48k専用機のふり（自レート48k・内部44.1k）
-    cap._in_rate = 48000  # type: ignore[attr-defined]
+    cap._in_rate = 48000
     calls: list[str] = []
     real_to_internal = AC.to_internal
 
@@ -73,8 +73,8 @@ def test_1_input_callback_minimal_48k() -> None:
 
     logged: list[str] = []
     real_debug = AC.logger.debug
-    AC.logger.debug = lambda *a, **k: logged.append(str(a))  # type: ignore[assignment]
-    AC.to_internal = counting_to_internal  # type: ignore[assignment]
+    AC.logger.debug = lambda *a, **k: logged.append(str(a))
+    AC.to_internal = counting_to_internal
     try:
         chunk48 = np.full(512, 0.3, dtype=np.float32)
         t0 = time.perf_counter()
@@ -95,8 +95,8 @@ def test_1_input_callback_minimal_48k() -> None:
         # 内部レート換算で件数が合う（48k→44.1k）
         assert abs(window.size - int(44100 * 0.05)) <= 4
     finally:
-        AC.to_internal = real_to_internal  # type: ignore[assignment]
-        AC.logger.debug = real_debug  # type: ignore[assignment]
+        AC.to_internal = real_to_internal
+        AC.logger.debug = real_debug
         cap.close()
 
 
@@ -115,7 +115,7 @@ def test_1_input_overflow_counts_without_log() -> None:
     cap, box = _open_cap()
     real_debug = AC.logger.debug
     logged: list[str] = []
-    AC.logger.debug = lambda *a, **k: logged.append(str(a))  # type: ignore[assignment]
+    AC.logger.debug = lambda *a, **k: logged.append(str(a))
     try:
         before = cap.getMonitorStats()["in_overflow"]
         box["in"].callback(np.full(512, 0.1, dtype=np.float32), 512, None, Status())
@@ -127,7 +127,7 @@ def test_1_input_overflow_counts_without_log() -> None:
         )
         assert logged == []
     finally:
-        AC.logger.debug = real_debug  # type: ignore[assignment]
+        AC.logger.debug = real_debug
         cap.close()
 
 
@@ -139,7 +139,7 @@ def test_2_pipe_gated_when_monitor_off() -> None:
         box["in"].fire(np.full(512, 0.2, dtype=np.float32))
     stats = cap.getMonitorStats()
     assert stats["drops"] == 0
-    assert cap._pipe.qsize() == 0  # type: ignore[attr-defined]
+    assert cap._pipe.qsize() == 0
     cap.close()
 
 
@@ -150,10 +150,10 @@ def test_3_output_nonblocking() -> None:
     # 管を空にする（前置分があれば捨てる）
     try:
         while True:
-            cap._pipe.get_nowait()  # type: ignore[attr-defined]
+            cap._pipe.get_nowait()
     except queue.Empty:
         pass
-    cap._mon_stats["silence"] = 0  # type: ignore[attr-defined]
+    cap._mon_stats["silence"] = 0
     buf = np.zeros((512, 1), dtype=np.float32)
     t0 = time.perf_counter()
     box["out"].callback(buf, 512, None, None)
@@ -170,9 +170,9 @@ def test_3b_prebuffer_small_on_enable() -> None:
     for i in range(10):
         box["in"].fire(np.full(512, 0.05 * (i + 1), dtype=np.float32))
     # OFFの間は管へ送らないため、有効化前の管は空のはず
-    assert cap._pipe.qsize() == 0  # type: ignore[attr-defined]
+    assert cap._pipe.qsize() == 0
     assert cap.setMonitorEnabled(True) is True
-    qsize = cap._pipe.qsize()  # type: ignore[attr-defined]
+    qsize = cap._pipe.qsize()
     # 少量の前置（2段程度）。12段ぶんの古い遅延は持たない。
     assert 0 < qsize <= 3
     cap.close()
@@ -182,10 +182,10 @@ def test_4_readwindow_concatenate_outside_lock() -> None:
     """長い窓の結合は錠の外（呼び側の待ちで欠落させない）。"""
     small, sbox = _open_cap()
     # 環を小さくして巻かせる（試験用に直接縮める）
-    small._ring = np.zeros(1024, dtype=np.float32)  # type: ignore[attr-defined]
-    small._pos = 0  # type: ignore[attr-defined]
-    small._filled = 0  # type: ignore[attr-defined]
-    small._total = 0  # type: ignore[attr-defined]
+    small._ring = np.zeros(1024, dtype=np.float32)
+    small._pos = 0
+    small._filled = 0
+    small._total = 0
     for _ in range(3):
         sbox["in"].fire(np.full(512, 0.4, dtype=np.float32))
     real_concat = np.concatenate
@@ -193,10 +193,10 @@ def test_4_readwindow_concatenate_outside_lock() -> None:
 
     def checking_concat(seq: Any, *a: Any, **k: Any) -> np.ndarray:
         # 同じ糸が錠を持っていれば再取得は失敗する（非再入）
-        ok = small._lock.acquire(blocking=False)  # type: ignore[attr-defined]
+        ok = small._lock.acquire(blocking=False)
         held.append(ok)
         if ok:
-            small._lock.release()  # type: ignore[attr-defined]
+            small._lock.release()
         return real_concat(seq, *a, **k)
 
     np.concatenate = checking_concat  # type: ignore[assignment]
@@ -208,7 +208,7 @@ def test_4_readwindow_concatenate_outside_lock() -> None:
         # 結合があれば錠なしで呼ばれた
         assert held and all(held)
     finally:
-        np.concatenate = real_concat  # type: ignore[assignment]
+        np.concatenate = real_concat
         small.close()
 
 
@@ -216,11 +216,11 @@ def test_4_wraparound_logic() -> None:
     """環の巻き戻り（非巻・巻・満杯）を取りこぼさない。"""
     cap, box = _open_cap()
     # 小さな環で巻かせる
-    cap._ring = np.zeros(1024, dtype=np.float32)  # type: ignore[attr-defined]
-    cap._pos = 0  # type: ignore[attr-defined]
-    cap._filled = 0  # type: ignore[attr-defined]
-    cap._total = 0  # type: ignore[attr-defined]
-    cap._tap.clear()  # type: ignore[attr-defined]
+    cap._ring = np.zeros(1024, dtype=np.float32)
+    cap._pos = 0
+    cap._filled = 0
+    cap._total = 0
+    cap._tap.clear()
     # 512ずつ3回＝1536件（1024で巻く）
     box["in"].fire(np.full(512, 0.1, dtype=np.float32))
     box["in"].fire(np.full(512, 0.2, dtype=np.float32))
@@ -245,11 +245,11 @@ def test_6_stats_lock_and_reset_before_start() -> None:
     cap, box = _open_cap()
     assert hasattr(cap, "_stats_lock")
     # 開始前の残りが開始中に見えないこと（偽出力の start で確認）
-    cap._out_carry = np.ones(10, dtype=np.float32)  # type: ignore[attr-defined]
-    cap._out_rate = 99999  # type: ignore[attr-defined]
+    cap._out_carry = np.ones(10, dtype=np.float32)
+    cap._out_rate = 99999
     seen: dict[str, Any] = {}
 
-    orig_factory = cap._factory_out  # type: ignore[attr-defined]
+    orig_factory = cap._factory_out
 
     def checking_factory(**kwargs: Any) -> FakeStream:
         stream = FakeStream(**kwargs)
@@ -257,21 +257,21 @@ def test_6_stats_lock_and_reset_before_start() -> None:
         real_start = stream.start
 
         def start_and_check() -> None:
-            seen["carry_size"] = int(cap._out_carry.size)  # type: ignore[attr-defined]
-            seen["out_rate"] = int(cap._out_rate)  # type: ignore[attr-defined]
+            seen["carry_size"] = int(cap._out_carry.size)
+            seen["out_rate"] = int(cap._out_rate)
             real_start()
 
-        stream.start = start_and_check  # type: ignore[assignment]
+        stream.start = start_and_check  # type: ignore[method-assign]
         return stream
 
-    cap._factory_out = checking_factory  # type: ignore[attr-defined]
+    cap._factory_out = checking_factory
     try:
         assert cap.setMonitorEnabled(True) is True
         # 開始時点ですでに空の持ち越し・正しい割合
         assert seen["carry_size"] == 0
-        assert seen["out_rate"] == cap._rate  # type: ignore[attr-defined]
+        assert seen["out_rate"] == cap._rate
     finally:
-        cap._factory_out = orig_factory  # type: ignore[attr-defined]
+        cap._factory_out = orig_factory
         cap.close()
 
 
@@ -333,11 +333,11 @@ def test_7_probe_keeps_old_on_failure() -> None:
             return [(7, "Ok Mic", 12.0)]
         raise RuntimeError("出力の試し開きに失敗")
 
-    svc_mod.probe_details = flaky  # type: ignore[assignment]
+    svc_mod.probe_details = flaky
     try:
         svc.refresh_probe_cache()
     finally:
-        svc_mod.probe_details = real_probe  # type: ignore[assignment]
+        svc_mod.probe_details = real_probe
     # 入力の良品は残り、出力の良品も残る（失敗で空にしない）
     assert svc._probe_cache.get(True) == [(7, "Ok Mic", 12.0)]
     assert svc._probe_cache.get(False) == [(3, "Ok Spk", 93.0)]
@@ -348,11 +348,11 @@ def test_8_jitter_chunks_default() -> None:
     assert AC.JITTER_CHUNKS == 12
     cap, _ = _open_cap(jitter=12)
     try:
-        assert cap._pipe.maxsize == 12  # type: ignore[attr-defined]
+        assert cap._pipe.maxsize == 12
     finally:
         cap.close()
     cap2, _ = _open_cap(jitter=6)
     try:
-        assert cap2._pipe.maxsize == 6  # type: ignore[attr-defined]
+        assert cap2._pipe.maxsize == 6
     finally:
         cap2.close()

@@ -32,7 +32,7 @@ class ColorfulHandler(logging.StreamHandler):
         super().emit(record)
 
 
-def root_logger():  # type: ignore
+def root_logger():
     if os.getcwd() != BASE_DIR:
         os.chdir(BASE_DIR)
     # formatterを作成

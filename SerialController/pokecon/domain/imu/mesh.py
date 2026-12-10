@@ -520,7 +520,11 @@ def _add_shell(
         offset = -back_radius * (1.0 - math.sin(a))
         lift = back_radius * (1.0 - math.cos(a))
         role = "back" if k < back_steps * 0.5 else "side"
-        append_ring(rim_ring(offset, lambda i: zb[i] + lift), role)
+
+        def _back_z(i: int, _lift: float = lift) -> float:
+            return zb[i] + _lift
+
+        append_ring(rim_ring(offset, _back_z), role)
 
     # 側面（下から上）。樽型の膨らみと、パーティングラインの溝。
     def side_offset(s: float) -> float:
@@ -554,8 +558,12 @@ def _add_shell(
         ]
         side_samples.sort(key=lambda item: item[0])
     for s, extra, role in side_samples:
+
+        def _sample_z(i: int, _s: float = s) -> float:
+            return side_z(i, _s)
+
         append_ring(
-            rim_ring(side_offset(s) + extra, lambda i: side_z(i, s)),
+            rim_ring(side_offset(s) + extra, _sample_z),
             role,
         )
 
@@ -566,7 +574,11 @@ def _add_shell(
         offset = -face_radius * (1.0 - math.cos(a))
         drop = face_radius * (1.0 - math.sin(a))
         role = "face" if k == face_steps else "side"
-        append_ring(rim_ring(offset, lambda i: zt[i] - drop), role)
+
+        def _face_z(i: int, _drop: float = drop) -> float:
+            return zt[i] - _drop
+
+        append_ring(rim_ring(offset, _face_z), role)
 
     # 上面（外側→内側）。
     for factor in top_scales:

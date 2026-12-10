@@ -171,7 +171,7 @@ def test_posture_push_keeps_the_sender_lock() -> None:
 
     sender = Sender(is_show_serial=False, transport=FakeTransport())
     # live 対応の判定だけを差し替える（worker は起こさないので列は誰も吐かない）。
-    sender._liveCapable = lambda *a, **k: True  # type: ignore[method-assign]
+    sender._liveCapable = lambda *a, **k: True
     held: list[bool] = []
     orig = sender.putLive
 
@@ -182,7 +182,7 @@ def test_posture_push_keeps_the_sender_lock() -> None:
         held.append(bool(owned()) if callable(owned) else False)
         orig(snap, _closing=_closing)
 
-    sender.putLive = _record  # type: ignore[method-assign]
+    sender.putLive = _record
     sender.applyButtons(press=[Button.A])
     sender.applyHat(2)
     sender.setStick("L", 200, 100)
@@ -306,14 +306,14 @@ def test_drop_owner_queues_a_state_without_the_runaway_press() -> None:
     from pokecon.domain.serial.sender import Sender
 
     sender = Sender(is_show_serial=False, transport=FakeTransport())
-    sender._liveCapable = lambda *a, **k: True  # type: ignore[method-assign]
+    sender._liveCapable = lambda *a, **k: True
     pushed: list[dict[str, Any]] = []
 
     def _spy(snap: dict[str, Any] | None = None, *, _closing: bool = False) -> None:
         if snap is not None:
             pushed.append(snap)
 
-    sender.putLive = _spy  # type: ignore[method-assign]
+    sender.putLive = _spy
     sender.pressButtons([1], source="script")
     sender.dropOwner("script")
 

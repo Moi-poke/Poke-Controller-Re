@@ -307,7 +307,7 @@ def _child_main(test_id: str) -> int:
         host = make_host(root)
         SCENARIOS[test_id](host, root, LogPane, rows)
         status = "passed"
-    except BaseException as exc:  # noqa: BLE001 - 子の証跡の境界
+    except BaseException as exc:
         import traceback
 
         error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"

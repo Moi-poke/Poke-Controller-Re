@@ -77,7 +77,7 @@ def resample_to_grid(
             continue
         if len(vals) != 6 or t != t:  # NaN を捨てる
             continue
-        ordered.append((t, vals))  # type: ignore[arg-type]
+        ordered.append((t, vals))
     if not ordered:
         return (0, [])
     ordered.sort(key=lambda pair: pair[0])
@@ -144,7 +144,7 @@ class MotionRecorder:
             directory = os.path.dirname(os.path.abspath(self._path))
             if directory:
                 os.makedirs(directory, exist_ok=True)
-            self._fh = open(self._path, "wb")
+            self._fh = open(self._path, "wb")  # noqa: SIM115  # close() で閉じる
             # 仮ヘッダー（count=0）。close時に書き直す。
             self._fh.write(self._header_bytes(0))
             self._count = 0

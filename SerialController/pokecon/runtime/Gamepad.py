@@ -43,8 +43,8 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from Commands.Keys import Button, Hat
 from loguru import logger
+from pokecon.domain.Keys import Button, Hat
 from pokecon.domain.gamepad_map import (
     CENTER,
     DEADZONE_MAX,

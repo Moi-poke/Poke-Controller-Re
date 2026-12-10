@@ -21,7 +21,7 @@ import serial
 
 sys.path.insert(0, "SerialController")
 
-from pokecon.domain.transport.bcon_protocol import (  # noqa: E402
+from pokecon.domain.transport.bcon_protocol import (
     PROTO_VER,
     T_HELLO,
     T_NEUTRAL,

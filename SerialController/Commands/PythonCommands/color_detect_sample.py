@@ -74,7 +74,7 @@ def filter_overlapping_boxes(boxes: list, iou_threshold: float = 0.25) -> list:
 class ColorDetectSampleCommand(ImageProcPythonCommand):
     NAME = "色検出のサンプル"
 
-    def __init__(self, cam, gui) -> None:  # type: ignore
+    def __init__(self, cam, gui) -> None:
         super().__init__(cam, gui)
 
         # 初期のHSV値（ターゲット色と誤差）
@@ -251,11 +251,11 @@ class ColorDetectSampleCommand(ImageProcPythonCommand):
         show_position: bool = True,
         show_only_true_rect: bool = True,
         ms: int = 2000,
-        crop: list = [],
+        crop: list | None = None,
         mask_path: str | None = None,
     ) -> None:
         src = self.camera.readFrame()
-        if len(crop) == 4:
+        if crop and len(crop) == 4:
             src = src[crop[1] : crop[3], crop[0] : crop[2]]
 
         # ターゲット色と誤差からHSV範囲を計算

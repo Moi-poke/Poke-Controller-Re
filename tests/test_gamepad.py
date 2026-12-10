@@ -124,7 +124,7 @@ def test_press_and_release_flow() -> None:
             _pad(pressed=frozenset()),
         ]
     )
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     assert pad.poll_once() is True
     assert ("press", (int(Button.A),), "gamepad") in sender.calls
     assert ("posture", "gamepad") in sender.calls
@@ -144,7 +144,7 @@ def test_hat_announced_as_hold() -> None:
             _pad(pressed=frozenset()),
         ]
     )
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     pad.poll_once()
     assert any(c[0] == "holdHat" and c[2] == "gamepad" for c in sender.calls)
     pad.poll_once()
@@ -159,7 +159,7 @@ def test_stick_reports_changes_only() -> None:
             _pad(thumb_lx=32767, thumb_ly=0),
         ]
     )
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     pad.poll_once()
     sticks = [c for c in sender.calls if c[0] == "stick" and c[1] == "L"]
     assert len(sticks) == 1
@@ -179,7 +179,7 @@ def test_same_packet_skips_declare() -> None:
         def read(self, index: int = 0) -> RealPadState:
             return _pad(pressed=frozenset({"A"}), packet=7)
 
-    pad = SwitchGamepadController(sender, reader=FixedReader())  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=FixedReader())
     assert pad.poll_once() is True
     first = list(sender.calls)
     assert any(c[0] == "press" for c in first)
@@ -196,7 +196,7 @@ def test_disconnect_releases_held() -> None:
             PadState(),  # 抜いた
         ]
     )
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     assert pad.poll_once() is True
     assert pad.poll_once() is False
     assert ("release", (int(Button.A),), "gamepad") in sender.calls
@@ -219,7 +219,7 @@ def test_route_switch_resets_packet_and_hold() -> None:
             return _pad(pressed=frozenset({"A"}), packet=5)
 
     reader = RoutedReader()
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     assert pad.poll_once() is True
     assert ("press", (int(Button.A),), "gamepad") in sender.calls
     sender.calls.clear()
@@ -241,11 +241,11 @@ def test_listen_restarts_dead_thread() -> None:
 
     sender = FakeSender()
     reader = ScriptedReader([_pad(pressed=frozenset({"A"}))])
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     dead = threading.Thread(target=lambda: time.sleep(0.01))
     dead.start()
     dead.join(timeout=2.0)
-    pad._thread = dead  # type: ignore[assignment]
+    pad._thread = dead
     assert pad.running is False
     pad.listen()
     assert pad._thread is not None and pad._thread.is_alive()
@@ -260,7 +260,7 @@ def test_display_hook_receives_snapshot() -> None:
     pad = SwitchGamepadController(
         sender,
         reader=reader,
-        on_display=seen.append,  # type: ignore[arg-type]
+        on_display=seen.append,
     )
     assert pad.poll_once() is True
     assert len(seen) == 1
@@ -275,7 +275,7 @@ def test_display_hook_clears_on_disconnect() -> None:
     pad = SwitchGamepadController(
         sender,
         reader=reader,
-        on_display=seen.append,  # type: ignore[arg-type]
+        on_display=seen.append,
     )
     assert pad.poll_once() is False
     assert seen == [{"connected": False}]
@@ -284,7 +284,7 @@ def test_display_hook_clears_on_disconnect() -> None:
 def test_stop_releases_all() -> None:
     sender = FakeSender()
     reader = ScriptedReader([_pad(pressed=frozenset({"A", "X"}))])
-    pad = SwitchGamepadController(sender, reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(sender, reader=reader)
     pad.poll_once()
     sender.calls.clear()
     pad.stop()
@@ -300,7 +300,7 @@ def test_inactive_gate_blocks_poll() -> None:
     pad = SwitchGamepadController(
         sender,
         is_active=lambda: False,
-        reader=reader,  # type: ignore[arg-type]
+        reader=reader,
     )
     assert pad.poll_once() is False
     assert sender.calls == []
@@ -310,7 +310,7 @@ def test_requires_sender() -> None:
     import pytest
 
     with pytest.raises(ValueError):
-        SwitchGamepadController(None)  # type: ignore[arg-type]
+        SwitchGamepadController(None)
 
 
 def test_service_gamepad_lifecycle() -> None:
@@ -325,7 +325,7 @@ def test_service_gamepad_lifecycle() -> None:
     assert service.gamepad is None
     # 切る側は常に成功
     assert service.set_gamepad_enabled(False) is None
-    service.sender = FakeSender()  # type: ignore[assignment]
+    service.sender = FakeSender()
     assert service.set_gamepad_enabled(True, 0) is None
     # 読取器のキャッシュ破棄は実体があるときだけ True。
     assert service.invalidate_gamepad() is True
@@ -368,11 +368,11 @@ def test_invalidate_reader_drops_the_reader_cache() -> None:
             self.invalidate_calls += 1
 
     reader = _Invalidatable([_pad()])
-    pad = SwitchGamepadController(FakeSender(), reader=reader)  # type: ignore[arg-type]
+    pad = SwitchGamepadController(FakeSender(), reader=reader)
     pad.invalidate_reader()
     assert reader.invalidate_calls == 1
 
 
 def test_invalidate_reader_is_safe_without_the_hook() -> None:
-    pad = SwitchGamepadController(FakeSender(), reader=ScriptedReader([_pad()]))  # type: ignore[arg-type]
+    pad = SwitchGamepadController(FakeSender(), reader=ScriptedReader([_pad()]))
     pad.invalidate_reader()

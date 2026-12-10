@@ -50,7 +50,7 @@ class ScriptedSer:
 def _pump_transport() -> tuple[Transport.TextSerialTransport, ScriptedSer]:
     t = Transport.TextSerialTransport()
     ser = ScriptedSer()
-    t.ser = ser  # type: ignore[assignment]
+    t.ser = ser
     t.start_rx_pump()
     return (t, ser)
 

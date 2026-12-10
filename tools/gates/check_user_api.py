@@ -32,7 +32,7 @@ if _CONTROLLER_DIR not in sys.path:
     sys.path.insert(0, _CONTROLLER_DIR)
 from pokecon.domain.user_api_allowlist import (  # noqa: E402
     ALLOWED_COMMANDS_SUBS as ALLOWED_COMMANDS_SUBS,
-    THIRD_PARTY as THIRD_PARTY,  # noqa: E402
+    THIRD_PARTY as THIRD_PARTY,
 )
 
 # 深刻度（仕様）: 許可外は違反（非ゼロ終了）。未知の第三者は警告でなく
@@ -46,7 +46,13 @@ def _top_names(tree: ast.AST) -> list[tuple[str, str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
-                found.append((a.name.split(".")[0], f"import {a.name}"))
+                top = a.name.split(".")[0]
+                if top == "Commands":
+                    parts = a.name.split(".")
+                    sub = parts[1] if len(parts) > 1 else ""
+                    found.append((f"Commands.{sub}", f"import {a.name}"))
+                else:
+                    found.append((top, f"import {a.name}"))
         elif isinstance(node, ast.ImportFrom):
             if node.level and node.level > 0:
                 found.append(("<relative>", "relative import"))

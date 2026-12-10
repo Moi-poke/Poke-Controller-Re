@@ -40,7 +40,7 @@ def vision_code(tpl: str = "my-pack/a.png") -> str:
     )
 
 
-@pytest.fixture()
+@pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     app = make_app(tmp_path)
     monkeypatch.setattr(WindowUtils, "APP_DIR", str(app))

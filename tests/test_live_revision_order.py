@@ -36,7 +36,7 @@ def test_start_worker_pushes_the_initial_state_under_the_posture_lock() -> None:
 
     sender = Sender(is_show_serial=False, transport=FakeTransport())
     # live 対応の判定だけを差し替える（worker は起こすが送り先は偽物）。
-    sender._liveCapable = lambda *a, **k: True  # type: ignore[method-assign]
+    sender._liveCapable = lambda *a, **k: True
     held: list[bool] = []
     orig = sender.putLive
 
@@ -47,7 +47,7 @@ def test_start_worker_pushes_the_initial_state_under_the_posture_lock() -> None:
         held.append(bool(owned()) if callable(owned) else False)
         orig(snap, _closing=_closing)
 
-    sender.putLive = _record  # type: ignore[method-assign]
+    sender.putLive = _record
     try:
         sender.startLiveWorker()
     finally:

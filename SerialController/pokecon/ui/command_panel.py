@@ -414,7 +414,7 @@ class CommandPanelMixin:
         # 画面と違うタブのコマンドを出すと選んだあとに取り違える。
         names = self.py_all_names
         tag_table = self.py_tags
-        if self.Command_nb.index(self.Command_nb.select()) != 0:  # type: ignore
+        if self.Command_nb.index(self.Command_nb.select()) != 0:
             names = self.mcu_all_names
             tag_table = self.mcu_tags
 
@@ -489,7 +489,7 @@ class CommandPanelMixin:
         状態管理が二重になり、どちらが正か決められなくなる。
         """
         combo = self.py_cb
-        if self.Command_nb.index(self.Command_nb.select()) != 0:  # type: ignore
+        if self.Command_nb.index(self.Command_nb.select()) != 0:
             combo = self.mcu_cb
 
         # 絞り込みで一覧から外れていると選べないので、先に解除する。
@@ -518,7 +518,7 @@ class CommandPanelMixin:
         """
         combo = self.py_cb
         table = self.py_tags
-        if self.Command_nb.index(self.Command_nb.select()) != 0:  # type: ignore
+        if self.Command_nb.index(self.Command_nb.select()) != 0:
             combo = self.mcu_cb
             table = self.mcu_tags
 
@@ -576,7 +576,7 @@ class CommandPanelMixin:
         py_class = self.py_map.get(self._selectedName(self.py_cb))
         self.py_cur_command = ensure(self.py_cur_command, py_class)
 
-        if self.Command_nb.index(self.Command_nb.select()) == 0:  # type: ignore
+        if self.Command_nb.index(self.Command_nb.select()) == 0:
             self.cur_command = self.py_cur_command
         else:
             self.cur_command = self.mcu_cur_command

@@ -77,7 +77,7 @@ def test_capture_rate_holds_configured_fps_even_when_waits_oversleep(
     stop = _OversleepingStop(clock, duration_s)
 
     # When: 仮想時間で 10 秒ぶん取込ループを回す
-    camera._update(stop_event=stop, generation=camera._generation, camera=cap)  # type: ignore[arg-type]  # 停止 Event の代役
+    camera._update(stop_event=stop, generation=camera._generation, camera=cap)
 
     # Then: 寝過ごしが累積せず、取込は設定 fps の 99% 以上を保つ
     measured = cap.reads / duration_s

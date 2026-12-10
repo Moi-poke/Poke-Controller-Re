@@ -23,7 +23,7 @@ from typing import Any
 
 import cv2
 from loguru import logger
-from pokecon import paths
+from pokecon import __version__ as _POKECON_VERSION, paths
 from pokecon.app import Settings
 from pokecon.domain import CommandHistory, CommandStats, PokeConLogger
 from pokecon.domain.Camera import Camera
@@ -56,7 +56,7 @@ from pokecon.ui.serial_panel import SerialPanelMixin
 from pokecon.ui.tooltip import Tooltip
 
 NAME = "Poke-Controller Re:"
-VERSION = "v4.0.2"  # based on 1.0-beta3(custom by @dragonite303)
+VERSION = f"v{_POKECON_VERSION}"  # based on 1.0-beta3(custom by @dragonite303)
 
 
 # タイトルに出すコマンド名の上限。長い名前でウィンドウ名が埋まるのを防ぐ

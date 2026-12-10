@@ -20,11 +20,11 @@ import pytest
 
 pytest.importorskip("tkinter")
 
-from blockly_node import NEEDS_NODE, run_blockly  # noqa: E402
-from fakes import FakeTransport  # noqa: E402
-from pokecon.domain.serial import sender as Sender  # noqa: E402
-from pokecon.runtime import blockly_run  # noqa: E402
-from pokecon.ui import blockly_editor  # noqa: E402
+from blockly_node import NEEDS_NODE, run_blockly
+from fakes import FakeTransport
+from pokecon.domain.serial import sender as Sender
+from pokecon.runtime import blockly_run
+from pokecon.ui import blockly_editor
 
 pytestmark = NEEDS_NODE
 
@@ -93,7 +93,7 @@ class FakeHost:
         pass
 
 
-@pytest.fixture()
+@pytest.fixture
 def run_server() -> Iterator[tuple[str, CountingHost]]:
     """受け口＋偽の本体＋GUIスレッド役の糸。"""
     host = CountingHost()
@@ -837,7 +837,7 @@ class BlocklyCmd(PythonCommand):
 """
 
 
-@pytest.fixture()
+@pytest.fixture
 def input_app(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     from pathlib import Path
 

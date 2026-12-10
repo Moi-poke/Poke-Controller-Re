@@ -19,7 +19,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "SerialController"))
 
-from pokecon.domain.nintendo_hid import NintendoHidReader  # noqa: E402
+from pokecon.domain.nintendo_hid import NintendoHidReader
 
 _READS = (
     (0x6020, 24, "6軸 工場キャリブ"),
@@ -33,7 +33,7 @@ def _read(reader: NintendoHidReader, addr: int, size: int) -> bytes | None:
     """0x10 SPI readを1回。応答のdata部を返す。"""
     # 0x10 は「4byteアドレス(LE) + 1byteサイズ」。2byteアドレスでは
     # 実機が全ゼロを返す（ProCon実測）。
-    reply = reader._subcmd_locked(0x10, struct.pack("<IB", addr, size))  # noqa: SLF001
+    reply = reader._subcmd_locked(0x10, struct.pack("<IB", addr, size))
     if reply is None or len(reply) < 20 + size:
         return None
     if reply[13] != 0x90 or reply[14] != 0x10:

@@ -31,13 +31,21 @@ PACKAGE = ROOT / "SerialController" / "pokecon"
 DOMAIN = PACKAGE / "domain"
 RUNTIME = PACKAGE / "runtime"
 UI = PACKAGE / "ui"
+APP = PACKAGE / "app"
+PLUGINS = PACKAGE / "plugins"
 
 BANNED_TOP = {"tkinter", "pygubu"}
 
 # domain から見て「外側」の層。
-DOMAIN_BANNED_PREFIXES = ("pokecon.app", "pokecon.ui", "Commands")
-# runtime から見て「画面」の層。
-RUNTIME_BANNED_PREFIXES = ("pokecon.ui", "pokecon.app")
+DOMAIN_BANNED_PREFIXES = (
+    "pokecon.app",
+    "pokecon.ui",
+    "pokecon.runtime",
+    "pokecon.plugins",
+    "Commands",
+)
+# runtime から見て「画面」の層・互換シム。
+RUNTIME_BANNED_PREFIXES = ("pokecon.ui", "pokecon.app", "Commands")
 # ui から見て禁止の1点（Window 本体。循環になる）。
 UI_BANNED_PREFIXES = ("pokecon.app.Window",)
 
@@ -169,14 +177,25 @@ def main() -> int:
         RUNTIME, "runtime", BANNED_TOP, RUNTIME_BANNED_PREFIXES
     )
     ui_violations, ui_count = _check_dir(UI, "ui", set(), UI_BANNED_PREFIXES)
-    violations = domain_violations + runtime_violations + ui_violations
+    app_violations, app_count = _check_dir(APP, "app", set(), ())
+    plugins_violations, plugins_count = (
+        _check_dir(PLUGINS, "plugins", set(), ()) if PLUGINS.is_dir() else ([], 0)
+    )
+    violations = (
+        domain_violations
+        + runtime_violations
+        + ui_violations
+        + app_violations
+        + plugins_violations
+    )
     if violations:
         print("層の向きの違反:")
         for violation in violations:
             print(f"  {violation}")
         return 1
     print(
-        f"境界 OK（domain {domain_count} / runtime {runtime_count} / ui {ui_count} ファイル検査）"
+        f"境界 OK（domain {domain_count} / runtime {runtime_count} / "
+        f"ui {ui_count} / app {app_count} / plugins {plugins_count} ファイル検査）"
     )
     return 0
 

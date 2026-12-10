@@ -162,8 +162,8 @@ def test_nonfinite_axes_become_neutral():
     controls = controls_from_pad(
         PadState(
             connected=True,
-            thumb_lx=float("nan"),  # type: ignore[arg-type]
-            thumb_ly=float("inf"),  # type: ignore[arg-type]
+            thumb_lx=float("nan"),
+            thumb_ly=float("inf"),
         )
     )
     assert controls.lx == 0.0

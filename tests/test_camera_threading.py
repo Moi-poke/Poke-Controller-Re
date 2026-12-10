@@ -137,7 +137,7 @@ def test_camera_queue_open_creates_fresh_stop_event() -> None:
     q.camera_process = None
     q.stop_event = mp.Event()
     old = q.stop_event
-    q._stop_process = lambda: None  # type: ignore[method-assign]
+    q._stop_process = lambda: None
     q.cameraId = 0
     q.capture_size = (1280, 720)
     q.shape = (720, 1280, 3)
@@ -166,7 +166,7 @@ def test_camera_queue_open_creates_fresh_stop_event() -> None:
     try:
         # startCamera が None でも動くよう最小化：直接 openCamera の Event 扱いだけ見る
         # openCamera は _stop_process→Event更新→Process→startCamera の順
-        q.startCamera = lambda: None  # type: ignore[method-assign]
+        q.startCamera = lambda: None
         q.openCamera(0)
     finally:
         _mp.Process = orig_process  # type: ignore[misc]
@@ -406,14 +406,14 @@ def test_gui_draw_skips_same_seq() -> None:
     frame = _np.zeros((4, 4, 3), dtype=_np.uint8)
     # 毎フレームの費用は _convert ではなく合成と提示に現れる。
     # 変換が要らない経路では _convert は呼ばれないので、数えるのは合成。
-    area._drawFrame(frame, seq=7)  # type: ignore[call-arg]
+    area._drawFrame(frame, seq=7)
     first = area._surface.names.count("compose")
     assert first == 1
-    area._drawFrame(frame, seq=7)  # type: ignore[call-arg]
+    area._drawFrame(frame, seq=7)
     assert area._surface.names.count("compose") == first, (
         "同じ seq で再描画されています"
     )
-    area._drawFrame(frame, seq=8)  # type: ignore[call-arg]
+    area._drawFrame(frame, seq=8)
     assert area._surface.names.count("compose") > first, "新 seq で再描画されていません"
 
 
@@ -447,7 +447,7 @@ def test_vision_reuses_thread_local_scratch() -> None:
     ), "thread-local scratch がありません"
     a = mix._prepareSrc(None, True)
     # retain=True は保持用 copy（次 poll で上書きされない）
-    b = mix._prepareSrc(None, True, retain=True)  # type: ignore[call-arg]
+    b = mix._prepareSrc(None, True, retain=True)
     assert a.shape == b.shape
     assert not np.shares_memory(a, b), (
         "retain は copy を返すこと（scratch の共有は不可）"
@@ -464,7 +464,7 @@ def test_vision_reuses_thread_local_scratch() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_seq_mix(frame_value: int = 0):  # type: ignore[no-untyped-def]
+def _make_seq_mix(frame_value: int = 0):
     """seq 付きカメラを持つ VisionMixin を作る。"""
     from pokecon.domain.Camera import LatestFrame
     from pokecon.domain.CommandVision import VisionMixin
@@ -505,7 +505,7 @@ def test_vision_cache_guarded_by_lock() -> None:
                 hit = mix._prepareSrc(None, True)
                 with seen_lock:
                     seen.append(bytes(hit))
-        except BaseException as e:  # noqa: BLE001 - 記録用
+        except BaseException as e:
             errors.append(e)
 
     threads = [_th.Thread(target=hammer, daemon=True) for _ in range(8)]
@@ -526,7 +526,7 @@ def test_vision_borrow_returns_alias_and_retain_copies() -> None:
     borrowed[:] = 255  # 借用物を書き換える（契約違反の側の挙動確認）
     reread = mix._prepareSrc(None, True)
     assert int(reread[0, 0]) == 255, "非 retain は別名のはず（契約どおりか）"
-    owned = mix._prepareSrc(None, True, retain=True)  # type: ignore[call-arg]
+    owned = mix._prepareSrc(None, True, retain=True)
     owned[:] = 0
     intact = mix._prepareSrc(None, True)
     assert int(intact[0, 0]) == 255, "retain の copy は cache と独立のはず"
@@ -552,7 +552,7 @@ def test_release_later_joins_even_if_camera_none() -> None:
             joined.append("joined")
 
     cam.camera = None
-    cam._release_later(_T())  # type: ignore[arg-type]
+    cam._release_later(_T())
     time.sleep(0.2)
     assert joined, "_release_later が camera None で thread を放置しています"
 
@@ -721,7 +721,7 @@ def test_open_clears_queue_under_generation_lock(monkeypatch: Any) -> None:
         locked.append(cam._lock.locked())
         real_clear()
 
-    cam.frame_queue.clear = _clear_recording_lock  # type: ignore[method-assign]
+    cam.frame_queue.clear = _clear_recording_lock
     try:
         assert cam.openCamera(0)
         assert locked, "openCamera が frame_queue.clear() を呼んでいません"
@@ -729,7 +729,7 @@ def test_open_clears_queue_under_generation_lock(monkeypatch: Any) -> None:
             f"frame_queue.clear が Camera._lock の外で呼ばれています: {locked}"
         )
     finally:
-        cam.frame_queue.clear = real_clear  # type: ignore[method-assign]
+        cam.frame_queue.clear = real_clear
         for cap in caps:
             cap.read_gate.set()
         cam.destroy()

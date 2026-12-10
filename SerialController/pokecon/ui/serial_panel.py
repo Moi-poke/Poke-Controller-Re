@@ -272,7 +272,7 @@ class SerialPanelMixin(ControllerPanelMixin):
         baud_row.grid(row=2, column=0, sticky="w", pady=(4, 0))
         self.baud_rate_cb = ttk.Combobox(baud_row)
         # values の int 群は実行時に文字列化される。注釈だけの問題のため無視する。
-        self.baud_rate_cb.config(  # type: ignore[call-overload]
+        self.baud_rate_cb.config(
             justify="right",
             state=self.baud_rate_state,
             textvariable=self.baud_rate,

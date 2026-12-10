@@ -32,7 +32,7 @@ def make_live_sender() -> tuple[Sender.Sender, FakeSerial]:
     transport = FakeLiveTransport()
     sender = Sender.Sender(is_show_serial=False, transport=transport)
     fake = FakeSerial()
-    transport.ser = fake  # type: ignore[assignment]
+    transport.ser = fake
     return sender, fake
 
 
@@ -40,7 +40,7 @@ def wait_for(predicate: object, timeout: float = 2.0) -> bool:
     deadline = time.perf_counter() + timeout
     while time.perf_counter() < deadline:
         assert callable(predicate)
-        if predicate():  # type: ignore[operator]
+        if predicate():
             return True
         time.sleep(0.005)
     return bool(predicate())  # type: ignore[operator]

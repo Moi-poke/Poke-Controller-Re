@@ -60,7 +60,7 @@ def _text(value: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "block_type, statement, expected",
+    ("block_type", "statement", "expected"),
     [
         ("pokecon_vision_contains", False, 'self.isContainTemplate("tpl.png"'),
         ("pokecon_vision_wait_appear", True, 'self.waitTemplate("tpl.png"'),

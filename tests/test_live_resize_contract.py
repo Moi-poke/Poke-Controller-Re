@@ -40,14 +40,14 @@ class _Rect(ctypes.Structure):
 
 def _send(win: Any, msg: int, wparam: int = 0, lparam: Any = 0) -> None:
     hwnd = int(win.wm_frame(), 16)
-    ctypes.windll.user32.SendMessageW(hwnd, msg, wparam, lparam)  # type: ignore[attr-defined]  # Windows だけ
+    ctypes.windll.user32.SendMessageW(hwnd, msg, wparam, lparam)
 
 
 def _sizing(win: Any) -> None:
     """縁を掴んで動かし始めた（枠は今の大きさのまま）と窓へ送る。"""
     hwnd = int(win.wm_frame(), 16)
     rect = _Rect()
-    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))  # type: ignore[attr-defined]  # Windows だけ
+    ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
     _send(win, WM_SIZING, WMSZ_BOTTOMRIGHT, ctypes.byref(rect))
 
 

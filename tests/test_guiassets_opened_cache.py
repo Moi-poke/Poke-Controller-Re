@@ -49,11 +49,11 @@ class _CountingFake:
 def _make_area(ser: _CountingFake) -> CaptureArea:
     # __init__（実 Tk 生成）を避け、送出に必要な属性だけ持たせる。
     area = CaptureArea.__new__(CaptureArea)
-    area.ser = ser  # type: ignore[attr-defined]
-    area.radius = 60  # type: ignore[attr-defined]
-    area._motion_last = {}  # type: ignore[attr-defined]
-    area._last_sent = 0.0  # type: ignore[attr-defined]
-    area._last_sent_mag = 0.0  # type: ignore[attr-defined]
+    area.ser = ser
+    area.radius = 60
+    area._motion_last = {}
+    area._last_sent = 0.0
+    area._last_sent_mag = 0.0
     return area
 
 

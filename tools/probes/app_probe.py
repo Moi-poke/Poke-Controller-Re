@@ -28,14 +28,14 @@ _CONTROLLER_DIR = os.path.join(os.path.dirname(__file__), "..", "SerialControlle
 if _CONTROLLER_DIR not in sys.path:
     sys.path.insert(0, _CONTROLLER_DIR)
 
-from pokecon.domain import (  # noqa: E402
-    AudioCapture as AC,  # noqa: E402
-    audio_latency as AL,  # noqa: E402
+from pokecon.domain import (
+    AudioCapture as AC,
+    audio_latency as AL,
 )
-from pokecon.domain.AudioCapture import AudioCapture  # noqa: E402
-from pokecon.domain.Keys import Button, KeyPress  # noqa: E402
-from pokecon.domain.serial.sender import Sender  # noqa: E402
-from pokecon.domain.transport.text_serial import PicoUartTransport  # noqa: E402
+from pokecon.domain.AudioCapture import AudioCapture
+from pokecon.domain.Keys import Button, KeyPress
+from pokecon.domain.serial.sender import Sender
+from pokecon.domain.transport.text_serial import PicoUartTransport
 
 BUTTONS = {
     "Y": Button.Y,
@@ -198,7 +198,9 @@ def main() -> int:
     wire_path = os.path.join(
         "log", f"app_wire_{datetime.now().strftime('%Y%m%d-%H%M%S')}.csv"
     )
-    wire_file = open(wire_path, "w", newline="", encoding="utf-8")
+    wire_file = open(  # noqa: SIM115  # finally で閉じる
+        wire_path, "w", newline="", encoding="utf-8"
+    )
     wire_writer = csv.writer(wire_file)
     wire_writer.writerow(["t", "line"])
     # 以降の送出をすべて時刻付きで写す（rxポンプの読みは委譲のまま）。

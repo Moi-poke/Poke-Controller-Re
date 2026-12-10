@@ -67,7 +67,7 @@ def test_unknown_capability_registers() -> None:
 def test_open_never_raises() -> None:
     t = Transport.TextSerialTransport()
     # 不正 baud・存在しないポートでも例外なく False
-    assert t.open(0, "", "not-a-number") is False  # type: ignore[arg-type]
+    assert t.open(0, "", "not-a-number") is False
     assert t.open(9999, "", 9600) is False
 
 

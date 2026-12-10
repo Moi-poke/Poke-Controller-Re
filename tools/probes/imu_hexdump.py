@@ -22,8 +22,8 @@ import serial
 
 sys.path.insert(0, "SerialController")
 
-from pokecon.domain.nintendo_hid import _RUMBLE_NEUTRAL  # noqa: E402
-from pokecon.domain.transport.bcon_protocol import (  # noqa: E402
+from pokecon.domain.nintendo_hid import _RUMBLE_NEUTRAL
+from pokecon.domain.transport.bcon_protocol import (
     T_IMU_SAMPLE,
     T_NEUTRAL,
     frame_build,

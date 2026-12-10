@@ -211,7 +211,7 @@ def _make_panel(
     )
     panel.pack()
     root.update()
-    panel._logged = logged  # type: ignore[attr-defined]
+    panel._logged = logged
     return panel, root, transport, settings, root
 
 

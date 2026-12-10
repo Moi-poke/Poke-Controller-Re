@@ -105,7 +105,7 @@ def test_stop_post_from_worker_does_not_call_tk() -> None:
         calls.append(threading.current_thread().name)
         return orig_schedule(ms, fn)
 
-    runner._schedule = guarded  # type: ignore[method-assign]
+    runner._schedule = guarded
     done: threading.Event = threading.Event()
 
     def worker() -> None:
@@ -206,13 +206,13 @@ def test_dialog_mainloop_dead_aborts_as_cancel() -> None:
             return True
 
     cmd = Cmd()
-    cmd._DIALOGUE_OPEN_TIMEOUT = 0.2  # type: ignore[attr-defined]
+    cmd._DIALOGUE_OPEN_TIMEOUT = 0.2
     box: dict[str, Any] = {}
 
     def run() -> None:
         try:
             box["v"] = cmd.dialogue("題", ["項目"])
-        except Exception as e:  # noqa: BLE001 - 結果の記録用
+        except Exception as e:
             box["e"] = e
 
     th = threading.Thread(target=run, daemon=True)
@@ -253,13 +253,13 @@ def test_dialog_mainloop_dead_aborts_as_cancel_dict_shape() -> None:
             return True
 
     cmd = Cmd()
-    cmd._DIALOGUE_OPEN_TIMEOUT = 0.2  # type: ignore[attr-defined]
+    cmd._DIALOGUE_OPEN_TIMEOUT = 0.2
     box: dict[str, Any] = {}
 
     def run() -> None:
         try:
             box["v"] = cmd.dialogue("題", ["項目"], need=dict)
-        except Exception as e:  # noqa: BLE001 - 結果の記録用
+        except Exception as e:
             box["e"] = e
 
     th = threading.Thread(target=run, daemon=True)
@@ -346,12 +346,12 @@ def test_cui_dialog_polls_stop(monkeypatch: Any) -> None:
         cmd._stop_event.set()
         box: dict[str, Any] = {}
 
-        def run() -> None:
+        def run(_cmd: Any = cmd, _box: dict[str, Any] = box) -> None:
             try:
-                box["v"] = cmd.dialogue("題", ["項目"])
+                _box["v"] = _cmd.dialogue("題", ["項目"])
             except StopThread as e:
-                box["e"] = e
-            except Exception as e:  # noqa: BLE001 - 結果の記録用
+                _box["e"] = e
+            except Exception as e:
                 box["other"] = e
 
         th = _th.Thread(target=run, daemon=True)
@@ -448,11 +448,11 @@ def test_stress_stop_during_dialog_many(monkeypatch: Any) -> None:
         cmd._stop_event.set()
         box: dict[str, Any] = {}
 
-        def run() -> None:
+        def run(_cmd: Any = cmd, _box: dict[str, Any] = box) -> None:
             try:
-                box["v"] = cmd.dialogue("題", ["項目"])
+                _box["v"] = _cmd.dialogue("題", ["項目"])
             except StopThread as e:
-                box["e"] = e
+                _box["e"] = e
 
         th = _th.Thread(target=run, daemon=True)
         th.start()
@@ -520,14 +520,14 @@ def test_stop_latency_p99_under_tick() -> None:
         cmd = Cmd()
         outcome: dict[str, Any] = {}
 
-        def run() -> None:
+        def run(_cmd: Any = cmd, _outcome: dict[str, Any] = outcome) -> None:
             t_start = time.perf_counter()
             try:
-                cmd.wait(5.0)
+                _cmd.wait(5.0)
             except StopThread:
-                outcome["dt"] = time.perf_counter() - t_start
-            except Exception as e:  # noqa: BLE001 - 記録用
-                outcome["other"] = e
+                _outcome["dt"] = time.perf_counter() - t_start
+            except Exception as e:
+                _outcome["other"] = e
 
         th = _th.Thread(target=run, daemon=True)
         th.start()

@@ -341,7 +341,7 @@ def _preview_main(
         # pygame の起動メッセージを抑止。SDL の窓は画面中央へ。
         os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
         os.environ.setdefault("SDL_VIDEO_CENTERED", "1")
-        import pygame as pygame_module  # noqa: PLC0415
+        import pygame as pygame_module
 
         pygame = pygame_module
         _run_preview(pygame, snapshot, stop_event, ready_event)
