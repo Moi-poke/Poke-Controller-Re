@@ -21,6 +21,7 @@ from pokecon.ui.widgets.spacing import (
     TAB_PAD_Y,
     dpi_factor,
     px,
+    set_label_wrap,
 )
 from pokecon.ui.widgets.tab_fit import MIN_TAB_HEIGHT, TabFit
 from pokecon.ui.widgets.tooltip import DEFAULT_DELAY_MS, Tooltip
@@ -49,4 +50,5 @@ __all__ = [
     "dpi_factor",
     "fit_combo_width",
     "px",
+    "set_label_wrap",
 ]

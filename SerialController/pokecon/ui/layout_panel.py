@@ -29,6 +29,7 @@ from typing import Any
 from pokecon.domain.display_mode import LAYOUTS, layout_plan, normalize_profile_color
 from pokecon.domain.pane_arrangement import arrangement_tree, normalize_arrangement
 from pokecon.domain.status_view import BADGE_COLORS, status_view
+from pokecon.ui.app_context import CommandStateSnapshot
 from pokecon.ui.transport_names import display_name as transport_display_name
 
 # 下端の状態バーに常時表示できる項目（キー, メニュー名）。
@@ -405,7 +406,7 @@ class LayoutPanelMixin:
             if total_w > target * 2:
                 ratio = (total_w - target) / total_w
                 self._pane_arranger.sash_ratios["H[V[preview,log],tabs]"] = [ratio]
-            self._pane_arranger._restore_sashes()
+            self._pane_arranger.restore_sashes()
             self.root.after_idle(self._apply_tabs_right_split)
             self.root.after(120, self._apply_tabs_right_split)
 
@@ -603,7 +604,8 @@ class LayoutPanelMixin:
                 exec_text = "待機中" + (f" · {name}" if name else "")
             self.compact_status.set(exec_text)
             self._mirror_button(self.compact_pause, self.pauseButton)
-            running = str(self.startButton["text"]) == "停止"
+            cmd_state = self._command_state_snapshot()
+            running = cmd_state.is_busy
             self.compact_start.configure(
                 text="開始",
                 state="disabled" if running else str(self.startButton["state"]),
@@ -629,6 +631,19 @@ class LayoutPanelMixin:
             preview.setBadge(view.text, BADGE_COLORS[view.kind])
         else:
             preview.clearBadge()
+
+    def _command_state_snapshot(self) -> CommandStateSnapshot:
+        """実行状態を runner / _running_command から取得する。"""
+        runner = getattr(self, "runner", None)
+        is_busy_fn = getattr(runner, "is_busy", None)
+        command_name = str(getattr(self, "_running_command", "") or "")
+        is_busy = bool(is_busy_fn()) if callable(is_busy_fn) else bool(command_name)
+        return CommandStateSnapshot(
+            is_busy=is_busy,
+            is_paused=bool(getattr(self, "_paused", False)),
+            command_name=command_name,
+            stop_waited=int(getattr(runner, "stop_waited", 0) or 0),
+        )
 
     def publishVideoStats(self, shown_fps: float) -> None:
         """表示 fps の実測を下端の 1 行へ出す（log_panel の集計から呼ぶ）。"""

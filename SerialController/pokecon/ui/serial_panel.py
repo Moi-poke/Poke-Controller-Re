@@ -347,17 +347,10 @@ class SerialPanelMixin(ControllerPanelMixin):
 
     @staticmethod
     def _set_wrap(label: Any, wrap: int) -> None:
-        """折り返し幅を変える。同じ値なら触らない（再描画を積まない）。"""
-        try:
-            current = int(float(label.cget("wraplength") or 0))
-        except (tk.TclError, ValueError, TypeError, AttributeError):
-            current = -1
-        if current == wrap:
-            return
-        try:
-            label.config(wraplength=wrap)
-        except (tk.TclError, AttributeError):
-            pass
+        """折り返し幅を変える。同じ値なら触らない（widgets.spacing へ委譲）。"""
+        from pokecon.ui.widgets.spacing import set_label_wrap
+
+        set_label_wrap(label, wrap)
 
     def _fit_serial_viewport(self, event: Any = None) -> None:
         """他タブで広がった内枠ではなく、実際に見える幅へ接続欄を収める。"""

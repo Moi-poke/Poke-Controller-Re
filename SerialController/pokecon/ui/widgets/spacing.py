@@ -33,3 +33,18 @@ def dpi_factor(widget: Any) -> float:
 def px(widget: Any, logical: int | float) -> int:
     """論理pxを、そのウィンドウの物理pxへ直す。"""
     return max(1, round(float(logical) * dpi_factor(widget)))
+
+
+def set_label_wrap(label: Any, wrap: int) -> None:
+    """ラベルの wraplength を差があるときだけ更新する（空振り再描画を避ける）。"""
+    if label is None:
+        return
+    try:
+        current = int(float(label.cget("wraplength") or 0))
+    except Exception:
+        current = 0
+    if abs(current - wrap) > 2:
+        try:
+            label.configure(wraplength=wrap)
+        except Exception:
+            pass

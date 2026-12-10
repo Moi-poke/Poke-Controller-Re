@@ -11,6 +11,7 @@ from pokecon.ui import WindowUtils
 from pokecon.ui.InputLogConfig import InputLogConfig
 from pokecon.ui.KeyConfig import PokeKeycon
 from pokecon.ui.SerialMonitor import SerialMonitor
+from pokecon.ui.app_context import AppActions
 from pokecon.ui.layout_panel import STATUS_ITEMS
 from pokecon.ui.window_aspect import WindowAspectLock
 
@@ -29,10 +30,18 @@ SHORTCUTS: tuple[tuple[str, str], ...] = (
 
 
 class PokeController_Menubar(tk.Menu):
-    def __init__(self, master: Any, **kw: Any) -> None:
+    def __init__(
+        self,
+        master: Any,
+        actions: AppActions | None = None,
+        **kw: Any,
+    ) -> None:
         # 親クラスを先に初期化する。tk.Menu.__init__ は self.master を
         # 親ウィジェット(root)で上書きするため、アプリ本体は self.app に持つ
         self.app = master
+        self.actions: AppActions = (
+            actions if actions is not None else AppActions.from_app(master)
+        )
         tk.Menu.__init__(self, master.root, **kw)
 
         self.key_config: PokeKeycon | None = None
@@ -60,13 +69,6 @@ class PokeController_Menubar(tk.Menu):
         menu = tk.Menu(self, tearoff=False)
         self.add(tk.CASCADE, menu=menu, label=label, underline=label.index("(") + 1)
         return menu
-
-    def _app_call(self, name: str) -> Any:
-        """app の入口を、押した時点で引く。
-
-        Window 側で作り直される部品もあるので、組み立て時に束縛しない。
-        """
-        return lambda: getattr(self.app, name)()
 
     # Window 側で再接続・再生成される値は都度参照する（古い参照を掴まないため）
     @property
@@ -100,11 +102,11 @@ class PokeController_Menubar(tk.Menu):
         入口が分かれると、片方だけ直したときに挙動が食い違うため。
         """
         logger.debug("Assigning menu command")
-        call = self._app_call
+        act = self.actions
 
         m = self.menu_file
-        m.add_command(label="キャプチャを保存", command=call("saveCapture"))
-        m.add_command(label="キャプチャフォルダを開く", command=call("OpenCaptureDir"))
+        m.add_command(label="キャプチャを保存", command=act.save_capture)
+        m.add_command(label="キャプチャフォルダを開く", command=act.open_capture_dir)
         m.add_separator()
         m.add_command(label="設定フォルダを開く", command=self.OpenSettingsDir)
         m.add_command(label="ログフォルダを開く", command=self.OpenLogDir)
@@ -112,27 +114,23 @@ class PokeController_Menubar(tk.Menu):
         m.add_command(label="終了", command=self.exit)
 
         m = self.menu_command
-        m.add_command(
-            label="開始", accelerator="F6", command=call("StartCommandWithF6")
-        )
-        m.add_command(
-            label="停止", accelerator="Esc", command=call("StopCommandWithEsc")
-        )
+        m.add_command(label="開始", accelerator="F6", command=act.start_command)
+        m.add_command(label="停止", accelerator="Esc", command=act.stop_command)
         m.add_command(
             label="一時停止 / 再開",
             accelerator="F7",
-            command=call("PauseCommandWithF7"),
+            command=act.pause_command,
         )
         m.add_command(
-            label="再読み込み", accelerator="F5", command=call("ReloadCommandWithF5")
+            label="再読み込み", accelerator="F5", command=act.reload_command
         )
         m.add_separator()
         m.add_command(
             label="コマンドを選択...",
             accelerator="Ctrl+K",
-            command=call("openCommandPalette"),
+            command=act.open_command_palette,
         )
-        m.add_command(label="コマンドフォルダを開く", command=call("OpenCommandDir"))
+        m.add_command(label="コマンドフォルダを開く", command=act.open_command_dir)
         m.add_separator()
         m.add_command(label="スクリプトの導入...", command=self.OpenScriptInstall)
         m.add_command(label="スクリプトの削除...", command=self.OpenScriptUninstall)
@@ -191,7 +189,7 @@ class PokeController_Menubar(tk.Menu):
             m.add_cascade(label="常時表示する項目", menu=status_menu)
         # ドラッグの代わりの手段（ドラッグできない／動かしすぎたときの戻り道）。
         m.add_command(
-            label="仕切りを既定の位置に戻す", command=self._app_call("resetPaneSashes")
+            label="仕切りを既定の位置に戻す", command=act.reset_pane_sashes
         )
         m.add_separator()
         m.add_command(
@@ -210,16 +208,16 @@ class PokeController_Menubar(tk.Menu):
 
         m = self.menu_connect
         m.add_command(
-            label="シリアルポートへ接続 / 再接続", command=call("reloadSerialPort")
+            label="シリアルポートへ接続 / 再接続", command=act.reload_serial_port
         )
-        m.add_command(label="COM ポート一覧を更新", command=call("refreshComPorts"))
-        m.add_command(label="シリアルポートを切断", command=call("inactivateSerial"))
+        m.add_command(label="COM ポート一覧を更新", command=act.refresh_com_ports)
+        m.add_command(label="シリアルポートを切断", command=act.inactivate_serial)
         m.add_separator()
         m.add_command(label="BCON 設定", command=self.OpenBconSetup)
         m.add_command(label="シリアルモニタ...", command=self.OpenSerialMonitor)
         m.add_separator()
-        m.add_command(label="カメラを再読み込み", command=call("openCamera"))
-        m.add_command(label="音声デバイスを再読み込み", command=call("reloadAudio"))
+        m.add_command(label="カメラを再読み込み", command=act.open_camera)
+        m.add_command(label="音声デバイスを再読み込み", command=act.reload_audio)
 
         m = self.menu_tools
         m.add_command(label="キーコンフィグ...", command=self.OpenKeyConfig)
@@ -240,19 +238,19 @@ class PokeController_Menubar(tk.Menu):
 
     def _arrangement_command(self, value: str) -> Any:
         """並べ方 1 つ分の command（ループ変数を閉じ込める）。"""
-        return lambda: self.app.applyArrangement(value)
+        return lambda: self.actions.apply_arrangement(value)
 
     def _status_item_command(self, key: str) -> Any:
         """状態バーの項目 1 つ分の command（ループ変数を閉じ込める）。"""
-        return lambda: self.app.applyStatusItem(key)
+        return lambda: self.actions.apply_status_item(key)
 
     def _pane_command(self, name: str, var: Any) -> Any:
         """欄の出し入れ 1 つ分の command。チェックの状態をそのまま渡す。"""
-        return lambda: self.app.setPaneVisible(name, bool(var.get()))
+        return lambda: self.actions.set_pane_visible(name, bool(var.get()))
 
     def _layout_command(self, value: str) -> Any:
         """レイアウト 1 つ分の command。ループ変数を取り違えないよう閉じ込める。"""
-        return lambda: self.app.applyLayout(value)
+        return lambda: self.actions.apply_layout(value)
 
     def _os_name(self) -> str:
         import platform
@@ -464,7 +462,7 @@ class PokeController_Menubar(tk.Menu):
         self.input_log_config = InputLogConfig(
             self.root,
             self.settings,
-            on_change=self.app._apply_input_log_settings,
+            on_change=self.actions.apply_input_log_settings,
             on_close=self.closingInputLogConfig,
         )
 
@@ -498,7 +496,7 @@ class PokeController_Menubar(tk.Menu):
             self.root,
             mode=self.app.show_mode.get(),
             size=self.app.show_size.get(),
-            on_apply=self.app.applyDisplaySettings,
+            on_apply=self.actions.apply_display_settings,
             color=color_var.get() if color_var is not None else "",
             fps=str(self.app.fps.get()),
             renderer=str(self.app.renderer.get()),
@@ -554,7 +552,7 @@ class PokeController_Menubar(tk.Menu):
             self.root,
             WindowUtils.APP_DIR,
             is_busy=lambda: self.app.runner.is_busy(),
-            reload_commands=self.app.reloadCommands,
+            reload_commands=self.actions.reload_commands,
         )
 
     def OpenScriptUninstall(self) -> None:
@@ -565,7 +563,7 @@ class PokeController_Menubar(tk.Menu):
             self.root,
             WindowUtils.APP_DIR,
             is_busy=lambda: self.app.runner.is_busy(),
-            reload_commands=self.app.reloadCommands,
+            reload_commands=self.actions.reload_commands,
         )
 
     def OpenBlocklyEditor(self) -> None:
@@ -576,7 +574,7 @@ class PokeController_Menubar(tk.Menu):
         blockly_editor.open_blockly_editor(
             self.root,
             is_busy=lambda: self.app.runner.is_busy(),
-            reload_commands=self.app.reloadCommands,
+            reload_commands=self.actions.reload_commands,
             get_frame=blockly_capture.build_get_frame(lambda: self.camera),
             run_host=self.app,
             record_blocked=lambda: (
@@ -618,4 +616,4 @@ class PokeController_Menubar(tk.Menu):
     def exit(self) -> None:
         # 終了処理は Window.exit() に一本化する
         logger.debug("Close Menubar")
-        self.app.exit()
+        self.actions.exit_app()

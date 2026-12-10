@@ -15,8 +15,15 @@ from pokecon.domain.gamepad_map import DEADZONE_MAX
 from pokecon.domain.pad_layout import AUTO, LAYOUTS, LAYOUT_LABELS, resolve_layout
 from pokecon.ui.collapsible import SectionFrame
 from pokecon.ui.controller_dock import ControllerDock
-from pokecon.ui.spacing import GAP_GROUP, GAP_ITEM, TAB_PAD_X, TAB_PAD_Y, px
 from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.spacing import (
+    GAP_GROUP,
+    GAP_ITEM,
+    TAB_PAD_X,
+    TAB_PAD_Y,
+    px,
+    set_label_wrap,
+)
 
 #: 設定タブの最低の高さ（px）。
 _TAB_MIN_HEIGHT = 280
@@ -55,8 +62,6 @@ class ControllerPanelMixin:
         _kb_window_active: Any
         _gamepad_active: Any
 
-        @staticmethod
-        def _set_wrap(label: Any, wrap: int) -> None: ...
         def _on_setting_changed(self) -> None: ...
         def applyArbitration(self, event: Any = None) -> None: ...
 
@@ -460,8 +465,8 @@ class ControllerPanelMixin:
             getattr(self, "arbitration_hint", None),
         ):
             if label is not None:
-                self._set_wrap(label, wrap)
-        self._set_wrap(getattr(self, "hidhide_reason", None), max(100, wrap - 130))
+                set_label_wrap(label, wrap)
+        set_label_wrap(getattr(self, "hidhide_reason", None), max(100, wrap - 130))
         try:
             if int(float(frame.place_info().get("width") or 0)) != width:
                 frame.place_configure(width=width)
