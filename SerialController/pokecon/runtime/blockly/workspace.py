@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -54,6 +55,44 @@ def render_workspace(
         return RenderResult(False, errors=[f"生成できませんでした（{e}）"])
 
 
+def _save_checked_workspace(
+    resolved_stem: Any,
+    app_dir: str | Path,
+    checked: CheckResult | None,
+    check_fn: Callable[[], CheckResult],
+) -> blockly_save.SaveResult:
+    try:
+        if not isinstance(resolved_stem, str) or not resolved_stem.strip():
+            message = "保存名（stem）を書いてください"
+            return blockly_save.SaveResult(
+                status="failed", message=f"保存できません: {message}", errors=[message]
+            )
+        stem_errors = blockly_validate.validate_stem(resolved_stem)
+        if stem_errors:
+            return blockly_save.SaveResult(
+                status="failed",
+                message="保存できません:\n- " + "\n- ".join(stem_errors),
+                errors=stem_errors,
+            )
+        result = checked if checked is not None else check_fn()
+        if not result.ok or result.workspace is None:
+            errors = result.errors or ["検査に通りませんでした"]
+            return blockly_save.SaveResult(
+                status="failed",
+                message="保存できません:\n- " + "\n- ".join(errors),
+                errors=errors,
+                warnings=result.warnings,
+            )
+        text = json.dumps(result.workspace, ensure_ascii=False)
+        return blockly_save.save_blockly(app_dir, resolved_stem, text, result.code)
+    except Exception as e:
+        return blockly_save.SaveResult(
+            status="failed",
+            message=f"保存できません: {e}",
+            errors=[str(e)],
+        )
+
+
 def save_spec(
     spec: Any,
     app_dir: str | Path,
@@ -65,38 +104,18 @@ def save_spec(
     """検査が通った仕様を `.py` / `.blockly.json` の対として保存する。"""
     try:
         resolved = stem if stem is not None else _spec_stem(spec)
-        if not isinstance(resolved, str) or not resolved.strip():
-            message = "保存名（stem）を書いてください"
-            return blockly_save.SaveResult(
-                status="failed", message=f"保存できません: {message}", errors=[message]
-            )
-        stem_errors = blockly_validate.validate_stem(resolved)
-        if stem_errors:
-            return blockly_save.SaveResult(
-                status="failed",
-                message="保存できません:\n- " + "\n- ".join(stem_errors),
-                errors=stem_errors,
-            )
-        if checked is None:
-            checked = check_spec(spec, app_dir, catalog=catalog)
-        if not checked.ok or checked.workspace is None:
-            errors = checked.errors or ["検査に通りませんでした"]
-            return blockly_save.SaveResult(
-                status="failed",
-                message="保存できません:\n- " + "\n- ".join(errors),
-                errors=errors,
-                warnings=checked.warnings,
-            )
-        workspace_json = json.dumps(checked.workspace, ensure_ascii=False)
-        return blockly_save.save_blockly(
-            app_dir, resolved, workspace_json, checked.code
-        )
     except Exception as e:
         return blockly_save.SaveResult(
             status="failed",
             message=f"保存できません: {e}",
             errors=[str(e)],
         )
+    return _save_checked_workspace(
+        resolved,
+        app_dir,
+        checked,
+        lambda: check_spec(spec, app_dir, catalog=catalog),
+    )
 
 
 def save_workspace(
@@ -112,37 +131,12 @@ def save_workspace(
     コンパクト仕様からの再構築はしない（ブロックID・配置・コメント・変数・
     extraState を保持する）。`pokecon.pySha256` は既存の保存層が更新する。
     """
-    try:
-        if not isinstance(stem, str) or not stem.strip():
-            message = "保存名（stem）を書いてください"
-            return blockly_save.SaveResult(
-                status="failed", message=f"保存できません: {message}", errors=[message]
-            )
-        stem_errors = blockly_validate.validate_stem(stem)
-        if stem_errors:
-            return blockly_save.SaveResult(
-                status="failed",
-                message="保存できません:\n- " + "\n- ".join(stem_errors),
-                errors=stem_errors,
-            )
-        if checked is None:
-            checked = check_workspace(workspace_json, app_dir, catalog=catalog)
-        if not checked.ok or checked.workspace is None:
-            errors = checked.errors or ["検査に通りませんでした"]
-            return blockly_save.SaveResult(
-                status="failed",
-                message="保存できません:\n- " + "\n- ".join(errors),
-                errors=errors,
-                warnings=checked.warnings,
-            )
-        text = json.dumps(checked.workspace, ensure_ascii=False)
-        return blockly_save.save_blockly(app_dir, stem, text, checked.code)
-    except Exception as e:
-        return blockly_save.SaveResult(
-            status="failed",
-            message=f"保存できません: {e}",
-            errors=[str(e)],
-        )
+    return _save_checked_workspace(
+        stem,
+        app_dir,
+        checked,
+        lambda: check_workspace(workspace_json, app_dir, catalog=catalog),
+    )
 
 
 def workspace_digest(workspace_json: Any) -> str:

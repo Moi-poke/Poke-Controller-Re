@@ -228,53 +228,8 @@ def _split_chord_wait(total: float) -> list[float]:
     return chunks
 
 
-def events_to_chord_steps(
-    events: list[InputLog.InputEvent],
-    stop_at: float | None = None,
-) -> list[dict[str, Any]]:
-    """イベント列を同時押し再現の手順（hold連鎖）へ変換する。純関数。
-
-    PRESS→RELEASE を区間化し、真に重なる連結成分
-    （max(開始) < min(終了)。端点タッチは重なりとみなさない）だけ
-    hold/holdEnd の連鎖にし、孤立区間は events_to_steps 互換の press のまま
-    （kind だけ足す）。stick・CHANGE は扱わない。
-
-    Hat は単一値チャンネルのため、新優先・旧即RELEASE で区間を詰める。
-    同atの Hat RELEASE＋PRESS 対（切替ロール。単独でも）は
-    hold(新)→holdEnd(旧) の順に入れ替える（新先旧後。中立過渡を出さない）。
-
-    hold の WAIT は次のエッジまでの差分を、連鎖先頭基準の累積丸め
-    （0.01 刻み・0 許容。上限超は kind:wait へ分割）で付ける。holdEnd の後の
-    間隔と連鎖末尾の間隔は kind:wait（pokecon_wait 相当）で出す。
-    開始前の RELEASE は捨てる。停止時に押下中は、孤立なら press
-    （duration＝停止−押下）、連鎖内なら holdEnd で閉じる。
-    stop_at を渡したときは、最後のエッジから停止までの無操作も待ちへ残す。
-    同一 target の未解放 hold が重なったら ValueError（Keys.hold は重複を
-    黙って捨てるため、変換の出口で検出する）。
-    """
-    if not events:
-        return []
-    explicit_stop = stop_at is not None
-    if stop_at is None:
-        stop_at = max(float(ev.at) for ev in events)
-    event_seq = {id(ev): index for index, ev in enumerate(events)}
-    button_order = {name: index for index, name in enumerate(InputLog.BUTTON_NAMES)}
-    # 区間化し、終了の無いものは停止時刻で閉じる。
-    spans: list[dict[str, Any]] = []
-    for name, kind, start, end, press_ev, release_ev in _press_intervals(events):
-        spans.append(
-            {
-                "name": name,
-                "kind": kind,
-                "start": start,
-                "end": stop_at if end is None else end,
-                "press_seq": event_seq.get(id(press_ev), 0),
-                "rel_seq": event_seq.get(id(release_ev), 0)
-                if release_ev is not None
-                else -1,
-            }
-        )
-    # Hat は新優先・旧即RELEASE で詰める（単一値チャンネルのため）。
+def _normalize_hat_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hat の新優先・旧即RELEASE 詰めと、同名 Hat 端点連結の畳み込みを行う。"""
     hat_starts = sorted(
         (sp for sp in spans if sp["kind"] == "hat"),
         key=lambda sp: (sp["start"], sp["press_seq"]),
@@ -302,9 +257,11 @@ def events_to_chord_steps(
             prev["rel_seq"] = span["rel_seq"]
             continue
         chained.append(span)
-    spans = chained
-    # 真に重なる区間の連結成分を作る。Hat 同士の端点連結（切替ロール）も
-    # 同じ成分にする。ボタンの端点タッチは重なりとみなさない。
+    return chained
+
+
+def _cluster_overlapping_spans(spans: list[dict[str, Any]]) -> list[list[int]]:
+    """真に重なる区間および Hat 切替ロールを連結成分へまとめ、開始時刻順で返す。"""
     count = len(spans)
     parent = list(range(count))
 
@@ -338,13 +295,164 @@ def events_to_chord_steps(
     groups: dict[int, list[int]] = {}
     for index in range(count):
         groups.setdefault(find(index), []).append(index)
-    ordered = sorted(
+    return sorted(
         groups.values(),
         key=lambda idxs: (
             min(spans[i]["start"] for i in idxs),
             min(spans[i]["end"] for i in idxs),
         ),
     )
+
+
+def _emit_chord_component(
+    spans: list[dict[str, Any]],
+    idxs: list[int],
+    origin: float,
+    next_start: float | None,
+    explicit_stop: bool,
+    stop_at: float,
+    button_order: dict[str, int],
+    steps: list[dict[str, Any]],
+) -> None:
+    """同時押し連結成分を hold/hold_end/wait 列として steps へ追加する。"""
+    # 連鎖内では Hat 入替対（同at RELEASE＋PRESS）を新先旧後にする。
+    swap_pressers = {
+        presser
+        for presser in idxs
+        for releaser in idxs
+        if presser != releaser
+        and spans[releaser]["kind"] == "hat"
+        and spans[presser]["kind"] == "hat"
+        and spans[releaser]["name"] != spans[presser]["name"]
+        and spans[releaser]["end"] == spans[presser]["start"]
+    }
+    edges: list[tuple[float, int, int, int, int, bool, str]] = []
+    for pos in idxs:
+        span = spans[pos]
+        if span["kind"] == "hat":
+            press_kind = 0 if pos in swap_pressers else 2
+            edges.append(
+                (
+                    span["start"],
+                    press_kind,
+                    span["press_seq"],
+                    0,
+                    0,
+                    True,
+                    span["name"],
+                )
+            )
+            edges.append(
+                (span["end"], 1, span["rel_seq"], 0, 0, False, span["name"])
+            )
+        else:
+            rank = button_order.get(span["name"], len(button_order))
+            edges.append((span["start"], 2, 0, 0, rank, True, span["name"]))
+            edges.append((span["end"], 1, 0, 0, rank, False, span["name"]))
+    edges.sort(key=lambda edge: (edge[0], edge[1], edge[2], edge[3], edge[4]))
+    grid = {edge[0]: _chord_grid(edge[0], origin) for edge in edges}
+    grid_next = _chord_grid(next_start, origin) if next_start is not None else 0.0
+    times = sorted(grid)
+    by_time: dict[float, list[tuple[float, int, int, int, int, bool, str]]] = {}
+    for edge in edges:
+        by_time.setdefault(edge[0], []).append(edge)
+    held: set[str] = set()
+    for pos, moment in enumerate(times):
+        group = by_time[moment]
+        following = times[pos + 1] if pos + 1 < len(times) else None
+        gap = (
+            max(0.0, round(grid[following] - grid[moment], 2))
+            if following is not None
+            else 0.0
+        )
+        group_has_release = any(not edge[5] for edge in group)
+        hold_chunks = _split_chord_wait(gap) if not group_has_release else []
+        press_edges = [edge for edge in group if edge[5]]
+        last_press = press_edges[-1] if press_edges else None
+        for edge in group:
+            is_press = edge[5]
+            target = edge[6]
+            if is_press:
+                if target in held:
+                    raise ValueError(
+                        f"同時押しの変換で {target} の二重holdが出ました"
+                        "（Keys.hold は重複を黙って捨てるため、"
+                        "変換の出口で検出しています）"
+                    )
+                held.add(target)
+                chunks = hold_chunks if edge == last_press else []
+                steps.append(
+                    {
+                        "kind": "hold",
+                        "target": target,
+                        "wait": chunks[0] if chunks else 0.0,
+                    }
+                )
+                for chunk in chunks[1:]:
+                    steps.append({"kind": "wait", "wait": chunk})
+            else:
+                held.discard(target)
+                steps.append({"kind": "hold_end", "target": target})
+        if group_has_release and following is not None:
+            for chunk in _split_chord_wait(gap):
+                steps.append({"kind": "wait", "wait": chunk})
+    if next_start is not None:
+        tail = max(0.0, round(grid_next - grid[times[-1]], 2))
+        for chunk in _split_chord_wait(tail):
+            steps.append({"kind": "wait", "wait": chunk})
+    elif explicit_stop:
+        last_edge = max(edge[0] for edge in edges)
+        steps.extend(_wait_steps(_trailing_wait(last_edge, stop_at)))
+    else:
+        steps.append({"kind": "wait", "wait": LAST_WAIT})
+
+
+def events_to_chord_steps(
+    events: list[InputLog.InputEvent],
+    stop_at: float | None = None,
+) -> list[dict[str, Any]]:
+    """イベント列を同時押し再現の手順（hold連鎖）へ変換する。純関数。
+
+    PRESS→RELEASE を区間化し、真に重なる連結成分
+    （max(開始) < min(終了)。端点タッチは重なりとみなさない）だけ
+    hold/holdEnd の連鎖にし、孤立区間は events_to_steps 互換の press のまま
+    （kind だけ足す）。stick・CHANGE は扱わない。
+
+    Hat は単一値チャンネルのため、新優先・旧即RELEASE で区間を詰める。
+    同atの Hat RELEASE＋PRESS 対（切替ロール。単独でも）は
+    hold(新)→holdEnd(旧) の順に入れ替える（新先旧後。中立過渡を出さない）。
+
+    hold の WAIT は次のエッジまでの差分を、連鎖先頭基準の累積丸め
+    （0.01 刻み・0 許容。上限超は kind:wait へ分割）で付ける。holdEnd の後の
+    間隔と連鎖末尾の間隔は kind:wait（pokecon_wait 相当）で出す。
+    開始前の RELEASE は捨てる。停止時に押下中は、孤立なら press
+    （duration＝停止−押下）、連鎖内なら holdEnd で閉じる。
+    stop_at を渡したときは、最後のエッジから停止までの無操作も待ちへ残す。
+    同一 target の未解放 hold が重なったら ValueError（Keys.hold は重複を
+    黙って捨てるため、変換の出口で検出する）。
+    """
+    if not events:
+        return []
+    explicit_stop = stop_at is not None
+    if stop_at is None:
+        stop_at = max(float(ev.at) for ev in events)
+    event_seq = {id(ev): index for index, ev in enumerate(events)}
+    button_order = {name: index for index, name in enumerate(InputLog.BUTTON_NAMES)}
+    spans: list[dict[str, Any]] = [
+        {
+            "name": name,
+            "kind": kind,
+            "start": start,
+            "end": stop_at if end is None else end,
+            "press_seq": event_seq.get(id(press_ev), 0),
+            "rel_seq": event_seq.get(id(release_ev), 0)
+            if release_ev is not None
+            else -1,
+        }
+        for name, kind, start, end, press_ev, release_ev in _press_intervals(events)
+    ]
+    spans = _normalize_hat_spans(spans)
+    ordered = _cluster_overlapping_spans(spans)
     comp_starts = [min(spans[i]["start"] for i in idxs) for idxs in ordered]
     press_times = sorted(sp["start"] for sp in spans)
     steps: list[dict[str, Any]] = []
@@ -352,7 +460,6 @@ def events_to_chord_steps(
         origin = comp_starts[group_no]
         next_start = comp_starts[group_no + 1] if group_no + 1 < len(ordered) else None
         if len(idxs) == 1:
-            # 孤立区間は events_to_steps 互換の press のまま。
             span = spans[idxs[0]]
             duration = _round_step(span["end"] - span["start"])
             wait = LAST_WAIT
@@ -373,109 +480,16 @@ def events_to_chord_steps(
                 }
             )
             continue
-        # 連鎖内では Hat 入替対（同at RELEASE＋PRESS）を新先旧後にする。
-        swap_pressers = {
-            presser
-            for presser in idxs
-            for releaser in idxs
-            if presser != releaser
-            and spans[releaser]["kind"] == "hat"
-            and spans[presser]["kind"] == "hat"
-            and spans[releaser]["name"] != spans[presser]["name"]
-            and spans[releaser]["end"] == spans[presser]["start"]
-        }
-        edges: list[tuple[float, int, int, int, int, bool, str]] = []
-        for pos in idxs:
-            span = spans[pos]
-            if span["kind"] == "hat":
-                # 同at Hat RELEASE＋PRESS 対は hold(新)→holdEnd(旧) に入替
-                # （新先旧後。中立過渡を出さない）。それ以外は入力順保存
-                # （Hat は RELEASE→PRESS）。種別 0=PRESS（新先）、
-                # 1=RELEASE、2=PRESS（旧・通常）。
-                if pos in swap_pressers:
-                    press_kind = 0
-                else:
-                    press_kind = 2
-                edges.append(
-                    (
-                        span["start"],
-                        press_kind,
-                        span["press_seq"],
-                        0,
-                        0,
-                        True,
-                        span["name"],
-                    )
-                )
-                edges.append(
-                    (span["end"], 1, span["rel_seq"], 0, 0, False, span["name"])
-                )
-            else:
-                # 同時刻エッジ順序は入力順序を保存する。ボタンは1行あたり
-                # BUTTON_NAMES 表順で届くため、表順が入力順になる。
-                rank = button_order.get(span["name"], len(button_order))
-                edges.append((span["start"], 2, 0, 0, rank, True, span["name"]))
-                edges.append((span["end"], 1, 0, 0, rank, False, span["name"]))
-        edges.sort(key=lambda edge: (edge[0], edge[1], edge[2], edge[3], edge[4]))
-        grid = {edge[0]: _chord_grid(edge[0], origin) for edge in edges}
-        grid_next = _chord_grid(next_start, origin) if next_start is not None else 0.0
-        times = sorted(grid)
-        by_time: dict[float, list[tuple[float, int, int, int, int, bool, str]]] = {}
-        for edge in edges:
-            by_time.setdefault(edge[0], []).append(edge)
-        held: set[str] = set()
-        for pos, moment in enumerate(times):
-            group = by_time[moment]
-            following = times[pos + 1] if pos + 1 < len(times) else None
-            gap = 0.0
-            if following is not None:
-                gap = max(0.0, round(grid[following] - grid[moment], 2))
-            group_has_release = any(not edge[5] for edge in group)
-            # 同時 PRESS 群の間隔は末尾の hold が担う（先頭担いだと
-            # 「A→A+R」の過渡が次の待ちで延び、同時開始がずれる）。
-            # 同一時刻に離すものが混ざるときは、間隔を hold の WAIT へ載せず
-            # 後ろの kind:wait へ一本化する（二重に待たないため）。
-            hold_chunks = _split_chord_wait(gap) if not group_has_release else []
-            press_edges = [edge for edge in group if edge[5]]
-            last_press = press_edges[-1] if press_edges else None
-            for edge in group:
-                is_press = edge[5]
-                target = edge[6]
-                if is_press:
-                    if target in held:
-                        raise ValueError(
-                            f"同時押しの変換で {target} の二重holdが出ました"
-                            "（Keys.hold は重複を黙って捨てるため、"
-                            "変換の出口で検出しています）"
-                        )
-                    held.add(target)
-                    chunks = hold_chunks if edge == last_press else []
-                    steps.append(
-                        {
-                            "kind": "hold",
-                            "target": target,
-                            "wait": chunks[0] if chunks else 0.0,
-                        }
-                    )
-                    for chunk in chunks[1:]:
-                        steps.append({"kind": "wait", "wait": chunk})
-                else:
-                    held.discard(target)
-                    steps.append({"kind": "hold_end", "target": target})
-            if group_has_release and following is not None:
-                for chunk in _split_chord_wait(gap):
-                    steps.append({"kind": "wait", "wait": chunk})
-        # 連鎖末尾の間隔（次の成分まで）。次の成分が無いときは、記録停止
-        # 時刻が分かっていれば停止までの無操作を残し、無ければ既定の待ち。
-        if next_start is not None:
-            tail = max(0.0, round(grid_next - grid[times[-1]], 2))
-            for chunk in _split_chord_wait(tail):
-                steps.append({"kind": "wait", "wait": chunk})
-        elif explicit_stop:
-            last_edge = max(edge[0] for edge in edges)
-            steps.extend(_wait_steps(_trailing_wait(last_edge, stop_at)))
-        else:
-            steps.append({"kind": "wait", "wait": LAST_WAIT})
+        _emit_chord_component(
+            spans,
+            idxs,
+            origin,
+            next_start,
+            explicit_stop,
+            stop_at,
+            button_order,
+            steps,
+        )
     return steps
 
 

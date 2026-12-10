@@ -78,10 +78,16 @@ def list_image_templates(app_dir: str | Path) -> list[str]:
     if not base.is_dir():
         return []
     found: list[str] = []
+    icon_dir_cache: dict[Path, bool] = {}
     for path in base.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in _IMAGE_SUFFIXES:
             continue
-        if _is_icon_store(path, base):
+        parent = path.parent
+        is_icon = icon_dir_cache.get(parent)
+        if is_icon is None:
+            is_icon = _is_icon_store(path, base)
+            icon_dir_cache[parent] = is_icon
+        if is_icon:
             continue
         rel = path.relative_to(base).as_posix()
         found.append(PurePosixPath(rel).as_posix())
@@ -128,17 +134,18 @@ def _is_dynamic(node: ast.expr) -> bool:
     return True
 
 
-def _template_args(python_code: str) -> list[str]:
+def _template_args(python_code: str, *, tree: ast.AST | None = None) -> list[str]:
     """vision系API呼び出しのテンプレ指定（文字定数のみ）を集める。
 
     位置の第1引数と `template_path=`・`mask_path=`・
     `template_path_list=`（`template_paths=`）の両方を見る。
     変数・f文字列などの動的指定は含めない（落とさず警告にする）。
     """
-    try:
-        tree = ast.parse(python_code)
-    except SyntaxError:
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(python_code)
+        except SyntaxError:
+            return []
     args: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -167,17 +174,20 @@ def _is_option_template_call(node: ast.expr) -> bool:
     )
 
 
-def _has_dynamic_template_arg(python_code: str) -> bool:
+def _has_dynamic_template_arg(
+    python_code: str, *, tree: ast.AST | None = None
+) -> bool:
     """動的なテンプレ指定があれば True（保存は通し警告だけ出す）。
 
     セットの値から解決する `self.option_template(...)` の直接指定は、
     実在を保存時に確かめられるため「不明な動的指定」として警告しない。
     文字列連結などで包まれていれば従来どおり警告する。
     """
-    try:
-        tree = ast.parse(python_code)
-    except SyntaxError:
-        return False
+    if tree is None:
+        try:
+            tree = ast.parse(python_code)
+        except SyntaxError:
+            return False
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -209,21 +219,30 @@ def _bad_reason(value: str) -> str | None:
     return None
 
 
-def validate_template_refs(python_code: str) -> list[str]:
+def validate_template_refs(
+    python_code: str, *, tree: ast.AST | None = None
+) -> list[str]:
     """生成コード内のテンプレ参照を検査する。異常の一覧を返す。"""
     errors: list[str] = []
-    for value in _template_args(python_code):
+    for value in _template_args(python_code, tree=tree):
         reason = _bad_reason(value)
         if reason is not None:
             errors.append(f"テンプレート名が不正です（{reason}）: {value!r}")
     return errors
 
 
-def warn_template_refs(python_code: str) -> list[str]:
+def warn_template_refs(
+    python_code: str, *, tree: ast.AST | None = None
+) -> list[str]:
     """配布に含まれない素名参照への注意を返す。保存は通す。"""
+    if tree is None:
+        try:
+            tree = ast.parse(python_code)
+        except SyntaxError:
+            return []
     warnings: list[str] = []
     seen: set[str] = set()
-    for value in _template_args(python_code):
+    for value in _template_args(python_code, tree=tree):
         if value in seen:
             continue
         seen.add(value)
@@ -231,6 +250,6 @@ def warn_template_refs(python_code: str) -> list[str]:
             continue
         if "/" not in value.replace("\\", "/"):
             warnings.append(f"{value!r} は{BARE_TEMPLATE_HINT}")
-    if _has_dynamic_template_arg(python_code):
+    if _has_dynamic_template_arg(python_code, tree=tree):
         warnings.append(DYNAMIC_TEMPLATE_HINT)
     return warnings

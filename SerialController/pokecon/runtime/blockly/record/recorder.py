@@ -92,6 +92,65 @@ class Recorder:
         """記録中に本体側の操作が混ざったか（latch・読み取り専用）。"""
         return bool(self._contaminated)
 
+    @staticmethod
+    def _has_foreign_owner(owners: dict[str, Any]) -> bool:
+        try:
+            btn = owners.get("btn", {})
+            hat = owners.get("hat", {})
+            stick = owners.get("stick", {})
+        except Exception:
+            return False
+        if isinstance(btn, dict):
+            for owner, bits in btn.items():
+                if str(owner) == "gamepad":
+                    continue
+                try:
+                    if int(bits) != 0:
+                        return True
+                except Exception:
+                    # 形が読めないものは「何か居る」とみなす。
+                    return True
+        if isinstance(hat, dict):
+            for owner, claim in hat.items():
+                if str(owner) == "gamepad":
+                    continue
+                # 中立（Sender.POSTURE_HAT_CENTER と同じ 8）の置き土産は空とみなす。
+                value = claim[0] if isinstance(claim, (tuple, list)) and claim else claim
+                try:
+                    if int(value) == 8:
+                        continue
+                except Exception:
+                    pass
+                return True
+        if isinstance(stick, dict):
+            for owner, claim in stick.items():
+                if str(owner) == "gamepad":
+                    continue
+                points = claim[0] if isinstance(claim, (tuple, list)) and len(claim) == 2 else claim
+                if not isinstance(points, dict):
+                    return True
+                for point in points.values():
+                    try:
+                        x, y = point
+                        if int(x) != 128 or int(y) != 128:
+                            return True
+                    except Exception:
+                        return True
+        return False
+
+    def _arbitration_increased(self, arbitration: dict[str, Any]) -> bool:
+        try:
+            cur = (
+                int(arbitration.get("rejected_human", 0)),
+                int(arbitration.get("rejected_auto", 0)),
+            )
+        except Exception:
+            return False
+        if self._arb_base is None:
+            self._arb_base = cur
+            return False
+        return cur[0] > self._arb_base[0] or cur[1] > self._arb_base[1]
+
     def observe_owners(
         self,
         owners: dict[str, Any] | None,
@@ -109,86 +168,12 @@ class Recorder:
                 return True
             if self._transport is None:
                 return False
-            if owners is not None:
-                try:
-                    btn = owners.get("btn", {})
-                    hat = owners.get("hat", {})
-                    stick = owners.get("stick", {})
-                except Exception:
-                    btn, hat, stick = {}, {}, {}
-                if isinstance(btn, dict):
-                    for owner, bits in btn.items():
-                        if str(owner) == "gamepad":
-                            continue
-                        try:
-                            if int(bits) != 0:
-                                self._contaminated = True
-                                return True
-                        except Exception:
-                            # 形が読めないものは「何か居る」とみなす。
-                            self._contaminated = True
-                            return True
-                if isinstance(hat, dict):
-                    for owner, claim in hat.items():
-                        if str(owner) == "gamepad":
-                            continue
-                        # 中立（Sender.POSTURE_HAT_CENTER と同じ 8）の
-                        # 置き土産は空とみなす。
-                        value = claim
-                        if isinstance(claim, (tuple, list)) and len(claim) > 0:
-                            value = claim[0]
-                        try:
-                            if int(value) == 8:
-                                continue
-                        except Exception:
-                            pass
-                        self._contaminated = True
-                        return True
-                if isinstance(stick, dict):
-                    for owner, claim in stick.items():
-                        if str(owner) == "gamepad":
-                            continue
-                        points = claim
-                        if isinstance(claim, (tuple, list)) and len(claim) == 2:
-                            points = claim[0]
-                        if not isinstance(points, dict):
-                            # 形が違うものは「何か居る」とみなす。
-                            self._contaminated = True
-                            return True
-                        live = False
-                        for point in points.values():
-                            try:
-                                x, y = point
-                            except Exception:
-                                live = True
-                                break
-                            try:
-                                # 中立（Sender.POSTURE_CENTER と同じ 128）
-                                # だけなら空。
-                                if int(x) != 128 or int(y) != 128:
-                                    live = True
-                                    break
-                            except Exception:
-                                live = True
-                                break
-                        if live:
-                            self._contaminated = True
-                            return True
-            if isinstance(arbitration, dict):
-                cur: tuple[int, int] | None
-                try:
-                    cur = (
-                        int(arbitration.get("rejected_human", 0)),
-                        int(arbitration.get("rejected_auto", 0)),
-                    )
-                except Exception:
-                    cur = None
-                if cur is not None:
-                    if self._arb_base is None:
-                        self._arb_base = cur
-                    elif cur[0] > self._arb_base[0] or cur[1] > self._arb_base[1]:
-                        self._contaminated = True
-                        return True
+            if owners is not None and self._has_foreign_owner(owners):
+                self._contaminated = True
+                return True
+            if isinstance(arbitration, dict) and self._arbitration_increased(arbitration):
+                self._contaminated = True
+                return True
             return bool(self._contaminated)
         except Exception:
             return bool(self._contaminated)

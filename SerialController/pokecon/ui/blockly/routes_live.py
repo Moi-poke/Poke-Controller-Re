@@ -170,7 +170,7 @@ class BlocklyLiveRoutesMixin:
                     }
                 )
         checked = blockly_author.check_workspace(
-            patched.workspace, ed.WindowUtils.APP_DIR
+            patched.workspace, ed.WindowUtils.APP_DIR, catalog=catalog.data
         )
         if not checked.ok or checked.workspace is None:
             self._reply(
@@ -232,74 +232,82 @@ class BlocklyLiveRoutesMixin:
         `/run/state` で返す（HTTP 応答を待たせない）。
         """
         ed = _ed()
+        prepared = self._validate_trial_request(ed, payload)
+        if prepared is None:
+            return
+        host, max_seconds, answers, raw_spec, specs, resolution, trial = prepared
+        if not resolution.missing:
+            self._start_trial_now(ed, host, trial, specs, resolution, max_seconds)
+            return
+        self._start_trial_with_dialog(
+            ed, host, trial, raw_spec, specs, answers, resolution, max_seconds
+        )
+
+    def _validate_trial_request(
+        self, ed: Any, payload: dict[str, Any]
+    ) -> tuple[Any, float | None, dict[str, Any], Any, Any, Any, Any] | None:
         host = ed._RUN_HOST
         if host is None:
             self._reply(
                 False,
                 "本体と繋がっていないため試し実行できません（保存して本体で実行してください）",
             )
-            return
+            return None
         if ed._RECORDER.recording:
             # 記録中に走らせると、試し実行の操作まで記録に混ざる。
             self._reply(
                 False,
                 "操作の記録中は試し実行できません（記録を止めてから試してください）",
             )
-            return
+            return None
         current = ed._TRIAL
         if current is not None and current.session.awaiting_input:
-            self._reply(
-                False,
-                "実行時引数の入力中です（先に閉じてください）",
-            )
-            return
+            self._reply(False, "実行時引数の入力中です（先に閉じてください）")
+            return None
         allowed, max_seconds, reason = ed._parse_max_seconds(payload)
         if not allowed:
             self._reply(False, reason)
-            return
+            return None
         policy = payload.get("inputPolicy", "dialog")
         if not isinstance(policy, str) or policy not in input_specs.POLICIES:
             self._reply(
                 False,
                 "inputPolicy は dialog / default / fail のどれかにしてください",
             )
-            return
+            return None
         answers = payload.get("answers", {})
         if answers is None:
             answers = {}
         if not isinstance(answers, dict):
             self._reply(False, "answers は key → 値のオブジェクトで書いてください")
-            return
+            return None
         app_dir = ed.WindowUtils.APP_DIR
         code = str(payload.get("code", ""))
         raw_spec, spec_errors = input_specs.raw_spec_from_code(code)
         if spec_errors:
             self._reply(False, "実行できません:\n- " + "\n- ".join(spec_errors))
-            return
+            return None
         specs, spec_errors = input_specs.parse_spec(raw_spec, app_dir)
         if spec_errors:
             self._reply(False, "実行時引数が不正です:\n- " + "\n- ".join(spec_errors))
-            return
+            return None
         input_errors = blockly_validate.validate_input_code(code, app_dir)
         if input_errors:
             self._reply(False, "実行時引数が不正です:\n- " + "\n- ".join(input_errors))
-            return
+            return None
         resolution = input_specs.resolve(specs, answers, policy, app_dir)
         if resolution.errors:
             self._reply(
                 False, "実行時引数が不正です:\n- " + "\n- ".join(resolution.errors)
             )
-            return
+            return None
         if resolution.missing and policy in ("fail", "default"):
             self._reply(
                 False,
                 "実行時引数が足りません",
-                {
-                    "status": "input_required",
-                    "inputRequired": resolution.missing,
-                },
+                {"status": "input_required", "inputRequired": resolution.missing},
             )
-            return
+            return None
         if "breakpoints" in payload:
             ed._BREAKPOINTS = ed._as_ids(payload.get("breakpoints"))
         session = blockly_run.TrialSession(next(ed._RUN_IDS))
@@ -311,29 +319,49 @@ class BlocklyLiveRoutesMixin:
         cls, errors = blockly_run.build_trial_class(code, session)
         if cls is None:
             self._reply(False, "実行できません:\n- " + "\n- ".join(errors))
-            return
+            return None
         trial = ed._Trial(session, cls)
+        return host, max_seconds, answers, raw_spec, specs, resolution, trial
 
-        def _finish_start(
-            values: dict[str, Any], sources: dict[str, str]
-        ) -> str | None:
-            """期限を引数確定後に取り、実行器へ渡す。"""
-            session.inputs = dict(values)
-            session.input_sources = dict(sources)
-            session.input_status = "accepted" if specs else "none"
-            session.awaiting_input = False
-            if max_seconds is not None:
-                session.deadline = time.monotonic() + max_seconds
-            try:
-                message = host.start_external_command(cls, values)
-            except Exception:
-                # 開始の後の手順で落ちても、走っていれば追跡する。
-                if ed._our_command(trial) is not None:
-                    ed._TRIAL = trial
-                raise
-            if not message:
+    @staticmethod
+    def _finish_trial_start(
+        ed: Any,
+        host: Any,
+        trial: Any,
+        specs: Any,
+        max_seconds: float | None,
+        values: dict[str, Any],
+        sources: dict[str, str],
+    ) -> str | None:
+        """期限を引数確定後に取り、実行器へ渡す。"""
+        session = trial.session
+        session.inputs = dict(values)
+        session.input_sources = dict(sources)
+        session.input_status = "accepted" if specs else "none"
+        session.awaiting_input = False
+        if max_seconds is not None:
+            session.deadline = time.monotonic() + max_seconds
+        try:
+            message: str | None = host.start_external_command(trial.cls, values)
+        except Exception:
+            # 開始の後の手順で落ちても、走っていれば追跡する。
+            if ed._our_command(trial) is not None:
                 ed._TRIAL = trial
-            return message
+            raise
+        if not message:
+            ed._TRIAL = trial
+        return message
+
+    def _start_trial_now(
+        self,
+        ed: Any,
+        host: Any,
+        trial: Any,
+        specs: Any,
+        resolution: Any,
+        max_seconds: float | None,
+    ) -> None:
+        session = trial.session
 
         def _begin() -> str | None:
             """混雑の確認・開始・公開をまとめて GUI スレッドで行う。"""
@@ -341,28 +369,47 @@ class BlocklyLiveRoutesMixin:
                 return "本体で別のコマンドが実行中です（止めてから試してください）"
             if ed.input_dialog.is_open():
                 return "実行時引数の入力中です（先に閉じてください）"
-            return _finish_start(resolution.values, resolution.sources)
+            return self._finish_trial_start(
+                ed,
+                host,
+                trial,
+                specs,
+                max_seconds,
+                resolution.values,
+                resolution.sources,
+            )
 
-        if not resolution.missing:
-            try:
-                message = ed._call_on_gui(_begin)
-            except Exception as e:
-                if ed._TRIAL is trial:
-                    self._reply(
-                        True,
-                        f"試し実行を始めました（本体で注意: {e}）",
-                        {"runId": session.run_id},
-                    )
-                    return
-                self._reply(False, f"本体が応答しません: {e}")
+        try:
+            message = ed._call_on_gui(_begin)
+        except Exception as e:
+            if ed._TRIAL is trial:
+                self._reply(
+                    True,
+                    f"試し実行を始めました（本体で注意: {e}）",
+                    {"runId": session.run_id},
+                )
                 return
-            if message:
-                self._reply(False, str(message))
-                return
-            self._reply(True, "試し実行を始めました", {"runId": session.run_id})
+            self._reply(False, f"本体が応答しません: {e}")
             return
+        if message:
+            self._reply(False, str(message))
+            return
+        self._reply(True, "試し実行を始めました", {"runId": session.run_id})
 
-        # dialog ポリシー: 表示だけ予約し、HTTP はすぐ返す。
+    def _start_trial_with_dialog(
+        self,
+        ed: Any,
+        host: Any,
+        trial: Any,
+        raw_spec: Any,
+        specs: Any,
+        answers: dict[str, Any],
+        resolution: Any,
+        max_seconds: float | None,
+    ) -> None:
+        """dialog ポリシー: 表示だけ予約し、HTTP はすぐ返す。"""
+        session = trial.session
+
         def _show_input() -> None:
             root = getattr(host, "root", None)
             try:
@@ -405,7 +452,15 @@ class BlocklyLiveRoutesMixin:
                 session.end("エラー")
                 return
             try:
-                message = _finish_start(resolved.values, resolved.sources)
+                message = self._finish_trial_start(
+                    ed,
+                    host,
+                    trial,
+                    specs,
+                    max_seconds,
+                    resolved.values,
+                    resolved.sources,
+                )
             except Exception as e:
                 session.fail(f"試し実行を開始できません: {e}")
                 session.end("エラー")

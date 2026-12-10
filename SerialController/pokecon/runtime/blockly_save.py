@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -137,7 +138,11 @@ def save_blockly(
             message="保存できません:\n- " + "\n- ".join(errors),
             errors=errors,
         )
-    ref_errors = blockly_templates.validate_template_refs(python_code)
+    try:
+        code_tree: ast.AST | None = ast.parse(python_code)
+    except SyntaxError:
+        code_tree = None
+    ref_errors = blockly_templates.validate_template_refs(python_code, tree=code_tree)
     if ref_errors:
         return SaveResult(
             status="failed",
@@ -189,7 +194,7 @@ def save_blockly(
                 )
     finally:
         _release_lock(stem, drop=False)
-    warnings = blockly_templates.warn_template_refs(python_code)
+    warnings = blockly_templates.warn_template_refs(python_code, tree=code_tree)
     message = f"保存しました: {py_rel}"
     if warnings:
         message += "\n注意:\n- " + "\n- ".join(warnings)

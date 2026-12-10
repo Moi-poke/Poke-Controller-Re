@@ -66,15 +66,8 @@ class BlocklyWorkspaceRoutesMixin:
         if is_post:
             # 未読のまま閉じると RST で応答が届かないため、上限つきで読み捨てる。
             try:
-                remaining = int(str(self.headers.get("Content-Length", "0")).strip())
-                remaining = min(
-                    max(remaining, 0), int(ed.MAX_UPLOAD_BODY_BYTES) + 65536
-                )
-                while remaining > 0:
-                    chunk = self.rfile.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
+                length = int(str(self.headers.get("Content-Length", "0")).strip())
+                self._drain_body(length, int(ed.MAX_UPLOAD_BODY_BYTES) + 65536)
             except Exception:
                 pass
         body = json.dumps(
@@ -88,6 +81,15 @@ class BlocklyWorkspaceRoutesMixin:
         self.wfile.write(body)
         return True
 
+    def _drain_body(self, length: int, cap: int) -> None:
+        """未読ボディによる TCP RST を防ぐため、上限つきで読み捨てる。"""
+        remaining = min(max(length, 0), cap)
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def _read_json(self, max_bytes: int | None = None) -> dict[str, Any] | None:
         """POST 本文を読む。壊れていたら応答済みで None を返す。"""
         limit = int(_ed().MAX_BODY_BYTES) if max_bytes is None else max_bytes
@@ -100,12 +102,7 @@ class BlocklyWorkspaceRoutesMixin:
             # 未読のまま閉じると RST で応答が届かないため読み捨てる。
             # 申告どおりに全部読むと巨大申告で固まるため、上限＋64KB で打ち切る。
             try:
-                remaining = min(length, limit + 65536)
-                while remaining > 0:
-                    chunk = self.rfile.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
+                self._drain_body(length, limit + 65536)
             except Exception:
                 pass
             self.close_connection = True

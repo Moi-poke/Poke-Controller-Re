@@ -30,6 +30,19 @@ def _src_from(frame_png: bytes | np.ndarray) -> np.ndarray:
     return blockly_match.decode_frame_png(frame_png)
 
 
+def _prepare_image(
+    frame_png: bytes | np.ndarray,
+    lower: object,
+    upper: object,
+    crop: object,
+) -> tuple[np.ndarray, list[int], list[int], list[int] | None]:
+    """HSV・画像復号・crop を1回だけ検証して返す。不正時は ValueError。"""
+    lower_list, upper_list = parse_hsv_pair(lower, upper)
+    src = _src_from(frame_png)
+    crop_list = blockly_match.parse_crop(crop, int(src.shape[1]), int(src.shape[0]))
+    return src, lower_list, upper_list, crop_list
+
+
 def ratio_on_png(
     frame_png: bytes | np.ndarray,
     lower: object,
@@ -38,15 +51,9 @@ def ratio_on_png(
 ) -> tuple[float, str | None]:
     """指定HSV範囲の割合 (0.0〜1.0) を求める。失敗時は (0.0, 理由)。"""
     try:
-        lower_list, upper_list = parse_hsv_pair(lower, upper)
-    except ValueError as e:
-        return 0.0, str(e)
-    try:
-        src = _src_from(frame_png)
-    except ValueError as e:
-        return 0.0, str(e)
-    try:
-        crop_list = blockly_match.parse_crop(crop, int(src.shape[1]), int(src.shape[0]))
+        src, lower_list, upper_list, crop_list = _prepare_image(
+            frame_png, lower, upper, crop
+        )
     except ValueError as e:
         return 0.0, str(e)
     return preview_filter.color_ratio(src, lower_list, upper_list, crop_list), None
@@ -63,13 +70,10 @@ def filter_png(
     m = str(mode)
     if m not in ("gray_out", "mask"):
         return None, 0.0, "modeは gray_out / mask で送ってください"
-    ratio, err = ratio_on_png(frame_png, lower, upper, crop)
-    if err is not None:
-        return None, 0.0, err
     try:
-        lower_list, upper_list = parse_hsv_pair(lower, upper)
-        src = _src_from(frame_png)
-        crop_list = blockly_match.parse_crop(crop, int(src.shape[1]), int(src.shape[0]))
+        src, lower_list, upper_list, crop_list = _prepare_image(
+            frame_png, lower, upper, crop
+        )
     except ValueError as e:
         return None, 0.0, str(e)
     target = (
@@ -77,6 +81,7 @@ def filter_png(
         if crop_list is None
         else src[crop_list[1] : crop_list[3], crop_list[0] : crop_list[2]]
     )
+    ratio = preview_filter.color_ratio(target, lower_list, upper_list, None)
     try:
         filtered = preview_filter.apply_filter(target, lower_list, upper_list, m)
     except ValueError as e:
