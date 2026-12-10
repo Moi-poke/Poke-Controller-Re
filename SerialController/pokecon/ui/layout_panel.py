@@ -534,20 +534,25 @@ class LayoutPanelMixin:
 
         # 下端の 1 行。名前はウィンドウタイトルにあるので付けない。
         if getattr(self, "status_state", None) is not None:
-            self.status_state.set(bar_view.text)
+            if getattr(self, "_last_status_state", None) != bar_view.text:
+                self._last_status_state = bar_view.text
+                self.status_state.set(bar_view.text)
             transport = connection.transport_name
             if connection.phase == "failed":
-                self.status_device.set("送信先: 接続失敗")
+                device_text = "送信先: 接続失敗"
             elif connection.phase == "opening":
-                self.status_device.set("送信先: 接続処理中")
+                device_text = "送信先: 接続処理中"
             elif device and connection.opened:
                 name = transport_display_name(transport) if transport else "不明"
-                self.status_device.set(f"送信先: {device} / {name}")
+                device_text = f"送信先: {device} / {name}"
             else:
-                self.status_device.set("送信先: 未接続")
+                device_text = "送信先: 未接続"
+            if getattr(self, "_last_status_device", None) != device_text:
+                self._last_status_device = device_text
+                self.status_device.set(device_text)
             if getattr(self, "status_bcon", None) is not None:
                 if not connection.opened or connection.status is None:
-                    self.status_bcon.set("Pico↔Switch: 不明")
+                    bcon_text = "Pico↔Switch: 不明"
                 else:
                     flags = int(connection.status[0])
                     mode = "有線" if flags & _STATUS_FLAG_WIRED else "無線"
@@ -555,9 +560,12 @@ class LayoutPanelMixin:
                         connection.status_received_at is not None
                         and time.monotonic() - connection.status_received_at > 3.0
                     )
-                    self.status_bcon.set(
-                        f"Pico↔Switch: {mode}" + ("（更新停止）" if stale else "")
+                    bcon_text = f"Pico↔Switch: {mode}" + (
+                        "（更新停止）" if stale else ""
                     )
+                if getattr(self, "_last_status_bcon", None) != bcon_text:
+                    self._last_status_bcon = bcon_text
+                    self.status_bcon.set(bcon_text)
 
             # 関係のない項目は幅を取らない。設定のチェックは変えず、
             # このセッションの表示だけを切り替える。
@@ -602,35 +610,56 @@ class LayoutPanelMixin:
                 except (AttributeError, tk.TclError, TypeError, ValueError):
                     name = ""
                 exec_text = "待機中" + (f" · {name}" if name else "")
-            self.compact_status.set(exec_text)
+            if getattr(self, "_last_compact_status", None) != exec_text:
+                self._last_compact_status = exec_text
+                self.compact_status.set(exec_text)
             self._mirror_button(self.compact_pause, self.pauseButton)
             cmd_state = self._command_state_snapshot()
             running = cmd_state.is_busy
-            self.compact_start.configure(
-                text="開始",
-                state="disabled" if running else str(self.startButton["state"]),
-            )
-            self.compact_stop.configure(state="normal" if running else "disabled")
+            start_state = "disabled" if running else str(self.startButton["state"])
+            if getattr(self, "_last_compact_start_state", None) != start_state:
+                self._last_compact_start_state = start_state
+                self.compact_start.configure(text="開始", state=start_state)
+            stop_state = "normal" if running else "disabled"
+            if getattr(self, "_last_compact_stop_state", None) != stop_state:
+                self._last_compact_stop_state = stop_state
+                self.compact_stop.configure(state=stop_state)
 
         # プロファイル名のラベル。無名なら隠す（空欄のラベルが幅を取る）。
         profile_label = getattr(self, "compact_profile_label", None)
         if profile_label is not None:
-            profile_label.config(text=profile)
-            if profile and not getattr(self, "_exec_bar_minimal", False):
-                # 隠した後に pack し直すと左詰めの最後へ回るので、状態文より
-                # 前（色チップの直後）へ明示して戻す。
-                profile_label.pack(side="left", before=self._compact_status_label)
-            else:
-                profile_label.pack_forget()
+            if getattr(self, "_last_profile_text", None) != profile:
+                self._last_profile_text = profile
+                profile_label.config(text=profile)
+            show_profile = bool(profile and not getattr(self, "_exec_bar_minimal", False))
+            if getattr(self, "_last_profile_visible", None) != show_profile:
+                self._last_profile_visible = show_profile
+                if show_profile:
+                    # 隠した後に pack し直すと左詰めの最後へ回るので、状態文より
+                    # 前（色チップの直後）へ明示して戻す。
+                    profile_label.pack(side="left", before=self._compact_status_label)
+                else:
+                    profile_label.pack_forget()
 
         # プレビューのバッジ。出すのはバッジのあるレイアウトだけ。
         preview = getattr(self, "preview", None)
         if preview is None:
             return
         if self._layout_plan().show_badge:
-            preview.setBadge(view.text, BADGE_COLORS[view.kind])
+            badge_key: tuple[int, bool, str, str] = (
+                id(preview),
+                True,
+                view.text,
+                BADGE_COLORS[view.kind],
+            )
+            if getattr(self, "_last_preview_badge", None) != badge_key:
+                self._last_preview_badge = badge_key
+                preview.setBadge(view.text, BADGE_COLORS[view.kind])
         else:
-            preview.clearBadge()
+            badge_key = (id(preview), False, "", "")
+            if getattr(self, "_last_preview_badge", None) != badge_key:
+                self._last_preview_badge = badge_key
+                preview.clearBadge()
 
     def _command_state_snapshot(self) -> CommandStateSnapshot:
         """実行状態を runner / _running_command から取得する。"""
@@ -648,7 +677,10 @@ class LayoutPanelMixin:
     def publishVideoStats(self, shown_fps: float) -> None:
         """表示 fps の実測を下端の 1 行へ出す（log_panel の集計から呼ぶ）。"""
         if getattr(self, "status_fps", None) is not None:
-            self.status_fps.set(f"表示 {shown_fps:.1f} fps")
+            fps_text = f"表示 {shown_fps:.1f} fps"
+            if getattr(self, "_last_status_fps", None) != fps_text:
+                self._last_status_fps = fps_text
+                self.status_fps.set(fps_text)
             hidden = getattr(self, "_status_hidden", None)
             if hidden is not None and "fps" in hidden:
                 hidden.discard("fps")
@@ -665,7 +697,13 @@ class LayoutPanelMixin:
             return
         for option in ("text", "state"):
             try:
-                target[option] = source[option]
+                val = source[option]
+                try:
+                    cur = target[option]
+                except KeyError:
+                    cur = None
+                if cur is None or str(cur) != str(val):
+                    target[option] = val
             except Exception:
                 # 破棄済みなら黙る。状態表示の失敗で本体を止めない。
                 pass

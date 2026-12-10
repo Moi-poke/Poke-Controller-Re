@@ -837,11 +837,13 @@ class LogPanelMixin:
             collect = bool(self.log_collect_problems.get())
             pins: list[LogEntry] = []
             anchors: list[int] = []
+            problem_added = False
             for entry, abs_line in zip(stream, abs_lines):
                 if not entry.pin:
                     continue
                 if entry.level in PROBLEM_LEVELS:
                     self._log_problem_counts[entry.level] += 1
+                    problem_added = True
                     if not collect:
                         continue
                 pins.append(entry)
@@ -849,10 +851,8 @@ class LogPanelMixin:
             if pins:
                 self.pinView.append(pins, anchors=anchors)
                 self.pinTabView.append(pins, anchors=anchors)
-            self._update_problem_buttons()
-        if self.show_input_log.get():
-            if self.serial.is_open():
-                self.serial.flush_input_log()
+            if pins or problem_added:
+                self._update_problem_buttons()
         in_items, in_dropped = LogPane.drain(LogPane.input_log_queue)
         if in_items or in_dropped:
             self.inputView.append(self._to_entries(in_items, in_dropped, "input"))

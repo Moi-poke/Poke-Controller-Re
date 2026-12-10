@@ -155,6 +155,7 @@ class LogView(ttk.Frame):
         self.text.bind("<ButtonRelease-1>", self._on_click, add="+")
         # タブを開いた・欄の高さが変わった直後も、追従中なら末尾を見せる。
         self.text.bind("<Configure>", self._on_resize, add="+")
+        self._empty_visible: bool | None = None
         self._update_empty()
 
     # -- 状態 ----------------------------------------------------------------
@@ -333,7 +334,9 @@ class LogView(ttk.Frame):
         elif added or bump_existing:
             self.new_count += added
             self._show_new_button()
-        self._update_empty()
+        self._update_empty(
+            empty=False if (added or bump_existing) and self.max_lines > 0 else None
+        )
         self._content_version += 1
         return abs_lines
 
@@ -419,8 +422,13 @@ class LogView(ttk.Frame):
     def _hide_new_button(self) -> None:
         self.new_button.place_forget()
 
-    def _update_empty(self) -> None:
-        if self.is_empty() and str(self.empty_label.cget("text")):
+    def _update_empty(self, *, empty: bool | None = None) -> None:
+        is_empty = self.is_empty() if empty is None else empty
+        should_show = bool(is_empty and str(self.empty_label.cget("text")))
+        if should_show == self._empty_visible:
+            return
+        self._empty_visible = should_show
+        if should_show:
             self.empty_label.place(relx=0.5, rely=0.5, anchor="center")
         else:
             self.empty_label.place_forget()

@@ -889,6 +889,30 @@ class SerialPanelMixin(ControllerPanelMixin):
         blocked = busy or pending or bool(getattr(self, "_closing", False))
         has_ports = bool(self._com_port_map)
         selected = bool(self._com_port_map.get(self.com_port_text.get()))
+        transport_name = str(self.transport_name.get())
+        chosen_port = str(self.com_port_name.get())
+        uses_bcon = self.serial.uses_bcon(transport_name)
+        hidhide_ok = bool(getattr(self, "_hidhide_gamepad_ok", False))
+        controls_key = (
+            snapshot.generation,
+            snapshot.phase,
+            snapshot.opened,
+            snapshot.operation,
+            snapshot.port_name,
+            snapshot.baud,
+            busy,
+            pending,
+            blocked,
+            has_ports,
+            selected,
+            chosen_port,
+            transport_name,
+            uses_bcon,
+            hidhide_ok,
+        )
+        if controls_key == getattr(self, "_last_connection_controls_key", None):
+            return
+        self._last_connection_controls_key = controls_key
         self.com_port_cb.config(
             state="readonly" if has_ports and not blocked else "disabled"
         )
@@ -916,9 +940,8 @@ class SerialPanelMixin(ControllerPanelMixin):
         if keyboard is not None:
             keyboard.config(state="disabled" if pending else "normal")
         gamepad = getattr(self, "cb_use_gamepad", None)
-        if gamepad is not None and getattr(self, "_hidhide_gamepad_ok", False):
+        if gamepad is not None and hidhide_ok:
             gamepad.config(state="disabled" if pending else "normal")
-        uses_bcon = self.serial.uses_bcon(self.transport_name.get())
         self.baud_rate_cb.config(
             state="readonly" if uses_bcon and not blocked else "disabled"
         )
@@ -929,14 +952,17 @@ class SerialPanelMixin(ControllerPanelMixin):
         )
         # 失敗したときだけ、基本表示に復旧の導線（速度を探す）を出す。
         failed = snapshot.phase == "failed" and not blocked
-        try:
-            if failed and uses_bcon:
-                self.recovery_button.grid()
-                self.recovery_button.config(state="normal")
-            else:
-                self.recovery_button.grid_remove()
-        except (tk.TclError, AttributeError):
-            pass
+        show_recovery = failed and uses_bcon
+        if show_recovery != getattr(self, "_last_recovery_visible", None):
+            self._last_recovery_visible = show_recovery
+            try:
+                if show_recovery:
+                    self.recovery_button.grid()
+                    self.recovery_button.config(state="normal")
+                else:
+                    self.recovery_button.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
         self._render_connection_notice(snapshot, has_ports)
         self._render_baud_summary()
         self._update_controller_status()
@@ -949,35 +975,40 @@ class SerialPanelMixin(ControllerPanelMixin):
     ) -> None:
         """基本表示に出す注意だけをまとめる（成功時は空）。"""
         messages: list[str] = []
-        empty = getattr(self, "port_empty", None)
-        if empty is not None:
+        if has_ports != getattr(self, "_last_port_empty_has_ports", None):
+            self._last_port_empty_has_ports = has_ports
+            empty = getattr(self, "port_empty", None)
+            if empty is not None:
+                try:
+                    if not has_ports:
+                        empty.config(text="ポートなし")
+                        empty.grid()
+                    else:
+                        empty.grid_remove()
+                except (tk.TclError, AttributeError):
+                    pass
             try:
-                if not has_ports:
-                    empty.config(text="ポートなし")
-                    empty.grid()
-                else:
-                    empty.grid_remove()
+                self.refreshComPort.config(
+                    style="Accent.TButton" if not has_ports else "TButton"
+                )
             except (tk.TclError, AttributeError):
                 pass
-        try:
-            self.refreshComPort.config(
-                style="Accent.TButton" if not has_ports else "TButton"
-            )
-        except (tk.TclError, AttributeError):
-            pass
         chosen = str(self.com_port_name.get())
         actual = snapshot.port_name
         if snapshot.opened and chosen and actual and chosen != actual:
             messages.append(f"選択 {chosen} と実際 {actual} が異なります。")
         text = "\n".join(messages)
         self._set_label_text(self.com_port_notice, text)
-        try:
-            if text:
-                self.com_port_notice.grid()
-            else:
-                self.com_port_notice.grid_remove()
-        except (tk.TclError, AttributeError):
-            pass
+        show_notice = bool(text)
+        if show_notice != getattr(self, "_last_notice_visible", None):
+            self._last_notice_visible = show_notice
+            try:
+                if show_notice:
+                    self.com_port_notice.grid()
+                else:
+                    self.com_port_notice.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
 
     def _apply_connection_snapshot(self, snapshot: ConnectionSnapshot) -> None:
         """確認済み状態だけを GUI へ映し、同世代の STATUS では listener を作り直さない。"""
@@ -1078,11 +1109,15 @@ class SerialPanelMixin(ControllerPanelMixin):
             result = f"{snapshot.operation}…"
         elif snapshot.phase in {"restarting", "bootloader"} and snapshot.message:
             result = snapshot.message
-        self._set_label_text(getattr(self, "connection_result", None), result)
         result_label = getattr(self, "connection_result", None)
-        if result_label is not None:
+        self._set_label_text(result_label, result)
+        show_result = bool(result)
+        if result_label is not None and show_result != getattr(
+            self, "_last_connection_result_visible", None
+        ):
+            self._last_connection_result_visible = show_result
             try:
-                if result:
+                if show_result:
                     result_label.grid()
                 else:
                     result_label.grid_remove()
@@ -1106,12 +1141,12 @@ class SerialPanelMixin(ControllerPanelMixin):
         self._render_baud_summary()
 
     def _poll_connection_summary(self) -> None:
-        # 経過時間の表示だけを更新する。受信要求や transport の照会は行わない。
+        # 初期描画のみ行う。接続・実行状態の変化は _apply_connection_snapshot /
+        # _apply_runner_state からプッシュ反映されるため、500ms の無条件再構成は行わない。
         if getattr(self, "_closing", False):
             return
         self._render_connection_summary()
         self._refresh_connection_controls()
-        self._player_lamp_after = self.root.after(500, self._poll_connection_summary)
 
     def _cancel_player_lamp_patrol(self) -> None:
         after_id, self._player_lamp_after = self._player_lamp_after, None
