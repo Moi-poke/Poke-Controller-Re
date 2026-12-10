@@ -24,12 +24,34 @@ import numpy as np
 from loguru import logger
 from pokecon.domain.Camera import CAPTURE_SIZE
 from pokecon.domain.coordinates import fit_rect
+from pokecon.domain.preview.overlay_spec import (
+    BADGE_CHARSET as _BADGE_CHARSET,
+    BADGE_FACE as _BADGE_FACE,
+    BADGE_FONT_PX as _BADGE_FONT_PX,
+    BADGE_MIN_FONT_PX as _BADGE_MIN_FONT_PX,
+    BADGE_MIN_PAD as _BADGE_MIN_PAD,
+    BADGE_PAD_PX as _BADGE_PAD_PX,
+    BADGE_QUALITY as _BADGE_QUALITY,
+    BADGE_STROKE_WIDTH as _BADGE_STROKE_WIDTH,
+    BADGE_WEIGHT as _BADGE_WEIGHT,
+    GUIDE_COLOR as _GUIDE_COLOR,
+    GUIDE_STROKE_WIDTH as _GUIDE_STROKE_WIDTH,
+    INNER_STROKE_WIDTH as _INNER_STROKE_WIDTH,
+    KNOB_RADIUS_DIVISOR as _KNOB_RADIUS_DIVISOR,
+    LEFT_STICK_COLOR as _LEFT_STICK_COLOR,
+    OUTER_STROKE_WIDTH as _OUTER_STROKE_WIDTH,
+    RIGHT_STICK_COLOR as _RIGHT_STICK_COLOR,
+    RING_STROKE_WIDTH as _RING_STROKE_WIDTH,
+    WHITE_COLOR as _WHITE,
+    colorref_from_rgb as _colorref,  # noqa: F401
+)
 from pokecon.domain.preview_renderer import (
     BadgeState,
     ImgRectState,
     OverlayState,
     RectState,
     RenderResult,
+    SelfTestResult,
     StickState,
 )
 
@@ -70,35 +92,10 @@ _NULL_BRUSH_STOCK = 5
 _WINDOW_CLASS = "PokeConPreviewSurface"
 #: 子窓 DC が報告しうる色深度。扱うのは 32bpp だけで、他は警告して 32bpp で作る。
 _KNOWN_BIT_DEPTHS = (16, 24, 32)
-# ノブ半径は外周の 1/10（GuiAssets.py:980 の整数除算そのまま）。
-_KNOB_RADIUS_DIVISOR = 10
 # GDI のバウンディングボックスは右端と下端を含まないので extent は
 # right-left-1。Tk の box は包含端で right-left+1 描く。見た目を保つには +1 を
 # 渡す。認識枠の外面の capture 座標 +1.0 補正とは別の話なので両方足す。
 _EXTENT_COMPENSATION = 1
-# Tk は 4.5 / 2.5 の実数幅を受け付けるが CreatePen は整数。0.5px 以内の丸め
-# なのでここでは 4 と 2 を使う。
-_OUTER_STROKE_WIDTH = 4
-_INNER_STROKE_WIDTH = 2
-_GUIDE_STROKE_WIDTH = 1
-_RING_STROKE_WIDTH = 1
-# 3 バイトが同じなので、COLORREF でも Tk 内部形でも同じ値になる。
-_WHITE = 0x00FFFFFF
-# バッジ（プレビュー左上の状態表示）。文字サイズと余白は「表示面 1:1 で
-# 16 px / 4 px」と決めておき、バックバッファ（キャプチャ座標）へ描くとき
-# は表示倍率の逆数を掛けて大きくする。表示面が小さいほどキャプチャ座標での
-# 値は大きくなり、見えている大きさは変わらない。
-_BADGE_FACE = "Yu Gothic UI"
-_BADGE_WEIGHT = 700  # FW_BOLD
-_BADGE_CHARSET = 1  # DEFAULT_CHARSET
-_BADGE_QUALITY = 5  # CLEARTYPE_QUALITY
-_BADGE_FONT_PX = 16
-_BADGE_MIN_FONT_PX = 12
-_BADGE_PAD_PX = 4
-_BADGE_MIN_PAD = 2
-# Rectangle はペンで縁を引く。背景と同色のペンを選べば塗りだけになり、
-# BadgeState に「枠の色」を持たせる必要がなくなる。
-_BADGE_STROKE_WIDTH = 1
 # wingdi.h の TRANSPARENT。これを指定しないと文字の背後の塗りを取り除いて
 # しまい、背景矩形が文字ごと飛び出す。背景は DC の色ではなく自分で矩形で
 # 塗るので、SetBkMode は旧値を返すだけ。
@@ -109,24 +106,6 @@ _BKMODE_TRANSPARENT = 1
 _SELF_TEST_SENTINEL = 0x0000FF00
 # クラスはプロセスに 1 度だけ登録し、解放時も UnregisterClass しない（11節 5）。
 _CLASS_REGISTERED = False
-
-
-def _colorref(tk_color: int) -> int:
-    """Tk 内部の 0x00RRGGBB を Win32 COLORREF 0x00BBGGRR へ変換する。
-
-    Tk 側の色は左スティックが "cyan"、右スティックと範囲枠が "red"、認識枠の
-    外側が "white"、内側が `ImgRectState.color`。Tk と Win32 でバイト位置が逆
-    なので、境界で必ず変換する。
-    """
-    red = (tk_color >> 16) & 0xFF
-    green = (tk_color >> 8) & 0xFF
-    blue = tk_color & 0xFF
-    return (blue << 16) | (green << 8) | red
-
-
-_LEFT_STICK_COLOR = _colorref(0x00FFFF)
-_RIGHT_STICK_COLOR = _colorref(0xFF0000)
-_GUIDE_COLOR = _RIGHT_STICK_COLOR
 
 
 def _dib_channels(colorref: int) -> tuple[int, int, int, int]:
@@ -157,15 +136,6 @@ class DibSection:
 
     hbitmap: int
     bits_address: int
-
-
-@dataclass(frozen=True, slots=True)
-class SelfTestResult:
-    """起動時 1 回の自己検査の結果。``clip_box`` 未取得なら空ボックスのまま。"""
-
-    outcome: str  # "not_run" | "sentinel_matched" | "wrong_color" | "covered"
-    fully_occluded: bool
-    clip_box: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 class GdiSurfaceApi(Protocol):

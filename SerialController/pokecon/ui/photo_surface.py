@@ -12,8 +12,7 @@ from __future__ import annotations
 import time
 import tkinter as tk
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 import cv2
 import numpy as np
@@ -21,11 +20,17 @@ from PIL import Image, ImageTk
 from loguru import logger
 from pokecon.domain.Camera import CAPTURE_SIZE
 from pokecon.domain.coordinates import fit_rect
+from pokecon.domain.preview.overlay_spec import (
+    BADGE_FACE,
+    BADGE_PAD_PX as _BADGE_PAD,
+    hex_from_colorref as _color_hex,
+)
 from pokecon.domain.preview_renderer import (
     TK_COLORREF,
     BadgeState,
     OverlayState,
     RenderResult,
+    SelfTestResult,
 )
 
 # The reverse of the single authored table, derived rather than written out
@@ -47,8 +52,7 @@ CANVAS_BACKGROUND = "black"
 #: 背景の箱は文字を測ってから作ると必ず文字より上に来てしまう。
 #: Tk は作成した順に描くので、箱を先に空で作り、測れた位置へ後から移す。
 _BADGE_MARGIN = 4
-_BADGE_PAD = 4
-_BADGE_FONT: Final[tuple[str, int, str]] = ("Yu Gothic UI", 11, "bold")
+_BADGE_FONT: Final[tuple[str, int, str]] = (BADGE_FACE, 11, "bold")
 
 #: host の束縛のうち Canvas へ転送してよい種類。ポインタとキーだけであり、
 #: Tk が host 自身に擎げる構造・hover・focus 系は名指ししない。除外表は
@@ -61,20 +65,6 @@ _FORWARDABLE_KINDS: Final[tuple[str, ...]] = (
     "Key",
     "KeyRelease",
 )
-
-
-def _color_hex(colorref: int) -> str:
-    """Win32 ``COLORREF`` (0x00BBGGRR) を Tk の ``#RRGGBB`` へ変換する。
-
-    バイト位置が逆なので、そのまま hex にすると赤と青が入れ替わる
-    （0x00303030 はどちらでも同じ灰だが、赤系の色では目に見える）。
-    ``TK_COLORREF`` と同じ境界の逆向き処理で、名前表に無い色（バッジの
-    背景色など）にも使える。
-    """
-    red = colorref & 0xFF
-    green = (colorref >> 8) & 0xFF
-    blue = (colorref >> 16) & 0xFF
-    return f"#{red:02X}{green:02X}{blue:02X}"
 
 
 def _is_forwardable(sequence: str) -> bool:
@@ -93,24 +83,6 @@ def _is_forwardable(sequence: str) -> bool:
         return False
     tokens = sequence.strip("<>").split("-")
     return any(token in _FORWARDABLE_KINDS for token in tokens)
-
-
-@dataclass(frozen=True, slots=True)
-class SelfTestResult:
-    """起動時 1 回の自己検査の結果。
-
-    ``fully_occluded`` は「プレビューの 1 ピクセルも画面に出ていない」を意味する。
-    ``not_run``（未接続）では判定不能なので ``None`` を返す。core 側から import
-    しないのは、非 Windows で動くこの面が Win32 モジュールを巻き込まないため
-    （``GuiAssets.py:305`` が遅延 import と同じ理由でそうしている）。
-
-    GDI 面の ``SelfTestResult`` とは値域が違う。GDI 側は ``covered`` を持つが、
-    この面は DC が無いためオクルージョンを測れず、``visible`` で終わる。
-    """
-
-    outcome: Literal["not_run", "not_mapped", "empty_box", "visible"]
-    fully_occluded: bool | None
-    clip_box: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 class PhotoImageSurface:

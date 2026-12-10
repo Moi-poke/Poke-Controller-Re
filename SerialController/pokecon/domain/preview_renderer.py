@@ -35,6 +35,18 @@ TK_COLORREF: Final[dict[str, int]] = {
 
 
 @dataclass(frozen=True, slots=True)
+class SelfTestResult:
+    """起動時 1 回の自己検査の結果（GDI / SDL / Photo 共通）。
+
+    ``fully_occluded`` は判定不能な未接続時のみ ``None``。
+    """
+
+    outcome: str
+    fully_occluded: bool | None = False
+    clip_box: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+
+@dataclass(frozen=True, slots=True)
 class RenderResult:
     """1 回の描画操作の結果。例外にしないので mainloop は生き残る。"""
 
@@ -156,6 +168,16 @@ class VideoRenderer(Protocol):
 #: 旧名。既存の import（``GuiAssets`` / 各面 / テスト）を壊さないための別名で、
 #: 契約は 1 つしかない。新規コードは ``VideoRenderer`` を使う。
 PreviewRenderer = VideoRenderer
+
+
+@runtime_checkable
+class InspectableVideoRenderer(VideoRenderer, Protocol):
+    """接続状態と自己検査結果を照会できる ``VideoRenderer`` 拡張契約。"""
+
+    @property
+    def attached(self) -> bool: ...
+
+    def self_test(self) -> SelfTestResult: ...
 
 
 @dataclass(frozen=True, slots=True)

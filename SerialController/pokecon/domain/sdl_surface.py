@@ -29,7 +29,6 @@ import ctypes
 import ctypes.util
 import os
 import time
-from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 import cv2
@@ -37,12 +36,25 @@ import numpy as np
 from loguru import logger
 from pokecon.domain.Camera import CAPTURE_SIZE
 from pokecon.domain.coordinates import fit_rect
+from pokecon.domain.preview.overlay_spec import (
+    BADGE_FONT_PX as _BADGE_FONT_PX,
+    BADGE_PAD_PX as _BADGE_PAD_PX,
+    GUIDE_COLOR as _GUIDE_COLOR,
+    INNER_STROKE_WIDTH as _INNER_STROKE_PX,
+    KNOB_RADIUS_DIVISOR as _KNOB_RADIUS_DIVISOR,
+    LEFT_STICK_COLOR as _LEFT_COLOR,
+    OUTER_STROKE_WIDTH as _OUTER_STROKE_PX,
+    RIGHT_STICK_COLOR as _RIGHT_COLOR,
+    WHITE_COLOR as _WHITE,
+    rgba_from_colorref as _rgba,
+)
 from pokecon.domain.preview_renderer import (
     BadgeState,
     ImgRectState,
     OverlayState,
     RectState,
     RenderResult,
+    SelfTestResult,
     StickState,
 )
 
@@ -82,26 +94,11 @@ _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
 _CHILD_CLASS = "STATIC"
 
-# オーバーレイの色。COLORREF (0x00BBGGRR) で持つ（GDI 面と同じ値）。
-_LEFT_COLOR = 0x00FFFF00  # cyan
-_RIGHT_COLOR = 0x000000FF  # red
-_GUIDE_COLOR = _RIGHT_COLOR
-_WHITE = 0x00FFFFFF
-_KNOB_RADIUS_DIVISOR = 10
-_OUTER_STROKE_PX = 4
-_INNER_STROKE_PX = 2
-_GUIDE_STROKE_PX = 1
-_RING_STROKE_PX = 1
 #: 円を近似する折れ線の本数。表示面で直径 100px 程度なら継ぎ目が見えない。
 _CIRCLE_SEGMENTS = 64
 #: 範囲枠の破線（装置座標 px）。Tk の破線に近い見た目にする。
 _DASH_PX = 4
 
-# バッジ（左上の状態表示）は装置座標で「文字 16px・余白 4px」に固定する。
-# GDI 面はキャプチャ座標へ描いてから拡大縮小されるので逆数倍していたが、
-# こちらは最初から装置座標に描くのでその換算が要らない。
-_BADGE_FONT_PX = 16
-_BADGE_PAD_PX = 4
 _BADGE_FONT_CANDIDATES: Final[tuple[str, ...]] = (
     "C:/Windows/Fonts/YuGothB.ttc",
     "C:/Windows/Fonts/meiryob.ttc",
@@ -116,16 +113,6 @@ _BADGE_CACHE_SIZE = 4
 
 #: SDL2 の実体を明示したいときの環境変数（同梱物を使わない配布向け）。
 _SDL_LIB_ENV = "POKECON_SDL2_LIB"
-
-
-# ---------------------------------------------------------------------------
-# 小さな変換
-# ---------------------------------------------------------------------------
-
-
-def _rgba(colorref: int) -> tuple[int, int, int, int]:
-    """COLORREF (0x00BBGGRR) を SDL の (r, g, b, a) へ。バイト位置が逆なので必須。"""
-    return (colorref & 0xFF, (colorref >> 8) & 0xFF, (colorref >> 16) & 0xFF, 0xFF)
 
 
 def _sdl_library_candidates() -> list[str]:
@@ -687,15 +674,6 @@ class CtypesSdlApi:
 # ---------------------------------------------------------------------------
 # 面の本体
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class SelfTestResult:
-    """起動時の自己検査。GDI 面と同じ形にしておく（呼び出し側が共通で読む）。"""
-
-    outcome: str  # "not_run" | "renderer_ready" | "no_renderer"
-    fully_occluded: bool | None = False
-    clip_box: tuple[int, int, int, int] = (0, 0, 0, 0)
 
 
 def _font(px: int) -> Any:
