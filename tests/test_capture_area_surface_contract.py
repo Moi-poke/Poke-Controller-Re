@@ -65,13 +65,15 @@ from gdi_present_doubles import (
     stick_release,
 )
 from gdi_source_readers import (
-    GUI_ASSETS_SOURCE,
+    GUI_ASSETS_SOURCES,
     WINDOW_SOURCE,
     assigned_attribute_names,
     attribute_attr_names,
     call_attr_names,
+    capture_area_class_node,
     class_method,
     class_node,
+    combined_module_tree,
     dotted_name,
     module_tree,
     referenced_names,
@@ -108,7 +110,7 @@ def _capture_area_class() -> Any:
 
 
 def _capture_area_node() -> ast.ClassDef:
-    return class_node(module_tree(GUI_ASSETS_SOURCE), "CaptureArea")
+    return capture_area_class_node()
 
 
 def _bind_sequences_in(node: ast.AST) -> list[str]:
@@ -205,7 +207,7 @@ def test_capture_area_class_body_issues_no_tk_canvas_calls() -> None:
     # The remaining canvas user is the non-Windows fallback renderer, not a
     # second class in GuiAssets.py.
     assert not (
-        attribute_attr_names(module_tree(GUI_ASSETS_SOURCE)) & CANVAS_ITEM_API
+        attribute_attr_names(combined_module_tree(GUI_ASSETS_SOURCES)) & CANVAS_ITEM_API
     ), "GuiAssets.py still touches the canvas API outside CaptureArea"
     assert attribute_attr_names(module_tree(PHOTO_SURFACE_SOURCE)) & CANVAS_ITEM_API, (
         "no file in the tree uses a canvas, so the class-scoped assertion above "

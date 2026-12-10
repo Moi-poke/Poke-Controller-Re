@@ -27,6 +27,10 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 SERIAL_CONTROLLER = _REPO_ROOT / "SerialController"
 GUI_ASSETS_SOURCE = SERIAL_CONTROLLER / "pokecon" / "ui" / "GuiAssets.py"
+GUI_ASSETS_SOURCES: tuple[Path, ...] = (
+    GUI_ASSETS_SOURCE,
+    *sorted((SERIAL_CONTROLLER / "pokecon" / "ui" / "preview").glob("*.py")),
+)
 WINDOW_SOURCE = SERIAL_CONTROLLER / "pokecon" / "app" / "Window.py"
 HARNESS_SOURCE = _REPO_ROOT / "tests" / "preview_fps_support.py"
 HARNESS_SOURCES: tuple[Path, ...] = (
@@ -51,6 +55,26 @@ def combined_module_tree(paths: tuple[Path, ...]) -> ast.Module:
             ast.increment_lineno(tree, offset)
         body.extend(tree.body)
     return ast.Module(body=body, type_ignores=[])
+
+
+def capture_area_class_node() -> ast.ClassDef:
+    """Merged ``ClassDef`` for ``CaptureArea`` plus its preview mixins."""
+    tree = combined_module_tree(GUI_ASSETS_SOURCES)
+    primary = class_node(tree, "CaptureArea")
+    merged_body = list(primary.body)
+    for mixin_name in ("PreviewStickControllerMixin", "PreviewOverlayToolsMixin"):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and node.name == mixin_name:
+                merged_body.extend(node.body)
+                break
+    return ast.ClassDef(
+        name=primary.name,
+        bases=list(primary.bases),
+        keywords=list(primary.keywords),
+        body=merged_body,
+        decorator_list=list(primary.decorator_list),
+        type_params=list(getattr(primary, "type_params", [])),
+    )
 
 
 def class_node(tree: ast.Module, name: str) -> ast.ClassDef:

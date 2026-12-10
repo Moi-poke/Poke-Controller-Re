@@ -52,10 +52,8 @@ from gdi_present_doubles import (
     bare_capture_area,
 )
 from gdi_source_readers import (
-    GUI_ASSETS_SOURCE,
+    capture_area_class_node,
     class_method,
-    class_node,
-    module_tree,
     referenced_names,
 )
 
@@ -284,7 +282,7 @@ def _range_area(save_result: bool | None) -> Any:
 
 
 def _capture_area_node() -> ast.ClassDef:
-    return class_node(module_tree(GUI_ASSETS_SOURCE), "CaptureArea")
+    return capture_area_class_node()
 
 
 def _class_method_names(node: ast.ClassDef) -> set[str]:

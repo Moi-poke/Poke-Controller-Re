@@ -16,6 +16,7 @@ import re
 import subprocess
 import tkinter as tk
 import tkinter.ttk as ttk
+from tkinter.scrolledtext import ScrolledText
 from typing import Any
 
 from loguru import logger
@@ -183,3 +184,10 @@ def openDirectory(directory: str, os_name: str) -> None:
         subprocess.run(["open", directory])
     else:
         subprocess.run(["xdg-open", directory])
+
+
+class MyScrolledText(ScrolledText):
+    """flush を持つ ScrolledText（標準出力のリダイレクト先用）。"""
+
+    def flush(self) -> None:
+        pass

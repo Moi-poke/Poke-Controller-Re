@@ -326,13 +326,11 @@ def _factory_call_in_init() -> ast.Call:
     not silently make this contract vacuous.
     """
     from gdi_source_readers import (
-        GUI_ASSETS_SOURCE,
+        capture_area_class_node,
         class_method,
-        class_node,
-        module_tree,
     )
 
-    capture = class_node(module_tree(GUI_ASSETS_SOURCE), "CaptureArea")
+    capture = capture_area_class_node()
     calls: list[ast.Call] = []
     for method in ("__init__", "_attach_preview_surface"):
         calls.extend(
