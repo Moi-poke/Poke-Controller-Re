@@ -522,3 +522,15 @@ def test_filter_bad_mode_fails(server: str) -> None:
         },
     )
     assert data["ok"] is False
+
+
+def test_empty_host_header_rejected(server: str) -> None:
+    """Host ヘッダが空の要求は 403 で断ること。"""
+    import socket
+
+    host, port_s = server.rsplit(":", 1)
+    raw = b"GET /list HTTP/1.1\r\nHost: \r\nConnection: close\r\n\r\n"
+    with socket.create_connection((host, int(port_s)), timeout=5) as sock:
+        sock.sendall(raw)
+        resp = sock.recv(4096)
+    assert resp.startswith(b"HTTP/1.0 403") or resp.startswith(b"HTTP/1.1 403")

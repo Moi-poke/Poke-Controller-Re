@@ -797,7 +797,8 @@
         var first = made[0];
         var last = made[made.length - 1];
         var anchor =
-          selected && !selected.isShadow && !selected.isShadow() &&
+          selected &&
+          (typeof selected.isShadow !== "function" || !selected.isShadow()) &&
           typeof selected.getNextBlock === "function" &&
           (selected.previousConnection || selected.nextConnection) &&
           !selected.outputConnection &&

@@ -2289,17 +2289,23 @@ button.run:hover { background: #17793a; }
   }
   function liveApply(req) {
     var ops = (req && req.ops) || [];
-    for (var i = 0; i < ops.length; i++) {
-      var op = ops[i];
-      var b = ws.getBlockById(op.blockId);
-      if (!b) { return 'ブロックが見つかりません: ' + op.blockId; }
-      try {
-        b.setFieldValue(op.value, op.field);
-      } catch (e) {
-        return 'フィールドを変更できません: ' + op.field;
+    var hasGroup = !!(Blockly.Events && typeof Blockly.Events.setGroup === 'function');
+    if (hasGroup) { Blockly.Events.setGroup(true); }
+    try {
+      for (var i = 0; i < ops.length; i++) {
+        var op = ops[i];
+        var b = ws.getBlockById(op.blockId);
+        if (!b) { return 'ブロックが見つかりません: ' + op.blockId; }
+        try {
+          b.setFieldValue(op.value, op.field);
+        } catch (e) {
+          return 'フィールドを変更できません: ' + op.field;
+        }
       }
+      return '';
+    } finally {
+      if (hasGroup) { Blockly.Events.setGroup(false); }
     }
-    return '';
   }
   function liveLoadWorkspace(state) {
     if (!state || typeof state !== 'object') { return 'workspace がありません'; }
@@ -2315,11 +2321,16 @@ button.run:hover { background: #17793a; }
     } catch (e) {
       return 'workspace を読み込めません: ' + String((e && e.message) || e);
     }
+    if (E && E.syncOrphans) { E.syncOrphans(ws); }
     if (E && E.refreshTemplateFields) { E.refreshTemplateFields(ws); }
     try { if (typeof ws.scroll === 'function') { ws.scroll(x, y); } } catch (e) { /* 続ける */ }
     try { if (typeof ws.setScale === 'function') { ws.setScale(scale); } } catch (e) { /* 続ける */ }
     // 構造変更は読み込み直しのため、既存の元に戻す履歴とは混ぜない。
     try { if (typeof ws.clearUndo === 'function') { ws.clearUndo(); } } catch (e) { /* 続ける */ }
+    checkDirty();
+    saveDraftSoon();
+    renderPreview();
+    refreshProblems();
     return '';
   }
   function livePoll() {
@@ -2328,8 +2339,7 @@ button.run:hover { background: #17793a; }
     if (Blockly.Gesture && Blockly.Gesture.inProgress && Blockly.Gesture.inProgress()) { return; }
     if (Blockly.WidgetDiv && Blockly.WidgetDiv.isVisible && Blockly.WidgetDiv.isVisible()) { return; }
     live.busy = true;
-    fetch('./live/next?client=' + encodeURIComponent(live.client))
-      .then(function (r) { return r.json(); })
+    livePost('./live/next', { client: live.client })
       .then(function (j) {
         if (!j || !j.ok) { return; }
         if (j.leased === false) { live.leased = false; return; }
@@ -3077,7 +3087,9 @@ button.run:hover { background: #17793a; }
     var el = document.getElementById('capfiltratio');
     if (el) { el.textContent = s; }
   }
+  var capFiltSeq = 0;
   function capFilt() {
+    var seq = ++capFiltSeq;
     if (document.getElementById('capmodal').style.display === 'none') { return; }
     var imgEl = document.getElementById('capfiltimg');
     var p = capFiltParams();
@@ -3113,6 +3125,7 @@ button.run:hover { background: #17793a; }
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }).then(function (r) { return r.json(); }).then(function (j) {
+      if (seq !== capFiltSeq) { return; }
       if (document.getElementById('capmodal').style.display === 'none') { return; }
       if (!j || !j.ok) {
         if (imgEl) { imgEl.style.display = 'none'; }
@@ -3126,6 +3139,7 @@ button.run:hover { background: #17793a; }
       var ratio = parseFloat(j.ratio);
       capFiltSetRatio(isNaN(ratio) ? (j.message || '') : '割合 ' + (ratio * 100).toFixed(1) + '%');
     }).catch(function (e) {
+      if (seq !== capFiltSeq) { return; }
       if (imgEl) { imgEl.style.display = 'none'; }
       capFiltSetRatio('表示できません: ' + e);
     });

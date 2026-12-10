@@ -44,7 +44,7 @@
 
 ## AIからのライブ編集
 
-開いたままのワークスペースへ、AI の変更をマウス操作なしで適用できる。編集画面が約0.4秒ごとに `GET /live/next` を引き、`Blockly` の API でフィールドを変える。入力イベントは使わない。
+開いたままのワークスペースへ、AI の変更をマウス操作なしで適用できる。編集画面が約0.4秒ごとに `POST /live/next` を引き、`Blockly` の API でフィールドを変える。入力イベントは使わない。
 
 - `GET /live/state` で現在の `revision` と workspace、`POST /live/patch` で操作と `baseRevision` を渡す。CLI は `live status` / `live patch` である。
 - 適用するのは、画面の現在の版が `baseRevision` と一致するときだけである。人が先に編集していれば `conflict` を返し、何も変えない。

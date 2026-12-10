@@ -48,10 +48,10 @@ class BlocklyWorkspaceRoutesMixin:
         """
         ed = _ed()
         port = self.server.server_address[1]
-        host = str(self.headers.get("Host", "") or "")
+        host = str(self.headers.get("Host", "") or "").strip()
         name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
         reason = ""
-        if host and name.lower() not in self._LOCAL_HOSTS:
+        if not host or name.lower() not in self._LOCAL_HOSTS:
             reason = "Host が違います"
         if is_post and not reason:
             origin = self.headers.get("Origin")

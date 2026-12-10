@@ -406,7 +406,6 @@ class _Handler(
             "/templates": self._handle_templates,
             "/run/state": self._handle_run_state,
             "/live/state": self._handle_live_state,
-            "/live/next": self._handle_live_next,
             "/frame": self._handle_frame,
             "/template_image": self._handle_template_image,
         }
@@ -430,6 +429,7 @@ class _Handler(
                 self._stop_record()
             return
         routes: dict[str, tuple[int, Any]] = {
+            "/live/next": (MAX_BODY_BYTES, self._live_next),
             "/live/snapshot": (MAX_BODY_BYTES, self._live_snapshot),
             "/live/result": (MAX_BODY_BYTES, self._live_result),
             "/live/patch": (MAX_BODY_BYTES, self._live_patch),
@@ -585,11 +585,12 @@ def open_blockly_editor(
         print("実行中はBlocklyエディタを開けません")
         tkmsg.showwarning("Blockly", "実行中はBlocklyエディタを開けません", parent=root)
         return
-    global _GET_FRAME
+    global _GET_FRAME, _server, _thread
+    if _server is not None:
+        _stop_server()
     _GET_FRAME = get_frame
     _set_run_host(run_host)
     _set_record_blocked(record_blocked)
-    global _server, _thread
     _server = _bind_server()
     port = _server.server_address[1]
     _thread = threading.Thread(target=_server.serve_forever, daemon=True)

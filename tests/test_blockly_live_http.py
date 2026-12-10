@@ -203,7 +203,7 @@ def _snapshot(
 def _wait_request(host: str, client: str, timeout: float = 3.0) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        payload = get(host, f"/live/next?client={client}")
+        payload = post(host, "/live/next", {"client": client})
         if payload.get("ok") and payload.get("request"):
             return payload["request"]
         time.sleep(0.02)
@@ -214,7 +214,7 @@ def test_live_patch_flow(live_server: tuple[str, Path]) -> None:
     host, _ = live_server
     workspace = _workspace(Path(WindowUtils.APP_DIR))
     assert _snapshot(host, "browser", workspace, "rev1")["leased"] is True
-    assert get(host, "/live/next?client=browser")["request"] is None
+    assert post(host, "/live/next", {"client": "browser"})["request"] is None
     result: dict[str, Any] = {}
 
     def run_patch() -> None:
@@ -445,4 +445,15 @@ def test_second_tab_does_not_lease(live_server: tuple[str, Path]) -> None:
     second = _snapshot(host, "tab-b", workspace, "rev1")
     assert first["leased"] is True
     assert second["leased"] is False
-    assert get(host, "/live/next?client=tab-b")["leased"] is False
+    assert post(host, "/live/next", {"client": "tab-b"})["leased"] is False
+
+
+def test_live_next_rejects_get(live_server: tuple[str, Path]) -> None:
+    """GET /live/next は受け付けず、副作用のあるリース取得を POST のみに限る。"""
+    import urllib.error
+    import urllib.request
+
+    host, _ = live_server
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        urllib.request.urlopen(f"http://{host}/live/next?client=tab-a", timeout=5)
+    assert exc.value.code == 404

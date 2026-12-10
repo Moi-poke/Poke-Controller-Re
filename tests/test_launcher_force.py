@@ -166,3 +166,32 @@ def test_duplicate_preserves_settings_bytes(monkeypatch, tmp_path: Path) -> None
     assert (tmp_path / "settings.backup.ini").read_bytes() == body
     assert source.read_bytes() == body
     assert "backup を作成しました" in status["text"]
+
+
+def test_on_start_passes_force_after_duplicate_confirm(monkeypatch) -> None:
+    """二重起動確認ダイアログで OK を押した後、launch(..., force=True) で起動すること。"""
+    from types import SimpleNamespace
+
+    calls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(launcher, "running_pid", lambda profile: 4321)
+    monkeypatch.setattr(launcher.tkmsg, "askokcancel", lambda *a, **k: True)
+
+    def fake_launch(profile: str, force: bool = False) -> int:
+        calls.append((profile, force))
+        return 9876
+
+    monkeypatch.setattr(launcher, "launch", fake_launch)
+    window = SimpleNamespace(
+        selected_profile=lambda: "switch1",
+        start_button=SimpleNamespace(configure=lambda **kw: None),
+        status=SimpleNamespace(config=lambda **kw: None),
+        master=SimpleNamespace(
+            update_idletasks=lambda: None,
+            after=lambda *a, **k: None,
+            destroy=lambda: None,
+        ),
+    )
+
+    launcher.LauncherWindow.on_start(window)
+
+    assert calls == [("switch1", True)]

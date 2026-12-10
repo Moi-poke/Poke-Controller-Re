@@ -348,22 +348,6 @@ def install_zip(
                     f"（{', '.join(missing)}）。導入してよいですか。"
                 ),
             )
-        deps_result: InstallResult | None = None
-        if missing and allow_install_deps:
-            deps_result = install_dependencies(list(missing), allow_install_deps=True)
-            if deps_result.status != "installed":
-                return InstallResult(
-                    status="failed",
-                    manifest=manifest,
-                    warnings=list(report.warnings),
-                    missing=list(missing),
-                    installed_deps=[],
-                    deps_stdout=deps_result.deps_stdout,
-                    deps_stderr=deps_result.deps_stderr,
-                    message=(
-                        f"{manifest.name} の依存を導入できません: {deps_result.message}"
-                    ),
-                )
         old = read_record(app, manifest.name)
         if old is not None and not allow_overwrite:
             if old.version == manifest.version:
@@ -405,6 +389,22 @@ def install_zip(
                     message=(
                         f"既存のファイルと衝突します: {', '.join(collisions)}"
                         "（手動で退避してから導入してください）"
+                    ),
+                )
+        deps_result: InstallResult | None = None
+        if missing and allow_install_deps:
+            deps_result = install_dependencies(list(missing), allow_install_deps=True)
+            if deps_result.status != "installed":
+                return InstallResult(
+                    status="failed",
+                    manifest=manifest,
+                    warnings=list(report.warnings),
+                    missing=list(missing),
+                    installed_deps=[],
+                    deps_stdout=deps_result.deps_stdout,
+                    deps_stderr=deps_result.deps_stderr,
+                    message=(
+                        f"{manifest.name} の依存を導入できません: {deps_result.message}"
                     ),
                 )
         stamp = (

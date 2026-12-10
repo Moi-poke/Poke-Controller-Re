@@ -139,30 +139,12 @@ def list_profiles() -> list[str]:
 
 
 def sanitize_profile(name: Any) -> str:
-    """Settings.GuiSettings と同じ規則で正規化する。
+    """domain.config.sanitize_profile と同じ規則で正規化する。"""
+    if APP_DIR not in sys.path:
+        sys.path.insert(0, APP_DIR)
+    from pokecon.domain.config import sanitize_profile as _domain_sanitize_profile
 
-    本体側と規則がずれると、ランチャーが作ったファイルを Window.py が
-    別名だと判断して読み込めなくなる。可能なら本体の実装を借りる。
-    """
-    try:
-        if APP_DIR not in sys.path:
-            sys.path.insert(0, APP_DIR)
-        from pokecon.app.Settings import GuiSettings
-
-        return GuiSettings.sanitize_profile(name)
-    except Exception:
-        # Settings.py を読めない場合でも最低限そろえる
-        import hashlib
-        import re
-
-        if not name:
-            return ""
-        cleaned = re.sub(r"[^0-9A-Za-z_-]", "_", str(name)).strip("_")
-        cleaned = re.sub(r"_+", "_", cleaned)
-        if not cleaned:
-            digest = hashlib.md5(str(name).encode("utf-8")).hexdigest()
-            cleaned = "p" + digest[:8]
-        return cleaned[:32]
+    return _domain_sanitize_profile(name)
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +607,7 @@ class LauncherWindow(ttk.Frame):
         self.status.config(text=f"{label} を起動しています...")
         self.master.update_idletasks()
         try:
-            new_pid = launch(profile)
+            new_pid = launch(profile, force=bool(pid))
         except LaunchError as error:
             self.start_button.configure(state="normal")
             self.status.config(text=f"{label} の起動に失敗しました。")

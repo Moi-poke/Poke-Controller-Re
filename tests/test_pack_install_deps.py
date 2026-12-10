@@ -139,3 +139,18 @@ def test_approved_install_zip_runs_pip_then_installs(tmp_path: Path) -> None:
     rec = script_pack.read_record(app, "my-pack")
     assert rec is not None
     assert "somelib_xyz_unknown_aaa" in rec.dependencies
+
+
+def test_install_zip_skips_pip_when_collision_or_overwrite_rejected(
+    tmp_path: Path,
+) -> None:
+    """ファイル衝突や上書き未承認の段階で止まり、pip install を実行しないこと。"""
+    zip_path = _make_zip_with_dep(tmp_path / "pack")
+    app = tmp_path / "app"
+    target = app / "Commands" / "PythonCommands" / "MyPack.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("# existing\n", encoding="utf-8")
+    with patch.object(script_pack, "install_dependencies", autospec=True) as mock_deps:
+        res = script_pack.install_zip(app, zip_path, allow_install_deps=True)
+        assert res.status == "failed"
+        mock_deps.assert_not_called()

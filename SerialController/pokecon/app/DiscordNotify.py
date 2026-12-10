@@ -41,7 +41,11 @@ class Discord_Notify:
         else:
             self.camera = camera
             self.use_camera = True
-        self.config_file = config_file
+        self.config_file = (
+            config_file
+            if os.path.isabs(config_file)
+            else os.path.join(BASE_DIR, config_file)
+        )
         self.webhooks = self.load_config()
 
     def camera_to_byte(self) -> bytes:
@@ -177,7 +181,7 @@ class Discord_Notify:
             # 起動を速くするため requests は送信時まで読まない。
             import requests
 
-            response = requests.post(url, data=data, files=files)
+            response = requests.post(url, data=data, files=files, timeout=10)
             status_code = response.status_code
             if 200 <= status_code < 300:
                 print(f"{self.webhooks[index]['name']}にメッセージを送信しました。")
@@ -290,6 +294,16 @@ class WebhookGUI:
         )
         self.delete_button.pack(pady=10)
 
+    def _selected_index(self) -> int | None:
+        if not self.webhook.webhooks:
+            return None
+        current = self.selected_webhook.get()
+        try:
+            idx = self.webhook_options.index(current)
+        except ValueError:
+            return None
+        return idx if 0 <= idx < len(self.webhook.webhooks) else None
+
     def send_webhook(self) -> None:
         """
         Webhookを選択してメッセージ送信
@@ -297,7 +311,10 @@ class WebhookGUI:
         Returns:
             None
         """
-        selected_index = self.webhook_options.index(self.selected_webhook.get())
+        selected_index = self._selected_index()
+        if selected_index is None:
+            messagebox.showwarning("未選択", "Webhookが登録されていません。")
+            return
         content = "こんにちは、Discord！"
         self.webhook.send_message(selected_index, content)
         messagebox.showinfo("成功", "メッセージが送信されました！")
@@ -318,7 +335,10 @@ class WebhookGUI:
         """
         Webhookを更新
         """
-        selected_index = self.webhook_options.index(self.selected_webhook.get())
+        selected_index = self._selected_index()
+        if selected_index is None:
+            messagebox.showwarning("未選択", "Webhookが登録されていません。")
+            return
         name = simpledialog.askstring("Webhookの名前", "新しい名前を入力してください:")
         url = simpledialog.askstring("WebhookのURL", "新しいURLを入力してください:")
         if name and url:
@@ -329,7 +349,10 @@ class WebhookGUI:
         """
         Webhookを削除
         """
-        selected_index = self.webhook_options.index(self.selected_webhook.get())
+        selected_index = self._selected_index()
+        if selected_index is None:
+            messagebox.showwarning("未選択", "Webhookが登録されていません。")
+            return
 
         # 削除確認ダイアログを表示
         result = messagebox.askyesno("確認", "本当に削除しますか?")

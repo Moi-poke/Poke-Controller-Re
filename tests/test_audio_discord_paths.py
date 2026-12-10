@@ -335,3 +335,46 @@ def test_discord_image_returns_false_on_error(
     cmd.__post_init__()
 
     assert cmd.discord_image("shot") is False
+
+
+def test_discord_notify_resolves_base_dir_and_sets_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+    from types import SimpleNamespace
+
+    from pokecon.app import DiscordNotify
+
+    monkeypatch.setattr(DiscordNotify, "BASE_DIR", str(tmp_path))
+    notify = DiscordNotify.Discord_Notify()
+    assert notify.config_file == os.path.join(str(tmp_path), "discord.yml")
+
+    notify.webhooks = [{"name": "alerts", "url": "https://example.invalid/hook"}]
+    captured: dict[str, Any] = {}
+
+    class FakeRequests:
+        @staticmethod
+        def post(url: str, **kwargs: Any) -> Any:
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+            return SimpleNamespace(status_code=204)
+
+    import sys
+
+    monkeypatch.setitem(sys.modules, "requests", FakeRequests)
+    notify.send_message(0, "hello", without_image=True)
+    assert captured["url"] == "https://example.invalid/hook"
+    assert captured["kwargs"].get("timeout") == 10
+
+
+def test_webhook_gui_empty_webhooks_guard() -> None:
+    from types import SimpleNamespace
+
+    from pokecon.app.DiscordNotify import WebhookGUI
+
+    gui = SimpleNamespace(
+        webhook=SimpleNamespace(webhooks=[]),
+        webhook_options=[""],
+        selected_webhook=SimpleNamespace(get=lambda: ""),
+    )
+    assert WebhookGUI._selected_index(gui) is None  # type: ignore[arg-type]

@@ -56,10 +56,9 @@ class BlocklyLiveRoutesMixin:
             },
         )
 
-    def _handle_live_next(self) -> None:
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        client = query.get("client", [""])[0]
-        if not client:
+    def _live_next(self, payload: dict[str, Any]) -> None:
+        client = payload.get("client")
+        if not isinstance(client, str) or not client:
             self._reply(False, "client がありません")
             return
         self._reply(True, "", _ed()._LIVE.next_request(client))
