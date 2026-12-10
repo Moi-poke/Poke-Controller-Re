@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from pokecon.domain.imu_constants import GYRO_RAD_TO_RAW as _GYRO_RAD_TO_RAW
+
 # 通常運用では使わない入力源。デバッグ時だけ選べる。
 DEBUG_SOURCES = frozenset({"sine", "step", "rest", "manual"})
 
@@ -57,9 +59,6 @@ CURRENT_INVERT_LABEL = "設定値のまま"
 
 # ジャイロ出力倍率のプリセット（実機比較用）。
 SCALE_PRESETS: tuple[str, ...] = ("1.0", "0.5", "0.25", "0.125", "0.0625")
-
-# rad/s → Switch ジャイロ raw。1rad/s = 57.2958dps / 0.06103dps/LSB。
-_GYRO_RAD_TO_RAW = 57.29577951308232 / 0.06103
 
 # 送出中に毎サンプル読む加工値。
 # (倍率, 不感帯raw, 加速度符号, ジャイロ符号, HIDバイアスraw, HID軸別倍率)

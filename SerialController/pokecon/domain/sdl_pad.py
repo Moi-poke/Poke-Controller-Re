@@ -41,12 +41,17 @@ import time
 from numbers import Integral, Real
 from typing import Any
 
-from loguru import logger
-from pokecon.domain.xinput import MAX_PADS, PadState, pressed_names
-
-# SDL初期化に失敗したときの再試行間隔(秒)。一度の失敗を永久に
-# 引きずると、以降ずっと「ゲームパッドが見つかりません」になる。
-ENSURE_RETRY_S = 2.0
+from pokecon.domain.pad_types import (
+    BUTTON_BITS as _BUTTON_BITS,
+    MAX_PADS,
+    PadState,
+    pressed_names,
+)
+from pokecon.domain.sdl_runtime import (
+    ENSURE_RETRY_S as ENSURE_RETRY_S,
+    SdlInitGate,
+    WarnOnce,
+)
 
 # 未接続が続いたときに、掴んだ実体と列挙キャッシュを捨てるまでの
 # 時間(秒)。HIDの奪い合いなどで SDL の列挙が古くなったままになる
@@ -77,26 +82,6 @@ _GC_BUTTON_NAMES: dict[int, str] = {
     13: "DPAD_LEFT",
     14: "DPAD_RIGHT",
     15: "MISC_CAPTURE",
-}
-
-
-# ボタン番号 → ビット（xinput.py と同じ値）。pressed 集合だけでなく
-# buttons ビット列も埋めるため（検証・表示用）。
-_BUTTON_BITS: dict[str, int] = {
-    "DPAD_UP": 0x0001,
-    "DPAD_DOWN": 0x0002,
-    "DPAD_LEFT": 0x0004,
-    "DPAD_RIGHT": 0x0008,
-    "START": 0x0010,
-    "BACK": 0x0020,
-    "LEFT_THUMB": 0x0040,
-    "RIGHT_THUMB": 0x0080,
-    "LEFT_SHOULDER": 0x0100,
-    "RIGHT_SHOULDER": 0x0200,
-    "A": 0x1000,
-    "B": 0x2000,
-    "X": 0x4000,
-    "Y": 0x8000,
 }
 
 
@@ -149,8 +134,8 @@ class SdlPadReader:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._ready: bool | None = None
-        self._retry_at = 0.0
+        self._warn = WarnOnce()
+        self._init_gate = SdlInitGate(retry_s=ENSURE_RETRY_S, warn_once=self._warn)
         self._missing_since: float | None = None
         self._sticks: dict[int, Any] = {}
         # 生joystick だけのキャッシュ。GameController を開けない個体でも
@@ -168,17 +153,26 @@ class SdlPadReader:
         self._packet: dict[int, int] = {}
         # 読み取り済みの番号。初回だけ古いキャッシュ疑いで読み直す。
         self._seen: set[int] = set()
-        # 同じ失敗の警告を毎tick出さないための記録（理由ごとに1回）。
-        self._warned: set[str] = set()
-        self._warn_lock = threading.Lock()
+
+    @property
+    def _ready(self) -> bool | None:
+        return self._init_gate.ready
+
+    @_ready.setter
+    def _ready(self, value: bool | None) -> None:
+        self._init_gate.ready = value
+
+    @property
+    def _retry_at(self) -> float:
+        return self._init_gate._retry_at
+
+    @_retry_at.setter
+    def _retry_at(self, value: float) -> None:
+        self._init_gate._retry_at = float(value)
 
     def _warn_once(self, key: str, message: str) -> None:
         """同じ理由の警告を1回だけ出す。"""
-        with self._warn_lock:
-            if key in self._warned:
-                return
-            self._warned.add(key)
-        logger.warning(message)
+        self._warn.warn(key, message)
 
     def _is_fresh(self, index: int) -> bool:
         """まだ一度も読んでいない番号か。"""
@@ -196,23 +190,7 @@ class SdlPadReader:
         失敗は恒久ではない。ENSURE_RETRY_S 経過後に再試行する
         （一度のinit失敗で永久に未接続になるのを防ぐ）。
         """
-        if self._ready is True:
-            return True
-        now = time.monotonic()
-        if self._ready is False and now < self._retry_at:
-            return False
-        try:
-            import pygame
-            from pygame._sdl2 import controller as _gc
-
-            pygame.init()
-            _gc.init()
-            self._ready = True
-        except Exception as e:
-            self._ready = False
-            self._retry_at = now + ENSURE_RETRY_S
-            self._warn_once(f"ensure:{e!r}", f"SDLを初期化できません: {e}")
-        return self._ready
+        return self._init_gate.ensure()
 
     def invalidate(self, *, close_raw: bool = True) -> None:
         """掴んだ実体と失敗の記憶を捨て、次の読みで列挙し直す。

@@ -95,6 +95,12 @@ def find_cli() -> str:
     return ""
 
 
+def is_switch_path(path: str) -> bool:
+    """instance path 単体が Switch 系（VID 057E / 2009）か判定する。"""
+    low = str(path).casefold()
+    return "vid_057e" in low or "vid_2009" in low
+
+
 def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(_expand(str(path))))
 
@@ -148,7 +154,7 @@ def parse_cli_output(
             if value:
                 hidden_devices.append(value)
             # Switch Pro / 互換機の HID、または USB 親。
-            if "vid_057e" in value.lower() or "vid_2009" in value.lower():
+            if is_switch_path(value):
                 hidden_nintendo = True
     wanted = executable_candidates() if executables is None else executables
     app_whitelisted = any(_norm(p) in app_paths for p in wanted)

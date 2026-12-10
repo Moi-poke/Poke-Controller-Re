@@ -32,20 +32,25 @@ import os
 import threading
 from typing import Any
 
-from loguru import logger
+from pokecon.domain.imu_constants import (
+    ACC_G_PER_LSB as ACC_G_PER_LSB,
+    GYRO_DPS_PER_LSB as GYRO_DPS_PER_LSB,
+    RAD_TO_DEG as RAD_TO_DEG,
+    STANDARD_GRAVITY as STANDARD_GRAVITY,
+)
+from pokecon.domain.pad_types import BUTTON_BITS as _BUTTON_BITS, PadState
 from pokecon.domain.sdl_pad import (
-    _BUTTON_BITS,
     _GC_BUTTON_NAMES,
     _axis_to_short,
     _normalize_axis,
     _trigger_to_byte,
 )
-from pokecon.domain.xinput import PadState
-
-STANDARD_GRAVITY = 9.80665
-RAD_TO_DEG = 57.29577951308232
-ACC_G_PER_LSB = 0.000244
-GYRO_DPS_PER_LSB = 0.06103
+from pokecon.domain.sdl_runtime import (
+    ENSURE_RETRY_S,
+    SdlInitGate,
+    WarnOnce,
+    init_pygame_controller,
+)
 
 SDL_SENSOR_INVALID = -1
 SDL_SENSOR_UNKNOWN = 0
@@ -148,7 +153,8 @@ class SdlSensorReader:
     ) -> None:
         self._lock = threading.Lock()
         self._lib: Any | None = None
-        self._ready: bool | None = None
+        self._warn = WarnOnce()
+        self._init_gate = SdlInitGate(retry_s=ENSURE_RETRY_S, warn_once=self._warn)
         self._handle: Any = None
         self._index = -1
         self._has_accel = False
@@ -158,40 +164,32 @@ class SdlSensorReader:
         self._gyro_axes = tuple(int(v) for v in gyro_axes)
         self._gyro_signs = tuple(int(v) for v in gyro_signs)
         self._gyro_bias = tuple(float(v) for v in gyro_bias)
-        # 同じ失敗の警告を1回だけ出す（openの再試行で洪水にしない）。
-        self._warned: set[str] = set()
-        self._warn_lock = threading.Lock()
         # read_pad の内容が変わったときだけ進める連番。
         self._pad_packet = 0
         self._pad_key: Any | None = None
 
+    @property
+    def _ready(self) -> bool | None:
+        return self._init_gate.ready
+
+    @_ready.setter
+    def _ready(self, value: bool | None) -> None:
+        self._init_gate.ready = value
+
     def _warn_once(self, key: str, message: str) -> None:
         """同じ理由の警告を1回だけ出す。"""
-        with self._warn_lock:
-            if key in self._warned:
-                return
-            self._warned.add(key)
-        logger.warning(message)
+        self._warn.warn(key, message)
 
     def _ensure(self) -> bool:
-        """SDL2 libを読める状態にする。成功で True。"""
-        if self._ready is not None:
-            return self._ready
-        # pygame側の初期化が先（SDLインスタンスの共有元）。
-        try:
-            import pygame
-            from pygame._sdl2 import controller as _gc
+        """SDL2 libを読める状態にする。失敗しても一定時間後に再試行できる。"""
 
-            pygame.init()
-            _gc.init()
-        except Exception as e:
-            self._ready = False
-            self._warn_once(f"ensure:{e!r}", f"SDLを初期化できません: {e}")
-            return False
-        lib = _load_sdl2()
-        self._lib = lib
-        self._ready = lib is not None
-        return self._ready
+        def _init() -> bool:
+            init_pygame_controller()
+            lib = _load_sdl2()
+            self._lib = lib
+            return lib is not None
+
+        return self._init_gate.ensure(_init)
 
     @property
     def available(self) -> bool:

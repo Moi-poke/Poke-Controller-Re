@@ -26,11 +26,14 @@ SDLを使わないためSteam・pygameと干渉しない。
 
 from __future__ import annotations
 
+import atexit
 import collections
 import struct
 import threading
 import time
 from typing import Any
+
+from pokecon.domain.pad_types import BUTTON_BITS as _BUTTON_BITS, PadState
 
 _RUMBLE_NEUTRAL = bytes([0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40])
 _REPORT_LEN = 64
@@ -61,27 +64,10 @@ _STICK_MIN_CALIB_SPAN = 0x500
 # プロセス内で共有するHID実体（パッド読みとIMU送出で同一ハンドルを使う）。
 _shared_lock = threading.Lock()
 _shared_reader: "NintendoHidReader | None" = None
+_shared_atexit_registered = False
 
 NINTENDO_VID = 0x057E
 PROCON_PID = 0x2009
-
-# ボタン名 → ビット（xinput.py と同じ値）。
-_BUTTON_BITS: dict[str, int] = {
-    "DPAD_UP": 0x0001,
-    "DPAD_DOWN": 0x0002,
-    "DPAD_LEFT": 0x0004,
-    "DPAD_RIGHT": 0x0008,
-    "START": 0x0010,
-    "BACK": 0x0020,
-    "LEFT_THUMB": 0x0040,
-    "RIGHT_THUMB": 0x0080,
-    "LEFT_SHOULDER": 0x0100,
-    "RIGHT_SHOULDER": 0x0200,
-    "A": 0x1000,
-    "B": 0x2000,
-    "X": 0x4000,
-    "Y": 0x8000,
-}
 
 
 def _stick12_to_short(value: int, invert: bool = False) -> int:
@@ -291,7 +277,8 @@ class NintendoHidReader:
         # 旧ハンドルの読み取りスレッドを先に止める（錠の外でjoin）。
         self._stop_poller()
         with self._lock:
-            self._close_locked()
+            old_dev = self._detach_dev_locked()
+        self._close_dev(old_dev)
         dev: Any = None
         try:
             import hid
@@ -341,10 +328,12 @@ class NintendoHidReader:
             dev = None  # 所有権を self へ移した
             return True
         except Exception:
+            detached: Any = None
             with self._lock:
                 if self._dev is dev:
-                    self._close_locked()
+                    detached = self._detach_dev_locked()
                     dev = None
+            self._close_dev(detached)
             return False
         finally:
             if dev is not None:
@@ -397,10 +386,12 @@ class NintendoHidReader:
                 with self._io_lock:
                     data = dev.read(_REPORT_LEN, timeout_ms=_READ_TIMEOUT_MS)
             except Exception:
+                detached: Any = None
                 with self._lock:
                     # 別スレッドが開き直した後の新しいハンドルは閉じない。
                     if self._dev is dev:
-                        self._close_locked()
+                        detached = self._detach_dev_locked()
+                self._close_dev(detached)
                 break
             now = time.monotonic()
             report = bytes(data) if data else b""
@@ -413,6 +404,7 @@ class NintendoHidReader:
                     self._accept_030_locked(report, now)
                 continue
             stale = False
+            stale_dev: Any = None
             with self._lock:
                 if self._dev is not dev:
                     break
@@ -420,8 +412,9 @@ class NintendoHidReader:
                     self._replies.append(report)
                 stale = now - last_030 >= _POLL_STALE_S
                 if stale:
-                    self._close_locked()
+                    stale_dev = self._detach_dev_locked()
             if stale:
+                self._close_dev(stale_dev)
                 break
 
     def _accept_030_locked(self, report: bytes, now: float) -> None:
@@ -639,11 +632,11 @@ class NintendoHidReader:
             # 0x30等が混ざったら読み飛ばす
         return None
 
-    def _close_locked(self) -> None:
-        """錠内で閉じる。cacheも消す（閉じた後のreadはNone）。
+    def _detach_dev_locked(self) -> Any:
+        """錠内でハンドルとキャッシュを切り離し、閉じる対象を返す。
 
-        `_io_lock` を取ってから閉じる。読み取りスレッドが dev.read() の
-        最中なら、その完了を待ってからハンドルを解放する。
+        `_io_lock` を `_lock` の中で待つと、dev.read() の最大 200ms の間
+        他スレッドの読み取りまで止まるため、切り離しと close を分ける。
         """
         dev, self._dev = self._dev, None
         self._latest = None
@@ -653,25 +646,36 @@ class NintendoHidReader:
         self._stick_lo = [0x800, 0x800, 0x800, 0x800]
         self._stick_hi = [0x800, 0x800, 0x800, 0x800]
         self._armed = False
-        if dev is not None:
-            try:
-                with self._io_lock:
-                    dev.close()
-            except Exception:
-                pass
+        return dev
+
+    def _close_dev(self, dev: Any) -> None:
+        """切り離したハンドルを `_io_lock` 下で安全に閉じる（`_lock` 外で呼ぶ）。"""
+        if dev is None:
+            return
+        try:
+            with self._io_lock:
+                dev.close()
+        except Exception:
+            pass
+
+    def _close_locked(self) -> None:
+        """互換ヘルパ: 錠内で切り離して閉じる。"""
+        dev = self._detach_dev_locked()
+        self._close_dev(dev)
 
     def close(self) -> None:
         """閉じる。例外は投げない。openとは直列化する。
 
         読み取りスレッドを先に止めてから閉じる。逆順だと、スレッドが
         dev.read() の最中にハンドルを閉じることになる。`_stop_poller`
-        は最大0.5秒待ち、残っていても `_close_locked` の `_io_lock` が
+        は最大0.5秒待ち、残っていても `_close_dev` の `_io_lock` が
         読み取り1回分（最大 _READ_TIMEOUT_MS）の完了を待つ。
         """
         with self._open_lock:
             self._stop_poller()
             with self._lock:
-                self._close_locked()
+                dev = self._detach_dev_locked()
+            self._close_dev(dev)
 
     def is_open(self) -> bool:
         """開いていて、open処理中でもないか。"""
@@ -772,8 +776,6 @@ class NintendoHidReader:
         0x30レポート（dekuNukem準拠）から抽出する。スティック12bitは
         SHORT（-32767〜32767）へ換算する。Yは上が正（XInputと同じ向き）。
         """
-        from pokecon.domain.xinput import PadState
-
         report = self._read_030()
         if report is None:
             return PadState()
@@ -857,6 +859,17 @@ class NintendoHidReader:
             return PadState()
 
 
+def _close_shared_reader() -> None:
+    """プロセス終了時に共有 HID ハンドルを安全に閉じる。"""
+    with _shared_lock:
+        reader = _shared_reader
+    if reader is not None:
+        try:
+            reader.close()
+        except Exception:
+            pass
+
+
 def get_shared_reader() -> NintendoHidReader:
     """プロセス内で1本のHIDハンドルを共有する。
 
@@ -865,10 +878,13 @@ def get_shared_reader() -> NintendoHidReader:
     ある。実体を1つに固定して開閉の競合を避ける（SdlPadReader._shared_sdl
     と同じ規律）。
     """
-    global _shared_reader
+    global _shared_reader, _shared_atexit_registered
     with _shared_lock:
         if _shared_reader is None:
             _shared_reader = NintendoHidReader()
+            if not _shared_atexit_registered:
+                atexit.register(_close_shared_reader)
+                _shared_atexit_registered = True
         return _shared_reader
 
 

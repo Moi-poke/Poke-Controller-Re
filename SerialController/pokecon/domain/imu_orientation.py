@@ -39,10 +39,12 @@ from __future__ import annotations
 import math
 from typing import Final
 
-#: ジャイロ生値 1LSB あたりの角速度 [deg/s]（2000dps レンジ = 2000/32768）。
-GYRO_DPS_PER_LSB: Final[float] = 0.06103
-#: 加速度生値 1g あたりのカウント。
-ACCEL_LSB_PER_G: Final[float] = 4096.0
+from pokecon.domain.imu_constants import (
+    ACCEL_LSB_PER_G as ACCEL_LSB_PER_G,
+    DEG_TO_RAD as _DEG_TO_RAD,
+    GYRO_DPS_PER_LSB as GYRO_DPS_PER_LSB,
+)
+
 #: 1サンプルとして受け付ける最大 dt [s]。5ms の20倍。これを超える穴は
 #: 積分せずに捨てる（停止明けの姿勢飛びを防ぐ）。
 MAX_STEP_S: Final[float] = 0.1
@@ -51,7 +53,6 @@ TILT_GAIN_PER_S: Final[float] = 2.0
 #: 重力ノルムの許容幅 [g]。1±この値の外は動的加速度とみなして補正しない。
 GRAVITY_TOLERANCE_G: Final[float] = 0.2
 
-_DEG_TO_RAD: Final[float] = math.pi / 180.0
 _EPS: Final[float] = 1e-12
 _IDENTITY: Final[tuple[float, float, float, float]] = (1.0, 0.0, 0.0, 0.0)
 

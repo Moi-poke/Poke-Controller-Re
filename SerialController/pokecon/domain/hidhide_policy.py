@@ -22,7 +22,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
-from pokecon.domain.hidhide import HidHideStatus, clear_cache, executable_candidates
+from pokecon.domain.hidhide import (
+    HidHideStatus,
+    _decode_output,
+    clear_cache,
+    executable_candidates,
+    is_switch_path,
+)
 
 #: HidHide の公式配布。GUI の「インストール」はここを開くだけ。
 INSTALL_URL = "https://github.com/nefarius/HidHide/releases/latest"
@@ -166,12 +172,6 @@ def is_switch_device(device: GamingDevice) -> bool:
     return any(marker in text for marker in _NINTENDO_MARKERS)
 
 
-def is_switch_path(path: str) -> bool:
-    """instance path 単体が Switch 系か（解除時に他デバイスへ触れないため）。"""
-    low = str(path).casefold()
-    return "vid_057e" in low or "vid_2009" in low
-
-
 def enumerate_present_hid_paths() -> tuple[str, ...]:
     """接続中の Switch 系 HID の instance path を Windows から列挙する。
 
@@ -272,13 +272,13 @@ def run_cli(
             proc = subprocess.run(
                 [cli_path, *command],
                 capture_output=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=timeout,
                 creationflags=flags,
                 check=False,
             )
-            code, out, err = proc.returncode, proc.stdout, proc.stderr
+            code = proc.returncode
+            out = _decode_output(proc.stdout)
+            err = _decode_output(proc.stderr)
     except Exception as e:
         return CliRun(code=-1, error=f"{type(e).__name__}: {e}"[:300])
 
