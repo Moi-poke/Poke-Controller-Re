@@ -6,6 +6,33 @@ from typing import Any
 from pokecon.domain.transport.base import is_bcon_transport
 
 
+def pause_bcon_inputs(
+    transport: Any,
+    sender: Any = None,
+    *,
+    is_current: Callable[[], bool] = lambda: True,
+    log: Callable[[str], None] | None = None,
+) -> bool:
+    """BCON の入力・周期送信・Sender live worker を安全に停止して中立化する。"""
+    if not transport.hold_input(True) or not is_current():
+        if log is not None:
+            log("入力を停止できませんでした。")
+        return False
+    if not transport.stop_live_loop() or not is_current():
+        if log is not None:
+            log("周期送信を停止できませんでした。")
+        return False
+    if sender is not None:
+        if not sender.stopLiveWorker() or not is_current():
+            if log is not None:
+                log("入力送信を停止できませんでした。")
+            return False
+        sender.discardLive()
+        sender.releaseAll()
+        sender.discardLive()
+    return is_current()
+
+
 def connect_bcon(
     transport: Any,
     log: Callable[[str], None],
@@ -23,21 +50,8 @@ def connect_bcon(
         if not transport.is_open() or not is_current():
             log("シリアルが開いていません。接続し直してください。")
             return False
-        if not transport.hold_input(True) or not is_current():
-            log("入力を停止できませんでした。")
-            return False
         held = True
-        if not transport.stop_live_loop() or not is_current():
-            log("周期送信を停止できませんでした。")
-            return False
-        if sender is not None:
-            if not sender.stopLiveWorker() or not is_current():
-                log("入力送信を停止できませんでした。")
-                return False
-            sender.discardLive()
-            sender.releaseAll()
-            sender.discardLive()
-        if not is_current():
+        if not pause_bcon_inputs(transport, sender, is_current=is_current, log=log):
             return False
         hello_ok = (
             handshake()

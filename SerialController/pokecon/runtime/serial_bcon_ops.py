@@ -13,7 +13,20 @@ from typing import TYPE_CHECKING, Any
 
 from pokecon.domain.transport.base import is_bcon_transport
 from pokecon.domain.transport.bcon_protocol import BAUD_TABLE
-from pokecon.runtime.bcon_connect import connect_bcon
+from pokecon.runtime.bcon_connect import connect_bcon, pause_bcon_inputs
+
+_ESTABLISH_METHODS = (
+    "hello",
+    "hold_input",
+    "stop_live_loop",
+    "start_live_loop",
+    "current_baud",
+)
+
+
+def _has_methods(target: Any, *names: str) -> bool:
+    """対象 transport が必要な BCON 操作メソッド群をすべて持つか確認する。"""
+    return all(callable(getattr(target, name, None)) for name in names)
 
 if TYPE_CHECKING:
     from pokecon.domain.connection_state import ConnectionPhase, ConnectionSnapshot
@@ -90,19 +103,25 @@ class BconConnectionMixin:
             kwargs["message"] = message
         self._publish(generation, **kwargs)
 
+    def _hello_already_confirmed(self, target: Any) -> bool:
+        """直前の baud_hunt / set_baud_index で HELLO が既に確定済みか判定する。"""
+        established = getattr(target, "hello_established", None)
+        return (
+            callable(established)
+            and bool(established())
+            and self.connection_snapshot().hello_ack is not None
+        )
+
     def _establish_bcon(
-        self, generation: int, target: Any, sender: Any, *, discover: bool = False
+        self,
+        generation: int,
+        target: Any,
+        sender: Any,
+        *,
+        discover: bool = False,
+        reuse_hello: bool = False,
     ) -> bool:
-        if not all(
-            callable(getattr(target, name, None))
-            for name in (
-                "hello",
-                "hold_input",
-                "stop_live_loop",
-                "start_live_loop",
-                "current_baud",
-            )
-        ):
+        if not _has_methods(target, *_ESTABLISH_METHODS):
             if self.connection_snapshot().phase != "ready":
                 self._clear_connection(
                     generation,
@@ -114,11 +133,14 @@ class BconConnectionMixin:
                 generation, "この通信方式はこの操作に対応していません。"
             )
             return False
-        self._publish_hello_reset(generation, message="HELLO を確認しています。")
+        if not (reuse_hello and self._hello_already_confirmed(target)):
+            self._publish_hello_reset(generation, message="HELLO を確認しています。")
 
         def handshake() -> bool:
             if not self._current(generation):
                 return False
+            if reuse_hello and self._hello_already_confirmed(target):
+                return True
             hunt = getattr(target, "baud_hunt", None)
             initial_rate = target.current_baud()
             if discover and initial_rate is not None and initial_rate < 1000000:
@@ -128,6 +150,8 @@ class BconConnectionMixin:
                         "通信速度を検出できませんでした。データ用ポートと配線を確認してください。",
                     )
                     return False
+                if self._current(generation) and self._hello_already_confirmed(target):
+                    return True
             if not self._current(generation):
                 return False
             if target.hello(timeout=0.2 if discover else 3.0, quiet=True):
@@ -141,11 +165,11 @@ class BconConnectionMixin:
                 self._connection_log(
                     generation, "応答がないため通信速度を自動で確認します。"
                 )
-                return (
-                    hunt() is not None
-                    and self._current(generation)
-                    and bool(target.hello(timeout=3.0, quiet=True))
-                )
+                if hunt() is None or not self._current(generation):
+                    return False
+                if self._hello_already_confirmed(target):
+                    return True
+                return bool(target.hello(timeout=3.0, quiet=True))
             return False
 
         ok = connect_bcon(
@@ -234,14 +258,8 @@ class BconConnectionMixin:
 
     def change_bcon_baud(self, index: int) -> bool:
         def work(generation: int, target: Any, sender: Any) -> None:
-            method = getattr(target, "set_baud_index", None)
-            if (
-                not callable(method)
-                or index not in BAUD_TABLE
-                or not all(
-                    callable(getattr(target, name, None))
-                    for name in ("hold_input", "current_baud")
-                )
+            if index not in BAUD_TABLE or not _has_methods(
+                target, "set_baud_index", "hold_input", "current_baud"
             ):
                 self._connection_log(
                     generation, "この通信方式はこの操作に対応していません。"
@@ -251,7 +269,7 @@ class BconConnectionMixin:
             self._publish_hello_reset(generation)
             if not target.hold_input(True):
                 raise RuntimeError("入力を停止できませんでした。")
-            changed = bool(method(index))
+            changed = bool(target.set_baud_index(index))
             if not self._current(generation):
                 return
             current_baud = target.current_baud()
@@ -264,7 +282,12 @@ class BconConnectionMixin:
                     opened=True,
                 )
                 return
-            if self._establish_bcon(generation, target, sender) and not changed:
+            if (
+                self._establish_bcon(
+                    generation, target, sender, reuse_hello=changed
+                )
+                and not changed
+            ):
                 self._connection_log(
                     generation,
                     "速度変更に失敗しました。元の通信速度で HELLO を確認しました。",
@@ -274,11 +297,7 @@ class BconConnectionMixin:
 
     def hunt_bcon_baud(self) -> bool:
         def work(generation: int, target: Any, sender: Any) -> None:
-            method = getattr(target, "baud_hunt", None)
-            if not callable(method) or not all(
-                callable(getattr(target, name, None))
-                for name in ("hold_input", "current_baud")
-            ):
+            if not _has_methods(target, "baud_hunt", "hold_input", "current_baud"):
                 self._connection_log(
                     generation, "この通信方式はこの操作に対応していません。"
                 )
@@ -286,7 +305,7 @@ class BconConnectionMixin:
             self._publish_hello_reset(generation)
             if not target.hold_input(True):
                 raise RuntimeError("入力を停止できませんでした。")
-            rate = method()
+            rate = target.baud_hunt()
             if not self._current(generation):
                 return
             if rate is None:
@@ -297,7 +316,7 @@ class BconConnectionMixin:
                     opened=True,
                 )
                 return
-            self._establish_bcon(generation, target, sender)
+            self._establish_bcon(generation, target, sender, reuse_hello=True)
 
         return self._bcon_request("通信速度検出", work)
 
@@ -312,22 +331,13 @@ class BconConnectionMixin:
         def operation(generation: int, target: Any, sender: Any) -> None:
             restart = restarts_device or bootloader
             if restart:
-                if not all(
-                    callable(getattr(target, name, None))
-                    for name in ("hold_input", "stop_live_loop")
-                ):
+                if not _has_methods(target, "hold_input", "stop_live_loop"):
                     self._connection_log(
                         generation, "この通信方式はこの操作に対応していません。"
                     )
                     return
-                if (
-                    not target.hold_input(True)
-                    or not target.stop_live_loop()
-                    or not sender.stopLiveWorker()
-                ):
+                if not pause_bcon_inputs(target, sender):
                     raise RuntimeError("入力送信を停止できませんでした。")
-                sender.releaseAll()
-                sender.discardLive()
                 self._clear_connection(
                     generation,
                     "bootloader" if bootloader else "restarting",
