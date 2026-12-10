@@ -11,6 +11,11 @@ Yは1:1コピーのまま渡す。反転はPico側pack（4096-Y）の1回だけ
 
 from __future__ import annotations
 
+import struct
+
+_PACK_LEN8 = struct.Struct("<IBBBB").pack
+_PACK_LEN12 = struct.Struct("<IHHHH").pack
+
 BTN_B = 1 << 0
 BTN_A = 1 << 1
 BTN_Y = 1 << 2
@@ -59,6 +64,18 @@ _HAT_TO_BTNS = (
     (BTN_LEFT,),
     (BTN_UP, BTN_LEFT),
     (),
+)
+
+_HAT_TO_MASK = (
+    BTN_UP,
+    BTN_UP | BTN_RIGHT,
+    BTN_RIGHT,
+    BTN_DOWN | BTN_RIGHT,
+    BTN_DOWN,
+    BTN_DOWN | BTN_LEFT,
+    BTN_LEFT,
+    BTN_UP | BTN_LEFT,
+    0,
 )
 
 _CENTER_U16 = 0x0800
@@ -115,12 +132,7 @@ def wire_row_to_state(row: str) -> dict[str, int]:
             if mapped is not None:
                 buttons |= mapped
     if 0 <= hat <= 8:
-        for btn in _HAT_TO_BTNS[hat]:
-            buttons |= btn
-    else:
-        # 範囲外HAT（9以上・負値→neutral）は意図的な中立扱い（行自体は棄却しない）。
-        for btn in _HAT_TO_BTNS[8]:
-            buttons |= btn
+        buttons |= _HAT_TO_MASK[hat]
     state = neutral_state()
     state["buttons"] = buttons
     if len(parts) >= 4:
@@ -151,19 +163,21 @@ def wire_row_to_state(row: str) -> dict[str, int]:
 
 def state_to_len8(state: dict[str, int]) -> bytes:
     """中間姿勢からSTATE LEN8 payload（BTN u32LE＋u8×4）を作る。"""
-    buttons = int(state["buttons"]) & 0x003FFFFF
-    lx = (int(state["lx"]) >> 4) & 0xFF
-    ly = (int(state["ly"]) >> 4) & 0xFF
-    rx = (int(state["rx"]) >> 4) & 0xFF
-    ry = (int(state["ry"]) >> 4) & 0xFF
-    return buttons.to_bytes(4, "little") + bytes([lx, ly, rx, ry])
+    return _PACK_LEN8(
+        int(state["buttons"]) & 0x003FFFFF,
+        (int(state["lx"]) >> 4) & 0xFF,
+        (int(state["ly"]) >> 4) & 0xFF,
+        (int(state["rx"]) >> 4) & 0xFF,
+        (int(state["ry"]) >> 4) & 0xFF,
+    )
 
 
 def state_to_len12(state: dict[str, int]) -> bytes:
     """中間姿勢からSTATE LEN12 payload（BTN u32LE＋u16LE×4）を作る。"""
-    buttons = int(state["buttons"]) & 0x003FFFFF
-    out = bytearray(buttons.to_bytes(4, "little"))
-    for key in ("lx", "ly", "rx", "ry"):
-        value = max(0, min(0xFFF, int(state[key])))
-        out.extend(value.to_bytes(2, "little"))
-    return bytes(out)
+    return _PACK_LEN12(
+        int(state["buttons"]) & 0x003FFFFF,
+        max(0, min(0xFFF, int(state["lx"]))),
+        max(0, min(0xFFF, int(state["ly"]))),
+        max(0, min(0xFFF, int(state["rx"]))),
+        max(0, min(0xFFF, int(state["ry"]))),
+    )

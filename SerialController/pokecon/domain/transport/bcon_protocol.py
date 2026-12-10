@@ -61,51 +61,54 @@ DEFAULT_BAUD_INDEX = 3
 # BOOTSEL突入の合言葉。T_BOOTSELのpayload 1Bがこの値のときのみ有効。
 BOOTSEL_MAGIC = 0x5A
 
-_CRC_TABLE: list[int] = []
+_CRC_TABLE_LIST: list[int] = []
 for _i in range(256):
     _c = _i
     for _ in range(8):
         _c = ((_c << 1) ^ 0x07) & 0xFF if _c & 0x80 else (_c << 1) & 0xFF
-    _CRC_TABLE.append(_c)
+    _CRC_TABLE_LIST.append(_c)
+_CRC_TABLE: tuple[int, ...] = tuple(_CRC_TABLE_LIST)
+
+_EXPECTED_LEN: dict[int, int] = {
+    T_STATE: 8,
+    T_NEUTRAL: 0,
+    T_PING: 0,
+    T_IMU_SAMPLE: 12,
+    T_HELLO: 2,
+    T_HELLO_ACK: 4,
+    T_STATUS: 7,
+    T_PONG: 1,
+    T_RUMBLE: 2,
+    T_PLAYER_INFO: 2,
+    T_CONTROLLER_INFO: 1,
+    T_CAPTURE_START: 1,
+    T_BEACON_START: 0,
+    T_COLOR_SET: 12,
+    T_KEY_DELETE: 0,
+    T_WIRED_MODE: 1,
+    T_STATUS_REQ: 0,
+    T_BAUD_SET: 1,
+    T_BOOTSEL: 1,
+    T_EMULATE_MODE: 1,
+    T_COLOR_GET: 0,
+    T_COLOR_INFO: 12,
+    T_RECONNECT: 0,
+    T_KEYBOARD: 8,
+}
 
 
-def crc8(data: bytes) -> int:
+def crc8(data: bytes | bytearray | memoryview) -> int:
     """CRC-8/SMBUS（poly 0x07・init 0x00）。検査値 `crc8(b"123456789")==0xF4`。"""
     crc = 0x00
+    table = _CRC_TABLE
     for byte in data:
-        crc = _CRC_TABLE[(crc ^ byte) & 0xFF]
+        crc = table[(crc ^ byte) & 0xFF]
     return crc
 
 
 def proto_expected_len(type_: int) -> int:
     """既知型の正確長。未知型は-1（32B上限で可変skip）。STATE正準は8。"""
-    table = {
-        T_STATE: 8,
-        T_NEUTRAL: 0,
-        T_PING: 0,
-        T_IMU_SAMPLE: 12,
-        T_HELLO: 2,
-        T_HELLO_ACK: 4,
-        T_STATUS: 7,
-        T_PONG: 1,
-        T_RUMBLE: 2,
-        T_PLAYER_INFO: 2,
-        T_CONTROLLER_INFO: 1,
-        T_CAPTURE_START: 1,
-        T_BEACON_START: 0,
-        T_COLOR_SET: 12,
-        T_KEY_DELETE: 0,
-        T_WIRED_MODE: 1,
-        T_STATUS_REQ: 0,
-        T_BAUD_SET: 1,
-        T_BOOTSEL: 1,
-        T_EMULATE_MODE: 1,
-        T_COLOR_GET: 0,
-        T_COLOR_INFO: 12,
-        T_RECONNECT: 0,
-        T_KEYBOARD: 8,
-    }
-    return table.get(type_, -1)
+    return _EXPECTED_LEN.get(type_, -1)
 
 
 def proto_state_len_ok(plen: int) -> bool:
@@ -115,14 +118,20 @@ def proto_state_len_ok(plen: int) -> bool:
 
 def frame_build(type_: int, payload: bytes, seq: int) -> bytes:
     """1フレームを組む。`len(payload)>32`はValueError（黙って切らない）。"""
-    if len(payload) > PROTO_MAX_PAYLOAD:
-        raise ValueError(f"payloadが32Bを超えています: {len(payload)}")
-    body = (
-        bytes([type_ & 0xFF, len(payload) & 0xFF])
-        + bytes(payload)
-        + bytes([seq & 0xFF])
-    )
-    return bytes([PROTO_SYNC]) + body + bytes([crc8(body)])
+    plen = len(payload)
+    if plen > PROTO_MAX_PAYLOAD:
+        raise ValueError(f"payloadが32Bを超えています: {plen}")
+    out = bytearray(plen + 5)
+    out[0] = PROTO_SYNC
+    out[1] = type_ & 0xFF
+    out[2] = plen & 0xFF
+    if plen:
+        out[3 : 3 + plen] = payload
+    out[3 + plen] = seq & 0xFF
+    mv = memoryview(out)
+    out[4 + plen] = crc8(mv[1 : 4 + plen])
+    mv.release()
+    return bytes(out)
 
 
 class BconParser:
@@ -176,8 +185,10 @@ class BconParser:
             total = plen + 5
             if len(self._buf) < total:
                 break
-            body = bytes(self._buf[1 : total - 1])
-            if crc8(body) != self._buf[total - 1]:
+            mv = memoryview(self._buf)
+            crc_ok = crc8(mv[1 : total - 1]) == self._buf[total - 1]
+            mv.release()
+            if not crc_ok:
                 self.err_crc += 1
                 del self._buf[:1]
                 continue

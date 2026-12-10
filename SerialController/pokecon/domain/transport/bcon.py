@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import struct
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +17,11 @@ from logging import DEBUG, NullHandler, getLogger
 from typing import Any
 
 import serial
+from pokecon.domain.serial.bcon_mapping import (
+    state_to_len8,
+    state_to_len12,
+    wire_row_to_state,
+)
 from pokecon.domain.transport.base import BCON_STATE, Transport
 from pokecon.domain.transport.bcon_loops import BconLoopsMixin
 from pokecon.domain.transport.bcon_protocol import (
@@ -44,13 +50,14 @@ from pokecon.domain.transport.bcon_session import (
 from pokecon.domain.transport.bcon_shared import (
     IMU_INTERVAL_S as IMU_INTERVAL_S,
     LIVE_INTERVAL_S as LIVE_INTERVAL_S,
-    clamp_i16,
     clamp_imu_tuple,
     precise_timer as _precise_timer,
     zero_status,
 )
 
 BCON_WRITE_TIMEOUT = 0.2
+
+_PACK_IMU = struct.Struct("<6h").pack
 
 # 後方互換の既定値参照を明示（未参照警告回避）。
 _ = (BAUD_TABLE, DEFAULT_BAUD_INDEX, _precise_timer)
@@ -370,12 +377,6 @@ class BconTransport(BconSessionMixin, BconRxMixin, BconLoopsMixin, Transport):
                 self._live_dropped += 1
             self._logger.debug("bconはbaud hunt中のためSTATE送出を抑えます")
             return
-        from pokecon.domain.serial.bcon_mapping import (
-            state_to_len8,
-            state_to_len12,
-            wire_row_to_state,
-        )
-
         try:
             text = row.strip() if isinstance(row, str) else ""
             if _is_s_row(text):
@@ -473,13 +474,13 @@ class BconTransport(BconSessionMixin, BconRxMixin, BconLoopsMixin, Transport):
     ) -> bool:
         """IMU生値6値をIMU_SAMPLE 1発で送る。成否を返す。"""
         try:
-            vals = (int(ax), int(ay), int(az), int(gx), int(gy), int(gz))
+            clamped = clamp_imu_tuple(
+                (int(ax), int(ay), int(az), int(gx), int(gy), int(gz))
+            )
         except (TypeError, ValueError):
             self._logger.debug("bconのIMU値が数値でないため捨てます")
             return False
-        payload = b"".join(
-            clamp_i16(v).to_bytes(2, "little", signed=True) for v in vals
-        )
+        payload = _PACK_IMU(*clamped)
         with self._lock:
             held = self._tx_hold or self._input_hold or not self._hello_established
         if held:
@@ -506,7 +507,7 @@ class BconTransport(BconSessionMixin, BconRxMixin, BconLoopsMixin, Transport):
         if sent_ok:
             with self._lock:
                 self._imu_sent += 1
-            self._notify_imu(clamp_imu_tuple(vals))
+            self._notify_imu(clamped)
         return sent_ok
 
     def flush_pending(self) -> None:
