@@ -51,7 +51,13 @@ def free_port() -> int:
 def test_static_assets_are_never_served_from_browser_cache(server: str) -> None:
     """アプリ更新後に古いJSが使われないよう、静的資産は都度取り直させること。"""
     # Given/When: 編集画面とブロック定義を取る
-    for path in ["/editor.html", "/pokecon_blocks.js", "/pokecon_editor.js"]:
+    for path in [
+        "/editor.html",
+        "/editor.css",
+        "/assets_manifest.json",
+        "/pokecon_blocks.js",
+        "/pokecon_editor.js",
+    ]:
         resp = get(server, path)
         # Then: 取れて、キャッシュ禁止が付いている
         assert resp.status == 200, path

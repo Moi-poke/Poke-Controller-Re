@@ -31,8 +31,8 @@ const ALLOWED_STANDARD = [
   "variables_set",
 ];
 
-//: ブラウザ（editor.html）と同じ読込順。全部必須。
-const ASSETS = [
+//: ブラウザ（editor.html）と同じ読込順。assets_manifest.json を単一の正とする。
+const FALLBACK_ASSETS = [
   "blockly_compressed.js",
   "blocks_compressed.js",
   "python_compressed.js",
@@ -41,6 +41,21 @@ const ASSETS = [
   "pokecon_capture.js",
   "pokecon_editor.js",
 ];
+
+function loadManifestAssets(assetsDir) {
+  try {
+    const manifestPath = path.join(assetsDir, "assets_manifest.json");
+    if (fs.existsSync(manifestPath)) {
+      const data = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (Array.isArray(data.headless) && data.headless.length > 0) {
+        return data.headless.map(String);
+      }
+    }
+  } catch (_) {
+    // fallback
+  }
+  return FALLBACK_ASSETS;
+}
 
 // ---- 最小 DOM スタブ -------------------------------------------------------
 // Blockly は shadow の直列化に document と XMLSerializer を使う。描画用の
@@ -170,7 +185,8 @@ function readRequest(requestPath) {
 // ---- 資産読込 -------------------------------------------------------------
 
 function loadBlockly(assetsDir, warnings) {
-  const missing = ASSETS.filter(
+  const assets = loadManifestAssets(assetsDir);
+  const missing = assets.filter(
     (name) => !fs.existsSync(path.join(assetsDir, name)),
   );
   if (missing.length) {
@@ -191,7 +207,7 @@ function loadBlockly(assetsDir, warnings) {
     requestAnimationFrame: (fn) => setTimeout(fn, 0),
   };
   vm.createContext(sandbox);
-  for (const name of ASSETS) {
+  for (const name of assets) {
     const source = fs.readFileSync(path.join(assetsDir, name), "utf8");
     vm.runInContext(source, sandbox, { filename: name });
   }

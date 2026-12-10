@@ -124,45 +124,56 @@ class TrialSession:
 
     def fail(self, message: str) -> None:
         """実行時の例外を、落ちたブロックと一緒に残す。"""
-        if not self.error:
-            self.error = str(message)
-            self.error_block = self.block_id
+        with self._lock:
+            if not self.error:
+                self.error = str(message)
+                self.error_block = self.block_id
 
     def end(self, result: str) -> None:
         """結果を確定する。最初の1回だけ効く（後から上書きしない）。"""
-        if not self.result:
-            self.result = str(result)
+        with self._lock:
+            if not self.result:
+                self.result = str(result)
 
     def request_step(self, cmd: Any) -> None:
         """次のブロックの手前で止まるよう頼み、止まっていれば動かす。"""
-        self.step_pending = True
+        with self._lock:
+            self.step_pending = True
         resume = getattr(cmd, "resume", None)
         if callable(resume):
             resume()
 
     def snapshot(self, since: int = 0) -> dict[str, Any]:
         """編集画面へ返す様子。ログは since より新しい分だけ。"""
-        return {
-            "runId": self.run_id,
-            "running": self.running,
-            "result": self.result,
-            "blockId": self.block_id,
-            "error": self.error,
-            "errorBlock": self.error_block,
-            "logs": [list(item) for item in self.logs_since(int(since))],
-            "vars": [[name, self.variables[name]] for name in sorted(self.variables)],
-            "timedOut": self.timed_out,
-            "awaitingInput": self.awaiting_input,
-            "inputStatus": self.input_status,
-            "inputs": dict(self.inputs),
-            "inputSources": dict(self.input_sources),
-        }
+        seq = int(since)
+        with self._lock:
+            logs = [list(item) for item in self._logs if item[0] > seq]
+            vars_list = [
+                [name, self.variables[name]] for name in sorted(self.variables)
+            ]
+            return {
+                "runId": self.run_id,
+                "running": not self.result,
+                "result": self.result,
+                "blockId": self.block_id,
+                "error": self.error,
+                "errorBlock": self.error_block,
+                "logs": logs,
+                "vars": vars_list,
+                "timedOut": self.timed_out,
+                "awaitingInput": self.awaiting_input,
+                "inputStatus": self.input_status,
+                "inputs": dict(self.inputs),
+                "inputSources": dict(self.input_sources),
+            }
 
     # -- 作業スレッドから呼ばれる ---------------------------------------------
 
     def step(self, cmd: Any, block_id: Any) -> None:
         """目印の本体。今のブロックを記録し、止まる指示があれば止まる。"""
-        self.block_id = str(block_id)
+        bid = str(block_id)
+        with self._lock:
+            self.block_id = bid
         try:
             caller = sys._getframe(1)
         except ValueError:
@@ -174,13 +185,16 @@ class TrialSession:
                 del caller
         hook = self.on_step
         if hook is not None:
-            hook(self.block_id)
-        run_to_hit = bool(self.run_to) and self.block_id == self.run_to
-        if run_to_hit:
-            # 1回だけ（一時停止したら空にし、繰り返しの2周目は止めない）。
-            self.run_to = ""
-        if self.step_pending or self.block_id in self.breakpoints or run_to_hit:
-            self.step_pending = False
+            hook(bid)
+        with self._lock:
+            run_to_hit = bool(self.run_to) and bid == self.run_to
+            if run_to_hit:
+                # 1回だけ（一時停止したら空にし、繰り返しの2周目は止めない）。
+                self.run_to = ""
+            should_pause = self.step_pending or bid in self.breakpoints or run_to_hit
+            if should_pause:
+                self.step_pending = False
+        if should_pause:
             pause = getattr(cmd, "pause", None)
             if callable(pause):
                 pause()

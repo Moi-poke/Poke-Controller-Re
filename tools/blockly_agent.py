@@ -564,7 +564,9 @@ def _build_workspace_command(
             else:
                 sys.stderr.write(message + "\n")
             return EXIT_CHECK
-    result = blockly_author.save_workspace(checked.workspace, app_dir, stem)
+    result = blockly_author.save_workspace(
+        checked.workspace, app_dir, stem, checked=checked
+    )
     if args.json:
         _print_json(
             {
@@ -667,7 +669,9 @@ def _cmd_patch(args: argparse.Namespace) -> int:
     patched = blockly_author.patch_workspace(workspace, operations, catalog.data)
     if not patched.ok or patched.workspace is None:
         return _fail_list(args, patched.errors or ["操作を適用できませんでした"])
-    checked = blockly_author.check_workspace(patched.workspace, app_dir)
+    checked = blockly_author.check_workspace(
+        patched.workspace, app_dir, catalog=catalog.data
+    )
     if not checked.ok or checked.workspace is None:
         return _fail_list(
             args,
@@ -700,7 +704,9 @@ def _cmd_patch(args: argparse.Namespace) -> int:
                     "取り込み方をユーザーへ確認し、明示の許可があるときだけ "
                     "--overwrite-external を付けてください。",
                 )
-        result = blockly_author.save_workspace(checked.workspace, app_dir, args.stem)
+        result = blockly_author.save_workspace(
+            checked.workspace, app_dir, args.stem, checked=checked
+        )
         payload.update(
             {
                 "ok": result.status == "saved",

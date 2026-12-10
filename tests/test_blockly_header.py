@@ -138,8 +138,12 @@ def test_existing_menu_actions_keep_their_wiring() -> None:
 def test_header_stays_on_one_row_with_symbol_only_narrow_mode() -> None:
     """上段は折り返さず、狭幅では文字付きボタンを記号だけにすること。"""
     # Given: 編集画面の CSS
-    html = read_editor()
-    style = html[html.index("<style>") : html.index("</style>")]
+    css_path = BLOCKLY / "editor.css"
+    if css_path.is_file():
+        style = css_path.read_text(encoding="utf-8")
+    else:
+        html = read_editor()
+        style = html[html.index("<style>") : html.index("</style>")]
     bar = style[style.index("#bar {") : style.index("#bar .grp")]
     # When/Then: 上段は1行分（折り返しなし・44px前後）
     assert "nowrap" in bar

@@ -35,7 +35,10 @@ def read_editor() -> str:
 
 
 def style_block(html: str) -> str:
-    """`<style>` の中身を切り出す。"""
+    """CSS 本体（外出しの editor.css、無ければ `<style>`）を返す。"""
+    css = BLOCKLY / "editor.css"
+    if css.is_file():
+        return css.read_text(encoding="utf-8")
     return html[html.index("<style>") : html.index("</style>")]
 
 

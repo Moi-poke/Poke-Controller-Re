@@ -22,36 +22,45 @@ from pokecon.runtime.blockly.models import (
 )
 
 
-def check_spec(spec: Any, app_dir: str | Path) -> CheckResult:
+def check_spec(spec: Any, app_dir: str | Path, *, catalog: Any = None) -> CheckResult:
     """仕様を組み立て、保存前検査を順に通す。例外は投げない。"""
     try:
-        return _check_spec(spec, app_dir)
+        return _check_spec(spec, app_dir, catalog=catalog)
     except Exception as e:
         return CheckResult(False, errors=[f"検査できませんでした（{e}）"])
 
 
-def check_workspace(workspace_json: Any, app_dir: str | Path) -> CheckResult:
+def check_workspace(
+    workspace_json: Any, app_dir: str | Path, *, catalog: Any = None
+) -> CheckResult:
     """既存 workspace JSON を、保存前検査と同じ経路で検査する。
 
     ブロックID・配置・コメント・変数はそのまま保持し、生成コードの検査だけを
     共通化する。仕様（コンパクトJSON）からの再構築はしない。
     """
     try:
-        return _check_workspace(workspace_json, app_dir)
+        return _check_workspace(workspace_json, app_dir, catalog=catalog)
     except Exception as e:
         return CheckResult(False, errors=[f"検査できませんでした（{e}）"])
 
 
-def render_workspace(workspace_json: Any, app_dir: str | Path) -> RenderResult:
+def render_workspace(
+    workspace_json: Any, app_dir: str | Path, *, catalog: Any = None
+) -> RenderResult:
     """workspace JSON から Python を生成する。例外は投げない。"""
     try:
-        return _render_workspace(workspace_json, app_dir)
+        return _render_workspace(workspace_json, app_dir, catalog=catalog)
     except Exception as e:
         return RenderResult(False, errors=[f"生成できませんでした（{e}）"])
 
 
 def save_spec(
-    spec: Any, app_dir: str | Path, stem: str | None = None
+    spec: Any,
+    app_dir: str | Path,
+    stem: str | None = None,
+    *,
+    catalog: Any = None,
+    checked: CheckResult | None = None,
 ) -> blockly_save.SaveResult:
     """検査が通った仕様を `.py` / `.blockly.json` の対として保存する。"""
     try:
@@ -68,7 +77,8 @@ def save_spec(
                 message="保存できません:\n- " + "\n- ".join(stem_errors),
                 errors=stem_errors,
             )
-        checked = check_spec(spec, app_dir)
+        if checked is None:
+            checked = check_spec(spec, app_dir, catalog=catalog)
         if not checked.ok or checked.workspace is None:
             errors = checked.errors or ["検査に通りませんでした"]
             return blockly_save.SaveResult(
@@ -90,7 +100,12 @@ def save_spec(
 
 
 def save_workspace(
-    workspace_json: Any, app_dir: str | Path, stem: str
+    workspace_json: Any,
+    app_dir: str | Path,
+    stem: str,
+    *,
+    catalog: Any = None,
+    checked: CheckResult | None = None,
 ) -> blockly_save.SaveResult:
     """検査が通った workspace JSON を、そのままの構造で対として保存する。
 
@@ -110,7 +125,8 @@ def save_workspace(
                 message="保存できません:\n- " + "\n- ".join(stem_errors),
                 errors=stem_errors,
             )
-        checked = check_workspace(workspace_json, app_dir)
+        if checked is None:
+            checked = check_workspace(workspace_json, app_dir, catalog=catalog)
         if not checked.ok or checked.workspace is None:
             errors = checked.errors or ["検査に通りませんでした"]
             return blockly_save.SaveResult(
@@ -240,43 +256,53 @@ def catalog_markdown(catalog: Any, templates: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _check_spec(spec: Any, app_dir: str | Path) -> CheckResult:
-    catalog_result = blockly_headless.catalog(app_dir)
-    if not catalog_result.ok or catalog_result.data is None:
-        return CheckResult(
-            False,
-            errors=catalog_result.errors or ["Blockly のカタログを取得できません"],
-            warnings=catalog_result.warnings,
-            stem=_spec_stem(spec),
-        )
-    built = build_workspace(spec, catalog_result.data)
-    warnings = [*catalog_result.warnings, *built.warnings]
+def _check_spec(spec: Any, app_dir: str | Path, *, catalog: Any = None) -> CheckResult:
+    if catalog is None:
+        catalog_result = blockly_headless.catalog(app_dir)
+        if not catalog_result.ok or catalog_result.data is None:
+            return CheckResult(
+                False,
+                errors=catalog_result.errors or ["Blockly のカタログを取得できません"],
+                warnings=catalog_result.warnings,
+                stem=_spec_stem(spec),
+            )
+        catalog_data = catalog_result.data
+        cat_warnings = list(catalog_result.warnings)
+    else:
+        catalog_data = catalog
+        cat_warnings = []
+    built = build_workspace(spec, catalog_data)
+    warnings = [*cat_warnings, *built.warnings]
     stem = _spec_stem(spec)
     if not built.ok or built.workspace is None:
         return CheckResult(False, built.errors, warnings, built.workspace, "", stem)
-    return _inspect_workspace(
-        built.workspace, app_dir, catalog_result.data, warnings, stem
-    )
+    return _inspect_workspace(built.workspace, app_dir, catalog_data, warnings, stem)
 
 
-def _check_workspace(workspace_json: Any, app_dir: str | Path) -> CheckResult:
+def _check_workspace(
+    workspace_json: Any, app_dir: str | Path, *, catalog: Any = None
+) -> CheckResult:
     workspace, errors = _workspace_object(workspace_json)
     if errors or workspace is None:
         return CheckResult(False, errors)
     errors = _validate_json_text(workspace)
     if errors:
         return CheckResult(False, _dedupe(errors))
-    catalog_result = blockly_headless.catalog(app_dir)
-    if not catalog_result.ok or catalog_result.data is None:
-        return CheckResult(
-            False,
-            errors=catalog_result.errors or ["Blockly のカタログを取得できません"],
-            warnings=catalog_result.warnings,
-            workspace=workspace,
-        )
-    return _inspect_workspace(
-        workspace, app_dir, catalog_result.data, list(catalog_result.warnings), None
-    )
+    if catalog is None:
+        catalog_result = blockly_headless.catalog(app_dir)
+        if not catalog_result.ok or catalog_result.data is None:
+            return CheckResult(
+                False,
+                errors=catalog_result.errors or ["Blockly のカタログを取得できません"],
+                warnings=catalog_result.warnings,
+                workspace=workspace,
+            )
+        catalog_data = catalog_result.data
+        cat_warnings = list(catalog_result.warnings)
+    else:
+        catalog_data = catalog
+        cat_warnings = []
+    return _inspect_workspace(workspace, app_dir, catalog_data, cat_warnings, None)
 
 
 def _inspect_workspace(
@@ -309,8 +335,10 @@ def _inspect_workspace(
     return CheckResult(not errors, _dedupe(errors), warnings, workspace, code, stem)
 
 
-def _render_workspace(workspace_json: Any, app_dir: str | Path) -> RenderResult:
-    checked = _check_workspace(workspace_json, app_dir)
+def _render_workspace(
+    workspace_json: Any, app_dir: str | Path, *, catalog: Any = None
+) -> RenderResult:
+    checked = _check_workspace(workspace_json, app_dir, catalog=catalog)
     return RenderResult(
         checked.ok,
         code=checked.code,

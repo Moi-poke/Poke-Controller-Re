@@ -21,17 +21,28 @@ NEEDS_NODE = pytest.mark.skipif(
     shutil.which("node") is None, reason="node が無いため飛ばす"
 )
 
-#: editor.html と同じ読込順（pokecon_editor.js は無くても先へ進める）。
-_ASSETS = (
-    "blockly_compressed.js",
-    "blocks_compressed.js",
-    "python_compressed.js",
-    "msg/ja.js",
-    "pokecon_blocks.js",
-    "pokecon_capture.js",
-    "pokecon_editor.js",
-    "pokecon_quick.js",
-)
+
+#: editor.html と同じ読込順。assets_manifest.json を単一の正とする。
+def _load_manifest_assets() -> tuple[str, ...]:
+    manifest_path = BLOCKLY / "assets_manifest.json"
+    if manifest_path.is_file():
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        scripts = data.get("editor_scripts")
+        if isinstance(scripts, list) and scripts:
+            return tuple(str(item) for item in scripts)
+    return (
+        "blockly_compressed.js",
+        "blocks_compressed.js",
+        "python_compressed.js",
+        "msg/ja.js",
+        "pokecon_blocks.js",
+        "pokecon_capture.js",
+        "pokecon_editor.js",
+        "pokecon_quick.js",
+    )
+
+
+_ASSETS = _load_manifest_assets()
 
 _PRELUDE = """\
 'use strict';
@@ -60,17 +71,44 @@ _EDITOR_PRELUDE = """\
 const html = fs.readFileSync(path.join(root, 'editor.html'), 'utf8');
 const inline = html.match(/<script>([\\s\\S]*?)<\\/script>\\s*<\\/body>/)[1];
 function makeEl(id) {
-  return { id, value: '', textContent: '', className: '', style: {}, handlers: {},
-    attrs: {}, open: false, disabled: false, options: [],
-    appendChild(c) { this.options.push(c); }, focus() {},
-    setAttribute(k, v) { this.attrs[k] = v; },
+  const classes = new Set();
+  const el = { id, value: '', textContent: '', className: '', style: {}, handlers: {},
+    attrs: {}, dataset: {}, open: false, disabled: false, options: [], childNodes: [],
+    classList: {
+      add(...cs) { cs.forEach((c) => classes.add(c)); },
+      remove(...cs) { cs.forEach((c) => classes.delete(c)); },
+      toggle(c, force) {
+        if (force === undefined) { if (classes.has(c)) { classes.delete(c); return false; } classes.add(c); return true; }
+        if (force) { classes.add(c); } else { classes.delete(c); }
+        return Boolean(force);
+      },
+      contains(c) { return classes.has(c); },
+    },
+    appendChild(c) { this.options.push(c); this.childNodes.push(c); c.parentNode = this; return c; },
+    removeChild(c) {
+      const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); }
+      const j = this.options.indexOf(c); if (j >= 0) { this.options.splice(j, 1); }
+      return c;
+    },
+    focus() {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+    hasAttribute(k) { return k in this.attrs; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
     getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; },
     addEventListener(ev, fn) { this.handlers[ev] = fn; } };
+  return el;
 }
 const els = {};
 const doc = {
   getElementById(id) { if (!els[id]) { els[id] = makeEl(id); } return els[id]; },
   createElement() { return makeEl(''); },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  documentElement: makeEl('html'),
+  body: makeEl('body'),
   title: '',
 };
 const store = {};
@@ -92,7 +130,7 @@ sandbox.fetch = function (url, opts) {
   calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
   const key = String(url).replace('./', '').split('?')[0];
   const body = routes[key] || { ok: false, message: 'no route' };
-  return Promise.resolve({ json: () => Promise.resolve(body),
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body),
     headers: { get: () => 'application/json' } });
 };
 const ws = new Blockly.Workspace();
