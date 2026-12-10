@@ -104,6 +104,7 @@ class BconTransport(BconSessionMixin, BconRxMixin, BconLoopsMixin, Transport):
 
     name = "switch-bcon-inproc"
     capability = BCON_STATE
+    auto_start_live_worker = False
 
     def __init__(self, logger: Any = None, use_len12: bool = False) -> None:
         self._tx_listeners: list[Callable[[str], None]] = []

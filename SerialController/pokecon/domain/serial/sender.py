@@ -137,8 +137,17 @@ class Sender(SenderLiveMixin, SenderPostureMixin):
         # とは独立した門である。
         self._live_min_dwell_s = 0.016
         # Pico live-state 能力がある線だけ worker を立てる。
-        if self._liveCapable() and not is_bcon_transport(self.transport):
+        if self._shouldAutoStartLive():
             self.startLiveWorker()
+
+    def _shouldAutoStartLive(self) -> bool:
+        """Transport が live worker の自動起動を許可しているか。"""
+        if not self._liveCapable():
+            return False
+        auto_start = getattr(self.transport, "auto_start_live_worker", None)
+        if auto_start is not None:
+            return bool(auto_start)
+        return not is_bcon_transport(self.transport)
 
     # -- 入力ログの設定 -----------------------------------------------------
 
@@ -263,7 +272,7 @@ class Sender(SenderLiveMixin, SenderPostureMixin):
                 self.transport.add_listener(self.input_logger.feed)
             )
             linked = bool(self._input_log_linked)
-            need_live = self._liveCapable() and not is_bcon_transport(self.transport)
+            need_live = self._shouldAutoStartLive()
         if not linked:
             msg = (
                 "入力ログは、この通信方式（"
@@ -483,7 +492,7 @@ class Sender(SenderLiveMixin, SenderPostureMixin):
         いれば startLiveWorker が二重には起こさない。
         """
         opened = self.transport.open(portNum, portName, baudrate, **extra)
-        if opened and self._liveCapable() and not is_bcon_transport(self.transport):
+        if opened and self._shouldAutoStartLive():
             if not self.startLiveWorker():
                 # 直前の close が join を諦めた場合、停止指示を受けた古い
                 # worker がまだ send_row で詰まっている。そのままでは

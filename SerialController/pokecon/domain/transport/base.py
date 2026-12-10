@@ -61,6 +61,9 @@ class Transport(abc.ABC):
     # 将来の方式は独自の capability 名を持てる。未知値は Sender が
     # legacy 等価として扱う（同期 send_row、worker なし）。
     capability = LEGACY_ROW
+    # live 対応 Transport が open 時に Sender の live worker を自動起動するか。
+    # BCON 系は独自の live_loop を持つため False を宣言する。
+    auto_start_live_worker: bool = True
     # 走行記録（CSV ワイヤログ）用の送出フック。set_wire_tap() で付け外しする。
     _wire_tap: Callable[[float, str], None] | None = None
 

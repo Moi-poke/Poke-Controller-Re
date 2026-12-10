@@ -1,50 +1,63 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""bcon_proc.py - bcon送出路の別プロセス化（Phase 2）。
+"""bcon_proc.py - bcon送出路の別プロセス化（Phase 2）.
 
-GUIプロセスのGIL・描画負荷から120Hz送出を切り離す。子が
-シリアルポート・RXポンプ・live loop・会話opを所持し、親は
-`BconProcTransport` 越しに同一操作面を使う。フレーム化・SEQ
-（第2区画）は親に残し、送信ループ（第3区画）だけ移す。
-起動は素のPopen＋TCPループバック集合（multiprocessing.spawnの
-ハンドル複製が効かない環境でも動く）。
-
-子入口はモジュール関数 `_worker_main`（Windows spawn安全のため
-import時の副作用なし・tkinter非依存）。全メッセージはpicklable。
+IPC 層（`bcon_ipc.py`）と子ワーカー（`bcon_worker.py`）へ分離済み。
+既存 import 経路およびサブプロセス起動口（`_worker_main`）互換のため
+主要シンボルを再公開する。
 """
 
 from __future__ import annotations
 
 import atexit
-import base64
 import logging
-import math
-import os
-import pickle
 import queue
-import secrets
-import socket
-import subprocess
-import sys
+import secrets as secrets
+import socket as socket
+import subprocess as subprocess
 import threading
 import time
-import traceback
 from collections import deque
 from collections.abc import Callable
 from typing import Any
 
 from pokecon.domain.transport.base import BCON_STATE, Transport
-from pokecon.domain.transport.bcon import IMU_INTERVAL_S, BconTransport
-from pokecon.domain.transport.bcon_protocol import BAUD_TABLE
+from pokecon.domain.transport.bcon import (
+    IMU_INTERVAL_S as IMU_INTERVAL_S,
+    BconTransport as BconTransport,
+)
+from pokecon.domain.transport.bcon_ipc import (
+    PROC_ALIVE_POLL_S as PROC_ALIVE_POLL_S,
+    PROC_BAUD_HUNT_MIN_TIMEOUT_S as PROC_BAUD_HUNT_MIN_TIMEOUT_S,
+    PROC_HUNT_FIXED_S as PROC_HUNT_FIXED_S,
+    PROC_HUNT_SLACK_S as PROC_HUNT_SLACK_S,
+    PROC_HUNT_UPGRADE_S as PROC_HUNT_UPGRADE_S,
+    PROC_IMU_BATCH_MAX as PROC_IMU_BATCH_MAX,
+    PROC_IMU_CHUNKS_MAX as PROC_IMU_CHUNKS_MAX,
+    PROC_IMU_INFLIGHT_MAX as PROC_IMU_INFLIGHT_MAX,
+    PROC_IMU_MERGE_MAX as PROC_IMU_MERGE_MAX,
+    PROC_IMU_WINDOW_S as PROC_IMU_WINDOW_S,
+    PROC_PRESET_DESCRIPTION as PROC_PRESET_DESCRIPTION,
+    PROC_PRESET_NAME as PROC_PRESET_NAME,
+    PROC_RPC_MARGIN_S as PROC_RPC_MARGIN_S,
+    _ALLOWED_CALLS as _ALLOWED_CALLS,
+    _NO_IMU as _NO_IMU,
+    _PeerGone as _PeerGone,
+    _PopenHandle as _PopenHandle,
+    _QueueLogWriter as _QueueLogWriter,
+    _SocketQueue as _SocketQueue,
+    _baud_hunt_rpc_timeout as _baud_hunt_rpc_timeout,
+    _default_spawn as _default_spawn,
+    _enable_tcp_nodelay as _enable_tcp_nodelay,
+    _imu_plan_for_worker as _imu_plan_for_worker,
+    _picklable as _picklable,
+    _queue_get_nowait as _queue_get_nowait,
+    _recv_framed as _recv_framed,
+)
 from pokecon.domain.transport.bcon_shared import (
-    ZERO_LIVE_STATS as _ZERO_LIVE_STATS,
-    ZERO_STATUS as _ZERO_STATUS,
     add_unique_listener,
     clamp_imu_tuple,
     imu_combine as _imu_combine,
-    imu_plan_frames as _imu_plan_frames,
-    imu_sample_of as _imu_sample_of,
-    imu_split_even as _imu_split_even,
     normalize_live_stats,
     normalize_status,
     notify_imu_listeners,
@@ -52,677 +65,7 @@ from pokecon.domain.transport.bcon_shared import (
     precise_timer as _precise_timer,
     remove_registered_listener,
 )
-
-PROC_PRESET_NAME = "switch-bcon"
-PROC_PRESET_DESCRIPTION = (
-    "Switch-bconへSTATEバイナリを送る（Pico 2 W・既定1Mbps・HELLO必須・別プロセス送出）"
-)
-PROC_RPC_MARGIN_S = 5.0
-PROC_ALIVE_POLL_S = 0.2
-
-#: 子が受け取って ack を返すまで親が持つIMUフレームの上限。
-#: 200Hzの通常運転では0〜1。子がRPCで詰まっている間だけ2で頭打ちに
-#: なり、以降は親の合算メールボックスへ畳む（窓内の角度は合計で保存）。
-PROC_IMU_INFLIGHT_MAX = 2
-#: 子が詰まっている間に親が畳むサンプルの上限（200Hzなら20件＝100ms）。
-#: 件数に加えて実時間でも100msを超えた古い分を捨てる。
-#: 厳密な角度保存はこの窓の内側だけ（hold/stop/openでも待ちは捨てる）。
-PROC_IMU_MERGE_MAX = 20
-PROC_IMU_WINDOW_S = 0.1
-#: 子が1回で読み進むIMUフレーム数の上限（FIFOを独占しない）。
-PROC_IMU_BATCH_MAX = 64
-#: 子が1バッチで線へ出すフレーム数の上限。int16に収まらない合計は
-#: 次バッチへ繰り越し、合計角度を落とさない。
-PROC_IMU_CHUNKS_MAX = 3
-
-#: baud hunt 1候補あたりの固定時間（子の quick HELLO 0.15s＋呼び水 0.7s）。
-PROC_HUNT_FIXED_S = 0.85
-#: lock 後の上位rate昇格（set_baud_index 最大2.0s・失敗時は旧rateへ戻す）
-#: ＋復帰確認（旧rate HELLO 0.5s を最大2回＋呼び水0.7s）。
-PROC_HUNT_UPGRADE_S = 3.8
-#: 候補間の_set_baud・子の直列化など端数の余裕。
-PROC_HUNT_SLACK_S = 2.0
-#: baud_hunt の RPC 待ち下限。子の全候補scan＋昇格/復帰の最悪見積もり
-#: （既定5候補・per=2.0で約30s）に余裕を持たせ、従来の固定30sより広く取る。
-PROC_BAUD_HUNT_MIN_TIMEOUT_S = 45.0
-
-# 子へ送ってよい会話op（親の公開口と1:1）。増やすときは子実装と同時に。
-_ALLOWED_CALLS = frozenset(
-    {
-        "is_open",
-        "hello",
-        "ping",
-        "request_status",
-        "request_color",
-        "last_status",
-        "last_player_info",
-        "last_rumble",
-        # 受信ポンプが諦めたか。親側にポンプが無いので子へ問う。
-        "rx_dead",
-        "baud_hunt",
-        "set_baud_index",
-        "set_wired_mode",
-        "set_emulate_mode",
-        "send_beacon",
-        "send_config",
-        "send_keyboard",
-        "start_live_loop",
-        "stop_live_loop",
-        "live_loop_running",
-        "live_stats",
-        "request_bootsel",
-        "request_reconnect",
-        "hello_established",
-        "hold_input",
-        "current_baud",
-        "send_imu",
-    }
-)
-
-#: bcon_shared から移植したヘルパー群の再公開（互換・テスト用参照）。
-_ = (_imu_split_even, _ZERO_STATUS, _ZERO_LIVE_STATS)
-
-
-def _picklable(value: Any) -> bool:
-    """IPCに載せられる値か。"""
-    try:
-        pickle.dumps(value)
-    except Exception:
-        return False
-    return True
-
-
-def _baud_hunt_rpc_timeout(candidates: Any, timeout_per: Any) -> float:
-    """baud_hunt の RPC 待ち（秒）を子の最悪時間から見積もる。
-
-    子は候補ごとに quick HELLO(0.15s)→呼び水(0.7s)→HELLO(per) を
-    最大2回試し（呼び水の後の成功でもう一度確認するため）、lock 後に
-    set_baud_index(3)（最大2.0s・失敗時は旧rateへ戻す）と旧rateの
-    HELLO確認（0.5s×2＋呼び水0.7s）を足す。
-    scan の再走は無い。候補数は子が重複を削る前の件数で見積もる（上限）。
-    子の clamp と同じ範囲へ per を丸め、推定値が小さいときは従来の固定
-    30sより広い下限へ揃える。timeout_per の解釈は子（BconTransport）と揃える。
-    """
-    try:
-        per = float(timeout_per)
-    except (TypeError, ValueError):
-        per = 0.5
-    if math.isnan(per):
-        per = 0.5
-    elif math.isinf(per):
-        per = 2.0
-    else:
-        per = max(0.1, min(per, 2.0))
-    try:
-        attempts = len(candidates) if candidates is not None else len(BAUD_TABLE)
-    except TypeError:
-        attempts = len(BAUD_TABLE)
-    scan = max(1, int(attempts)) * (PROC_HUNT_FIXED_S + 2.0 * per)
-    return max(
-        PROC_BAUD_HUNT_MIN_TIMEOUT_S,
-        scan + PROC_HUNT_UPGRADE_S + PROC_HUNT_SLACK_S,
-    )
-
-
-def _enable_tcp_nodelay(sock: Any) -> None:
-    """ループバックの小包をNagle/遅延ACKで溜めない（失敗は握る）。
-
-    IMUは5ms刻みの小さなopを親→子へ流す。Nagleが効くと20ms級に
-    まとめられ、子の送出周期と噛み合わず遅延・取りこぼしになる。
-    設定できない環境（非TCPの差し替え等）でも続行する。
-    """
-    try:
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    except Exception:
-        pass
-
-
-class _PeerGone(EOFError):
-    """相手が死んだ（ソケットEOF）。"""
-
-
-#: 非ブロッキングgetで「まだ無い」を表す。None（有効なメッセージ）と区別する。
-_NO_IMU = object()
-
-
-def _queue_get_nowait(q: Any) -> Any:
-    """キューから1件を非ブロッキングで取る。無ければ `_NO_IMU`。
-
-    `_SocketQueue` はソケットをselect(0)で覗く。標準のqueue.Queueは
-    get_nowait()。どちらも「空」と「壊れた」を混ぜない。
-    """
-    getter = getattr(q, "get_nowait", None)
-    if callable(getter):
-        try:
-            return getter()
-        except queue.Empty:
-            return _NO_IMU
-    try:
-        return q.get(timeout=0)
-    except queue.Empty:
-        return _NO_IMU
-
-
-def _imu_plan_for_worker(
-    samples: list[tuple[int, int, int, int, int, int]],
-    carry: list[int],
-) -> tuple[list[tuple[int, int, int, int, int, int]], list[int]]:
-    """PROC_IMU_CHUNKS_MAX を反映して IMU フレーム列を組む。"""
-    return _imu_plan_frames(samples, carry, chunks_max=PROC_IMU_CHUNKS_MAX)
-
-
-class _SocketQueue:
-    """TCP上のキュー代役。put/get(timeout)の口だけ持つ。
-
-    1本の全二重ソケットを方向別に2つ包んで使う（受信バッファは
-    包み毎に独立。送受信の混用はしないこと）。
-    """
-
-    def __init__(self, sock: socket.socket, name: str = "") -> None:
-        self._sock = sock
-        self._name = name
-        self._buf = bytearray()
-        self._send_lock = threading.Lock()
-        try:
-            sock.setblocking(True)
-        except Exception:
-            pass
-
-    def put(self, obj: Any) -> None:
-        raw = pickle.dumps(obj, protocol=4)
-        blob = len(raw).to_bytes(4, "big") + raw
-        with self._send_lock:
-            self._sock.sendall(blob)
-
-    def get(self, timeout: float | None = None) -> Any:
-        import select as _select
-
-        deadline = None if timeout is None else time.monotonic() + float(timeout)
-        while True:
-            while len(self._buf) >= 4:
-                size = int.from_bytes(bytes(self._buf[:4]), "big")
-                if len(self._buf) >= 4 + size:
-                    raw = bytes(self._buf[4 : 4 + size])
-                    del self._buf[: 4 + size]
-                    try:
-                        return pickle.loads(raw)
-                    except Exception:
-                        continue
-                break
-            if deadline is not None:
-                remain = deadline - time.monotonic()
-                if remain <= 0:
-                    raise queue.Empty()
-            else:
-                remain = None
-            try:
-                ready, _, _ = _select.select([self._sock], [], [], remain)
-            except Exception as err:
-                raise _PeerGone(f"{self._name} select failed") from err
-            if not ready:
-                raise queue.Empty()
-            try:
-                chunk = self._sock.recv(65536)
-            except Exception as err:
-                raise _PeerGone(f"{self._name} recv failed") from err
-            if not chunk:
-                raise _PeerGone(f"{self._name} EOF")
-            self._buf.extend(chunk)
-
-    def get_nowait(self) -> Any:
-        """1件を非ブロッキングで取る。無ければ `_NO_IMU`。"""
-        import select as _select
-
-        while True:
-            while len(self._buf) >= 4:
-                size = int.from_bytes(bytes(self._buf[:4]), "big")
-                if len(self._buf) < 4 + size:
-                    break
-                raw = bytes(self._buf[4 : 4 + size])
-                del self._buf[: 4 + size]
-                try:
-                    return pickle.loads(raw)
-                except Exception:
-                    continue
-            try:
-                ready, _, _ = _select.select([self._sock], [], [], 0)
-            except Exception as err:
-                raise _PeerGone(f"{self._name} select failed") from err
-            if not ready:
-                return _NO_IMU
-            try:
-                chunk = self._sock.recv(65536)
-            except Exception as err:
-                # ブロッキングソケットのselect(0)直後は通常起きない。
-                # 起きたら「まだ無い」と誤認せず相手死亡として扱う。
-                raise _PeerGone(f"{self._name} recv failed") from err
-            if not chunk:
-                raise _PeerGone(f"{self._name} EOF")
-            self._buf.extend(chunk)
-
-    def close(self) -> None:
-        try:
-            self._sock.close()
-        except Exception:
-            pass
-
-
-class _QueueLogWriter:
-    """子のprintを親へ運ぶ。LogPaneのリダイレクタと同型。"""
-
-    def __init__(self, evt_q: Any) -> None:
-        self._evt_q = evt_q
-
-    def write(self, text: Any) -> int:
-        try:
-            chunk = str(text)
-        except Exception:
-            return 0
-        try:
-            for line in chunk.splitlines():
-                if line.strip():
-                    self._evt_q.put(("log", line))
-        except Exception:
-            pass
-        return len(chunk)
-
-    def flush(self) -> None:
-        return None
-
-
-def _worker_main(cmd_q: Any, evt_q: Any, cfg: dict) -> None:
-    """子プロセス入口。例外では落ちず、止め指示でのみ抜ける。
-
-    親が死ぬとcmd口がEOFになるため、そこで線を閉じて抜ける
-    （TerminateProcess殺しではdaemon指定が効かないための対策）。
-    """
-    sys.stdout = _QueueLogWriter(evt_q)
-    _precise_timer(True)
-    try:
-        import logging
-
-        logging.getLogger().addHandler(logging.NullHandler())
-    except Exception:
-        pass
-    try:
-        transport = BconTransport(
-            logger=None, use_len12=bool((cfg or {}).get("use_len12", False))
-        )
-    except Exception:
-        traceback.print_exc()
-        return
-
-    def _forward_frame(frame: Any) -> None:
-        # 全転送を残す。選別は親の購読側で行い、ここで削らない。
-        # 他の購読者がlive/状態確認で全ftype（STATUS等）を要するため、
-        # 絞ると壊れる。T1数え（ftype別rx率・qsize）はBconSetup側で賄え、
-        # 配達の帰属付けは要らない旨の史料として残す。
-        try:
-            ftype = int(frame[0]) & 0xFF
-            payload = bytes(frame[1])
-            seq = int(frame[2]) & 0xFF
-        except (TypeError, ValueError, IndexError):
-            return
-        try:
-            evt_q.put(("rx", ftype, payload, seq))
-        except Exception:
-            pass
-
-    def _hook_begin(row: Any, show: Any = True) -> None:
-        try:
-            evt_q.put(("hook", "begin", str(row), bool(show)))
-        except Exception:
-            pass
-
-    def _hook_end(row: Any, show: Any = True) -> None:
-        try:
-            evt_q.put(("hook", "end", str(row), bool(show)))
-        except Exception:
-            pass
-
-    try:
-        transport.set_hooks(_hook_begin, _hook_end)
-    except Exception:
-        pass
-    try:
-        transport.subscribe_rx(_forward_frame)
-    except Exception:
-        pass
-
-    def _forward_tx(row: Any) -> None:
-        # 送った行の写しだけを親へ運ぶ。選別（STATEのみ・同一行削り）は
-        # 本家の _notify_tx が済ませているため、ここで削らない。
-        try:
-            evt_q.put(("tx", str(row)))
-        except Exception:
-            pass
-
-    try:
-        transport.add_listener(_forward_tx)
-    except Exception:
-        pass
-
-    def _reply(call_id: Any, ok: bool, result: Any) -> None:
-        try:
-            evt_q.put(("reply", call_id, bool(ok), result))
-        except Exception:
-            pass
-
-    def _ack_imu(seq: Any, ok: bool) -> None:
-        """IMUフレームの処理完了を親へ返す（親のack待ち枠を空ける）。"""
-        if seq is None:
-            return
-        try:
-            evt_q.put(("imu_ack", int(seq), bool(ok)))
-        except Exception:
-            pass
-
-    # 子が1件処理している間に届いたIMUを合流させるための保留。
-    # 非IMUのopは順序を保つため、次の周回で処理する。
-    pending: deque[Any] = deque()
-    # int16に割り切れなかった角度。次のサンプルへ足して合計を保つ。
-    imu_carry = [0, 0, 0]
-
-    while True:
-        try:
-            msg = pending.popleft() if pending else cmd_q.get()
-        except _PeerGone:
-            # 親が死んだ（ソケットEOF）。線を閉じて静かに抜ける。
-            break
-        except Exception:
-            break
-        try:
-            op = msg[0] if isinstance(msg, tuple) and msg else ""
-        except Exception:
-            continue
-        try:
-            if op == "stop":
-                imu_carry = [0, 0, 0]
-                break
-            if op == "close":
-                imu_carry = [0, 0, 0]
-                _, call_id = msg[:2]
-                try:
-                    transport.close()
-                except Exception:
-                    traceback.print_exc()
-                _reply(call_id, True, True)
-                continue
-            if op == "imu_reset":
-                # stop/start の境目。前の持ち主が割り切れず残した角度を
-                # 次のサンプルへ混ぜない（子側の繰越だけを捨てる）。
-                imu_carry = [0, 0, 0]
-                continue
-            if op == "imu":
-                # 返信待ちはしない。子のRPCが長引いた間に溜まったIMUは、
-                # 1本ずつ書かず「加速度=最新・ジャイロ=和」で畳む。
-                # 40本の古いフレームを線へ流さないための要。
-                samples: list[tuple[int, int, int, int, int, int]] = []
-                seqs: list[int] = []
-                incoming: Any = msg
-                peer_gone = False
-                while True:
-                    sample = _imu_sample_of(incoming)
-                    seq: int | None = None
-                    if isinstance(incoming, tuple) and len(incoming) >= 8:
-                        try:
-                            seq = int(incoming[7])
-                        except (TypeError, ValueError):
-                            seq = None
-                    if sample is None:
-                        # 形が壊れたIMU。親の枠を塞がないようackは返す。
-                        _ack_imu(seq, False)
-                        break
-                    samples.append(sample)
-                    if seq is not None:
-                        seqs.append(seq)
-                    if len(samples) >= PROC_IMU_BATCH_MAX:
-                        break
-                    try:
-                        incoming = _queue_get_nowait(cmd_q)
-                    except _PeerGone:
-                        peer_gone = True
-                        break
-                    if incoming is _NO_IMU:
-                        break
-                    if not (
-                        isinstance(incoming, tuple)
-                        and incoming
-                        and incoming[0] == "imu"
-                    ):
-                        pending.appendleft(incoming)
-                        break
-                carry_next = imu_carry
-                frames: list[tuple[int, int, int, int, int, int]] = []
-                if samples:
-                    frames, carry_next = _imu_plan_for_worker(samples, imu_carry)
-                ok_all = True
-                for frame in frames:
-                    try:
-                        if not bool(transport.send_imu(*frame)):
-                            ok_all = False
-                    except Exception:
-                        traceback.print_exc()
-                        ok_all = False
-                # 線へ出せなかった残差は持ち越さない。hold/close/再openの
-                # あとに古い角度を再生しないため（出せた分だけが正）。
-                imu_carry = carry_next if ok_all else [0, 0, 0]
-                for seq in seqs:
-                    _ack_imu(seq, ok_all)
-                if peer_gone:
-                    break
-                continue
-            if op == "open":
-                imu_carry = [0, 0, 0]
-                _, call_id, port_num, port_name, baudrate = msg[:5]
-                try:
-                    ok = bool(transport.open(port_num, port_name, baudrate))
-                    error = transport.last_open_error()
-                except Exception as exc:
-                    traceback.print_exc()
-                    ok, error = False, str(exc)
-                _reply(call_id, True, {"opened": ok, "error": error})
-            elif op == "stage":
-                _, row, measure = msg
-                try:
-                    transport.send_row(
-                        row if isinstance(row, str) else "",
-                        bool(measure),
-                    )
-                except Exception:
-                    traceback.print_exc()
-            elif op == "poke":
-                try:
-                    transport.flush_pending()
-                except Exception:
-                    pass
-            elif op == "call":
-                _, call_id, method, args = msg
-                if method not in _ALLOWED_CALLS:
-                    _reply(call_id, False, {"error": f"unknown op: {method!r}"})
-                    continue
-                if (
-                    method == "hold_input"
-                    and isinstance(args, tuple)
-                    and args
-                    and bool(args[0])
-                ):
-                    # hold後の再開にhold前の残差を混ぜない。
-                    imu_carry = [0, 0, 0]
-                try:
-                    func = getattr(transport, method)
-                    result = func(*args) if isinstance(args, tuple) else func()
-                    _reply(call_id, True, result)
-                except Exception:
-                    traceback.print_exc()
-                    _reply(call_id, False, None)
-            # 未知opは無視する（新旧の版ずれで落とさない）。
-        except Exception:
-            traceback.print_exc()
-            continue
-    try:
-        transport.close()
-    except Exception:
-        pass
-    finally:
-        _precise_timer(False)
-
-
-class _PopenHandle:
-    """subprocess.Popenの最小handle（is_alive/terminate/join）。"""
-
-    def __init__(self, proc: Any) -> None:
-        self._proc = proc
-
-    def is_alive(self) -> bool:
-        try:
-            return self._proc.poll() is None
-        except Exception:
-            return False
-
-    def terminate(self) -> None:
-        try:
-            self._proc.terminate()
-        except Exception:
-            pass
-
-    def join(self, timeout: float | None = None) -> None:
-        try:
-            self._proc.wait(timeout=timeout)
-        except Exception:
-            pass
-
-
-def _default_spawn(entry: Any, cfg: dict) -> tuple[Any, Any, Any]:
-    """本物の起動。素のPopen＋TCPループバック集合で集合する。
-
-    multiprocessing.spawnのハンドル複製が効かない環境でも動く。
-    子は `-m pokecon.domain.transport.bcon_proc_child` で起動する。
-    """
-    _ = entry
-    transport_dir = os.path.dirname(os.path.abspath(__file__))
-    # transport → domain → pokecon → SerialController（sys.path に置く場所）
-    controller_dir = os.path.dirname(os.path.dirname(os.path.dirname(transport_dir)))
-    child_mod = os.path.join(transport_dir, "bcon_proc_child.py")
-    if not os.path.isfile(child_mod):
-        raise RuntimeError("bcon_proc_child module not found")
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        listener.settimeout(15.0)
-        port = int(listener.getsockname()[1])
-        token = secrets.token_hex(16)
-        try:
-            cfg_raw = pickle.dumps(dict(cfg or {}), protocol=4)
-        except Exception as err:
-            raise RuntimeError("proc cfg not picklable") from err
-        cfg_b64 = base64.b64encode(cfg_raw).decode("ascii")
-        env = dict(os.environ)
-        path_key = "PYTHONPATH"
-        env[path_key] = controller_dir + os.pathsep + env.get(path_key, "")
-        child_exe = sys.executable
-        if (
-            sys.platform == "win32"
-            and os.path.basename(child_exe).lower() == "pythonw.exe"
-        ):
-            # ランチャー経由では pythonw.exe で動くため、子には同階層の python.exe を使う
-            # （CREATE_NO_WINDOW を付けるのでコンソール窓は出ない）。
-            candidate = os.path.join(os.path.dirname(child_exe), "python.exe")
-            if os.path.isfile(candidate):
-                child_exe = candidate
-        proc = subprocess.Popen(
-            [
-                child_exe,
-                "-m",
-                "pokecon.domain.transport.bcon_proc_child",
-                str(port),
-                token,
-                cfg_b64,
-            ],
-            cwd=controller_dir,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=(
-                subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-            ),
-        )
-        try:
-            conn, _addr = listener.accept()
-        except Exception as err:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            raise RuntimeError("proc child did not connect") from err
-        _enable_tcp_nodelay(conn)
-        try:
-            conn.settimeout(15.0)
-            hello = _recv_framed(conn)
-        except Exception as err:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            try:
-                conn.close()
-            except Exception:
-                pass
-            raise RuntimeError("proc child hello failed") from err
-        finally:
-            try:
-                listener.close()
-            except Exception:
-                pass
-        if (
-            not isinstance(hello, tuple)
-            or len(hello) != 2
-            or hello[0] != "hello-child"
-            or hello[1] != token
-        ):
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-            try:
-                conn.close()
-            except Exception:
-                pass
-            raise RuntimeError("proc child token mismatch")
-        try:
-            conn.settimeout(None)
-        except Exception:
-            pass
-    except Exception:
-        try:
-            listener.close()
-        except Exception:
-            pass
-        raise
-    cmd_q = _SocketQueue(conn, name="cmd")
-    evt_q = _SocketQueue(conn, name="evt")
-    return _PopenHandle(proc), cmd_q, evt_q
-
-
-def _recv_framed(sock: socket.socket) -> Any:
-    """1フレーム受信（集合時のhello用）。"""
-    need = 4
-    buf = bytearray()
-    while len(buf) < need:
-        chunk = sock.recv(need - len(buf))
-        if not chunk:
-            raise _PeerGone("hello EOF")
-        buf.extend(chunk)
-    size = int.from_bytes(bytes(buf[:4]), "big")
-    while len(buf) < 4 + size:
-        chunk = sock.recv(4 + size - len(buf))
-        if not chunk:
-            raise _PeerGone("hello EOF")
-        buf.extend(chunk)
-    return pickle.loads(bytes(buf[4 : 4 + size]))
+from pokecon.domain.transport.bcon_worker import _worker_main as _worker_main
 
 
 class BconProcTransport(Transport):
@@ -734,6 +77,7 @@ class BconProcTransport(Transport):
 
     name = "switch-bcon"
     capability = BCON_STATE
+    auto_start_live_worker = False
     #: is_open は子プロセスへの同期往復（timeout 付き）なので、8ms の送出
     #: ループからは問い合わせさせない（周期が崩れる）。
     is_open_is_local = False

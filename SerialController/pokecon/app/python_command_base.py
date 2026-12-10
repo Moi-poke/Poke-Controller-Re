@@ -81,26 +81,28 @@ _POKECON_APP_DIR = os.path.dirname(
 )
 
 
+_TIMER_PERIOD_SET = False
+
+
 def _begin_timer_period() -> None:
-    """Windows のタイマー分解能を 1ms に上げる。
+    """Windows のタイマー分解能を 1ms に上げる（初回コマンド開始時に遅延実行）。
 
     既定は約15.6ms で、time.sleep / Event.wait がその粒度でしか効かない。
     分解能を上げておくと _SPIN_MARGIN を 5ms から 1ms へ下げられ、
     ビジーループの時間を 1/5 にできる。プロセス全体に効く設定なので
-    import 時に1度だけ呼び、終了時に戻す。
+    1度だけ呼び、終了時に戻す。
     """
-    if os.name != "nt":
+    global _TIMER_PERIOD_SET
+    if _TIMER_PERIOD_SET or os.name != "nt":
         return
     try:
         import ctypes
 
         ctypes.windll.winmm.timeBeginPeriod(1)
         atexit.register(ctypes.windll.winmm.timeEndPeriod, 1)
+        _TIMER_PERIOD_SET = True
     except Exception:
         logger.warning("timeBeginPeriod is unavailable; timer stays coarse")
-
-
-_begin_timer_period()
 
 
 # Python command
@@ -337,6 +339,7 @@ class PythonCommand(CommandBase.Command, OperateMixin, DialogMixin):
             logger.warning("Command is already running")
             return False
 
+        _begin_timer_period()
         self._running = True
         self.alive = True
         self._stop_event.clear()

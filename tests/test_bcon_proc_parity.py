@@ -31,6 +31,7 @@ LOCAL_ONLY = {
     "add_imu_listener",
     "remove_imu_listener",
     "set_hooks",
+    "set_wire_tap",
     "start_rx_pump",
     # IMU loopは親側で回す（sourceがコールバックで子へ渡せない）。
     "start_imu_loop",
