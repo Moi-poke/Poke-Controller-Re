@@ -55,12 +55,18 @@ from pokecon.domain.transport.bcon_ipc import (
     _recv_framed as _recv_framed,
 )
 from pokecon.domain.transport.bcon_proc_imu import BconProcImuMixin
+from pokecon.domain.transport.bcon_protocol import (
+    T_PLAYER_INFO,
+    T_RUMBLE,
+    T_STATUS,
+)
 from pokecon.domain.transport.bcon_shared import (
     add_unique_listener,
     normalize_live_stats,
     normalize_status,
     notify_tx_listeners,
     remove_registered_listener,
+    zero_status,
 )
 from pokecon.domain.transport.bcon_worker import _worker_main as _worker_main
 
@@ -117,6 +123,10 @@ class BconProcTransport(BconProcImuMixin, Transport):
         self._rpc_log_t = 0.0
         self._rx_fanout_total = 0
         self._rx_fanout_last = 0
+        self._rx_cache_lock = threading.Lock()
+        self._cached_status: dict[str, int] | None = None
+        self._cached_player_info: bytes | None = None
+        self._cached_rumble: bytes | None = None
         self._init_imu_state()
         try:
             atexit.register(self._terminate_worker)
@@ -124,6 +134,34 @@ class BconProcTransport(BconProcImuMixin, Transport):
             pass
 
     # -- 寿命 ----------------------------------------------------------
+
+    def _clear_rx_cache(self) -> None:
+        """親側 RX キャッシュを接続境界・死亡時に消す。"""
+        with self._rx_cache_lock:
+            self._cached_status = None
+            self._cached_player_info = None
+            self._cached_rumble = None
+
+    def _note_rx_cache(self, ftype: int, payload: bytes) -> None:
+        """子から転送された RX フレームを親側キャッシュへ反映する。"""
+        if ftype == T_STATUS:
+            if len(payload) != 7:
+                return
+            status = {
+                "flags": int(payload[0]) & 0xFF,
+                "last_seq": int(payload[1]) & 0xFF,
+                "err_crc": int.from_bytes(payload[2:4], "little") & 0xFFFF,
+                "err_drop": int.from_bytes(payload[4:6], "little") & 0xFFFF,
+                "errcode": int(payload[6]) & 0xFF,
+            }
+            with self._rx_cache_lock:
+                self._cached_status = status
+        elif ftype == T_PLAYER_INFO:
+            with self._rx_cache_lock:
+                self._cached_player_info = payload
+        elif ftype == T_RUMBLE:
+            with self._rx_cache_lock:
+                self._cached_rumble = payload
 
     def _worker_alive(self) -> bool:
         try:
@@ -138,6 +176,7 @@ class BconProcTransport(BconProcImuMixin, Transport):
     def _mark_dead(self) -> None:
         self._dead = True
         self._opened = False
+        self._clear_rx_cache()
         with self._pending_lock:
             pending = list(self._pending.values())
             self._pending.clear()
@@ -279,6 +318,10 @@ class BconProcTransport(BconProcImuMixin, Transport):
             try:
                 if kind == "rx":
                     _, ftype, payload, seq = evt
+                    ftype_i = int(ftype)
+                    payload_b = bytes(payload)
+                    seq_i = int(seq)
+                    self._note_rx_cache(ftype_i, payload_b)
                     with self._subs_lock:
                         subs = list(self._subs)
                     # 配達数の数え（H3切り分け用・intだけ・I/Oなし）。
@@ -289,7 +332,7 @@ class BconProcTransport(BconProcImuMixin, Transport):
                         pass
                     for func in subs:
                         try:
-                            func((int(ftype), bytes(payload), int(seq)))
+                            func((ftype_i, payload_b, seq_i))
                         except Exception:
                             pass
                 elif kind == "tx":
@@ -520,12 +563,14 @@ class BconProcTransport(BconProcImuMixin, Transport):
             self._open_error = "BCON 子プロセスの open 応答が不正です。"
         self._opened = ok
         if ok:
+            self._clear_rx_cache()
             self._tx_last_note = None
             with self._imu_tx_lock:
                 self._clear_imu_mailbox_locked()
                 self._imu_inflight.clear()
                 self._imu_hold = False
         if not ok:
+            self._clear_rx_cache()
             self._warn(f"bcon-procのopenが子で失敗しました({label}): {box!r}")
             self._terminate_worker()
         return ok
@@ -571,6 +616,7 @@ class BconProcTransport(BconProcImuMixin, Transport):
             pass
         finally:
             self._opened = False
+            self._clear_rx_cache()
             self._terminate_worker()
 
     def is_open(self) -> bool:
@@ -766,20 +812,44 @@ class BconProcTransport(BconProcImuMixin, Transport):
         return self._rpc_bool("rx_dead", (), 3.0)
 
     def last_rumble(self) -> bytes:
-        """直近RUMBLE payloadの写し。未受信・失敗は空。例外は投げない。"""
+        """直近RUMBLE payloadの写し。親側キャッシュ優先、未受信時はRPC。"""
+        if not self._worker_alive():
+            return b""
+        with self._rx_cache_lock:
+            cached = self._cached_rumble
+        if cached is not None:
+            return cached
         return self._rpc_bytes("last_rumble")
 
     def last_status(self) -> dict[str, int]:
+        """直近STATUSの写し。親側キャッシュ優先、未受信時はRPC。"""
+        if not self._worker_alive():
+            return zero_status()
+        with self._rx_cache_lock:
+            cached = self._cached_status
+        if cached is not None:
+            return dict(cached)
         ok, result = self._call("last_status", (), timeout=3.0)
         return normalize_status(result) if ok else normalize_status(None)
 
     def last_player_info(self) -> bytes:
+        """直近PLAYER_INFO payloadの写し。親側キャッシュ優先、未受信時はRPC。"""
+        if not self._worker_alive():
+            return b""
+        with self._rx_cache_lock:
+            cached = self._cached_player_info
+        if cached is not None:
+            return cached
         return self._rpc_bytes("last_player_info")
 
     def request_status(
         self, timeout: float = 1.0, quiet: bool = False
     ) -> dict[str, int] | None:
-        return self._rpc_optional_dict("request_status", (timeout, quiet), timeout)
+        result = self._rpc_optional_dict("request_status", (timeout, quiet), timeout)
+        if result is not None:
+            with self._rx_cache_lock:
+                self._cached_status = normalize_status(result)
+        return result
 
     def baud_hunt(self, candidates: Any = None, timeout_per: float = 0.5) -> int | None:
         """子で scan し、lock 後の上位rate昇格まで含む結果を返す。"""
