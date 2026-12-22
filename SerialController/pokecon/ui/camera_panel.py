@@ -33,10 +33,10 @@ from pokecon.domain.dshow_devices import list_video_input_devices
 from pokecon.ui import WindowUtils
 from pokecon.ui.GuiAssets import CaptureArea
 from pokecon.ui.app_context import PanelHostProxy
-from pokecon.ui.combo_fit import fit_combo_width
 from pokecon.ui.preview.filter_dialog import open_filter_dialog
-from pokecon.ui.tab_fit import TabFit
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.combo_fit import fit_combo_width
+from pokecon.ui.widgets.tab_fit import TabFit
+from pokecon.ui.widgets.tooltip import Tooltip
 
 # openCamera() が錠を待つ上限。裏の CameraOpener が握ったままなのは、
 # 開けない機器への cv2.VideoCapture() が driver の中で止まっている場合。

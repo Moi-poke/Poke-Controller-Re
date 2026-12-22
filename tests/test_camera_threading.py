@@ -342,9 +342,12 @@ def test_prepare_src_caches_on_same_seq(monkeypatch: Any) -> None:
 
 def test_match_cache_skips_redundant_match(monkeypatch: Any) -> None:
     """固定 scene で matchTemplate 呼び出しが減る。新 frame では再実行。"""
-    import pokecon.domain.CommandVision as VisMod
     from pokecon.domain.Camera import LatestFrame
     from pokecon.domain.CommandVision import VisionMixin
+    from pokecon.domain.vision import (
+        frame_pipeline as FramePipeMod,
+        template_matching as TmplMatchMod,
+    )
 
     lf = LatestFrame()
     lf.put(np.zeros((16, 16, 3), dtype=np.uint8), time.perf_counter_ns())
@@ -361,7 +364,8 @@ def test_match_cache_skips_redundant_match(monkeypatch: Any) -> None:
             return int(lf.seq)
 
     tmpl = np.zeros((4, 4), dtype=np.uint8)
-    monkeypatch.setattr(VisMod, "_imread_or_raise", lambda *a, **k: tmpl)
+    monkeypatch.setattr(FramePipeMod, "_imread_or_raise", lambda *a, **k: tmpl)
+    monkeypatch.setattr(TmplMatchMod, "_imread_or_raise", lambda *a, **k: tmpl)
 
     n = {"match": 0}
     orig_match = cv2.matchTemplate
@@ -622,15 +626,15 @@ def test_reopened_camera_does_not_publish_old_generation_frame(
     monkeypatch: Any,
 ) -> None:
     """旧 read が新世代の開始後に戻っても、そのフレームを公開しない。"""
-    from pokecon.domain import Camera as CamMod
     from pokecon.domain.Camera import Camera
+    from pokecon.domain.camera import camera_thread as CamThreadMod
 
     fake_cap, caps = _make_gated_capture_class()
     monkeypatch.setattr(cv2, "VideoCapture", fake_cap)
-    monkeypatch.setattr(CamMod, "_configure_capture", lambda *a, **k: None)
-    monkeypatch.setattr(CamMod, "THREAD_JOIN_TIMEOUT", 0.05)
-    monkeypatch.setattr(CamMod, "THREAD_RELEASE_TIMEOUT", 0.05)
-    monkeypatch.setattr(CamMod, "RELEASE_RETRY_TOTAL_S", 0.1)
+    monkeypatch.setattr(CamThreadMod, "_configure_capture", lambda *a, **k: None)
+    monkeypatch.setattr(CamThreadMod, "THREAD_JOIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(CamThreadMod, "THREAD_RELEASE_TIMEOUT", 0.05)
+    monkeypatch.setattr(CamThreadMod, "RELEASE_RETRY_TOTAL_S", 0.1)
 
     cam = Camera(fps=30)
     try:
@@ -671,15 +675,15 @@ def test_open_refuses_while_deferred_release_pending(
     monkeypatch: Any, capsys: Any
 ) -> None:
     """解放待ちの間に開き直すと、同じデバイスを二重に開かない。"""
-    from pokecon.domain import Camera as CamMod
     from pokecon.domain.Camera import Camera
+    from pokecon.domain.camera import camera_thread as CamThreadMod
 
     fake_cap, caps = _make_gated_capture_class()
     monkeypatch.setattr(cv2, "VideoCapture", fake_cap)
-    monkeypatch.setattr(CamMod, "_configure_capture", lambda *a, **k: None)
-    monkeypatch.setattr(CamMod, "THREAD_JOIN_TIMEOUT", 0.05)
-    monkeypatch.setattr(CamMod, "THREAD_RELEASE_TIMEOUT", 10.0)
-    monkeypatch.setattr(CamMod, "RELEASE_RETRY_TOTAL_S", 10.0)
+    monkeypatch.setattr(CamThreadMod, "_configure_capture", lambda *a, **k: None)
+    monkeypatch.setattr(CamThreadMod, "THREAD_JOIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(CamThreadMod, "THREAD_RELEASE_TIMEOUT", 10.0)
+    monkeypatch.setattr(CamThreadMod, "RELEASE_RETRY_TOTAL_S", 10.0)
 
     cam = Camera(fps=30)
     old = None
@@ -706,12 +710,12 @@ def test_open_refuses_while_deferred_release_pending(
 
 def test_open_clears_queue_under_generation_lock(monkeypatch: Any) -> None:
     """clear は世代 bump と同じ錠の中で行う（旧 put を clear 後に残さない）。"""
-    from pokecon.domain import Camera as CamMod
     from pokecon.domain.Camera import Camera
+    from pokecon.domain.camera import camera_thread as CamThreadMod
 
     fake_cap, caps = _make_gated_capture_class()
     monkeypatch.setattr(cv2, "VideoCapture", fake_cap)
-    monkeypatch.setattr(CamMod, "_configure_capture", lambda *a, **k: None)
+    monkeypatch.setattr(CamThreadMod, "_configure_capture", lambda *a, **k: None)
 
     cam = Camera(fps=30)
     locked: list[bool] = []

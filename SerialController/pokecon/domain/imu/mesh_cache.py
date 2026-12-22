@@ -64,7 +64,10 @@ def _cache_dir() -> Path:
 
 def _cache_path(model_id: int) -> Path:
     canonical_id = model_id if model_id in (2, 3) else 1
-    return _cache_dir() / f"model_{canonical_id}_v{_CACHE_VERSION}_{_source_fingerprint()}.npz"
+    return (
+        _cache_dir()
+        / f"model_{canonical_id}_v{_CACHE_VERSION}_{_source_fingerprint()}.npz"
+    )
 
 
 def _spec_to_dict(spec: MotionGroupSpec) -> dict[str, Any]:

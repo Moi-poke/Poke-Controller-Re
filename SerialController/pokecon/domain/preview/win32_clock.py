@@ -1,4 +1,4 @@
-# noqa: SIZE_OK - approved Task 4 single-module Win32 runtime and facade contract.
+# approved Task 4 single-module Win32 runtime and facade contract.
 """High-resolution preview clock with an exclusive Tk ``after`` fallback."""
 
 from __future__ import annotations
@@ -157,21 +157,20 @@ class _NativeRuntime(Protocol):
 
     def end_accounting_window(self) -> Mapping[str, int | str | bool]: ...
 
-    def drain_evidence(self) -> tuple[Mapping[str, object], ...]:  # noqa: OBJECT_OK
-        ...
+    def drain_evidence(self) -> tuple[Mapping[str, object], ...]: ...
 
 
 def _validate_configured_fps(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError("configured FPS must be an integer")  # noqa: GENERIC_ERR_OK
+        raise ValueError("configured FPS must be an integer")
     if value not in _SUPPORTED_FPS:
-        raise ValueError("configured FPS must be one of 5, 15, 30, 45, 60")  # noqa: GENERIC_ERR_OK
+        raise ValueError("configured FPS must be one of 5, 15, 30, 45, 60")
     return value
 
 
 def _validate_idle_interval(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError("idle interval must be a positive integer")  # noqa: GENERIC_ERR_OK
+        raise ValueError("idle interval must be a positive integer")
     return value
 
 
@@ -206,7 +205,7 @@ def _validate_diagnostic_rate(value: float | None) -> float | None:
     if value is None:
         return None
     if not math.isfinite(value) or value <= 0.0:
-        raise ValueError("diagnostic rate must be finite and positive")  # noqa: GENERIC_ERR_OK
+        raise ValueError("diagnostic rate must be finite and positive")
     return value
 
 
@@ -976,7 +975,7 @@ class _SharedState:
             return False
         return published == dispatched + superseded + stale + pending
 
-    def _append_evidence_locked(self, row: Mapping[str, object]) -> None:  # noqa: OBJECT_OK
+    def _append_evidence_locked(self, row: Mapping[str, object]) -> None:
         self.evidence.append(dict(row))
 
     def snapshot(self) -> dict[str, int | str | bool]:
@@ -1009,7 +1008,7 @@ class _SharedState:
                 "window_class_unregistered": self.window_class_unregistered,
             }
 
-    def drain_evidence(self) -> tuple[Mapping[str, object], ...]:  # noqa: OBJECT_OK
+    def drain_evidence(self) -> tuple[Mapping[str, object], ...]:
         with self.lock:
             rows = tuple(dict(row) for row in self.evidence)
             self.evidence.clear()
@@ -1228,7 +1227,7 @@ def _worker_main(context: _WorkerContext) -> None:
             state.record_periods_skipped(periods_skipped)
             if not _worker_arm_timer(context, deadline_qpc, now_qpc):
                 return
-    except Exception as exc:  # noqa: BROAD_EXCEPT_OK - worker boundary must remain alive.
+    except Exception as exc:  # worker boundary must remain alive.
         _worker_post_error(context, type(exc).__name__)
     finally:
         state.mark_stopped()
@@ -1335,7 +1334,7 @@ class _WindowsNativeRuntime:
         if callback is not None:
             try:
                 callback()
-            except BaseException:  # noqa: BROAD_EXCEPT_OK - native wake boundary.
+            except BaseException:  # native wake boundary.
                 self._state.record_worker_error("WNDPROC", 0)
         return True
 
@@ -1512,7 +1511,7 @@ class _WindowsNativeRuntime:
     def end_accounting_window(self) -> dict[str, int | bool]:
         return self._state.end_accounting()
 
-    def drain_evidence(self) -> tuple[Mapping[str, object], ...]:  # noqa: OBJECT_OK
+    def drain_evidence(self) -> tuple[Mapping[str, object], ...]:
         return self._state.drain_evidence()
 
     def _wndproc(

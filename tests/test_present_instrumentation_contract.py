@@ -1,4 +1,4 @@
-"""RED contracts for the present-path instrumentation; # noqa: SIZE_OK -
+"""RED contracts for the present-path instrumentation
 approved brief requires one module per design step group.
 
 Design: ``docs/superpowers/specs/2026-09-26-gdi-preview-renderer-design.md``

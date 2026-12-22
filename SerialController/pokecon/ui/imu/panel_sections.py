@@ -13,8 +13,8 @@ from tkinter import ttk
 from typing import Any
 
 from pokecon.runtime.imu_service import ROLL_LABELS
-from pokecon.ui.collapsible import CollapsibleSection, SectionFrame
-from pokecon.ui.spacing import GAP_GROUP, px
+from pokecon.ui.widgets.collapsible import CollapsibleSection, SectionFrame
+from pokecon.ui.widgets.spacing import GAP_GROUP, px
 
 
 def build_record_section(panel: Any, body: Any) -> None:

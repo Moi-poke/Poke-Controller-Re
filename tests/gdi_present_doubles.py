@@ -1,4 +1,4 @@
-"""Headless doubles for the GDI present-path contracts; # noqa: SIZE_OK.
+"""Headless doubles for the GDI present-path contracts
 
 Design: `docs/superpowers/specs/2026-09-26-gdi-preview-renderer-design.md`
 sections 8 and 9.

@@ -134,9 +134,7 @@ class Camera:
                 "_configure_capture",
                 _configure_capture,
             )
-            self._capture_readback = cfg_fn(
-                camera, self.capture_size, self.fps
-            )
+            self._capture_readback = cfg_fn(camera, self.capture_size, self.fps)
         except Exception:
             # バックエンド例外は呼び出し元（Tk コールバック）へ漏らさない。
             # 失敗は bool とログだけで伝えるという公開契約を守る。

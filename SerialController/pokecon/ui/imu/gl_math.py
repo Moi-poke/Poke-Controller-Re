@@ -323,5 +323,3 @@ def _group_transform(
         spec.press_axis[2] * depth,
     )
     return _mat4_motion(spec.pivot, rotation, offset), tint
-
-

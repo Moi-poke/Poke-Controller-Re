@@ -1,4 +1,4 @@
-"""Opt-in real-Tk proof that both preview renderers settle and keep drawing. # noqa: SIZE_OK
+"""Opt-in real-Tk proof that both preview renderers settle and keep drawing.
 
 The termination argument for the preview resize is already made, headlessly, in
 ``tests/test_photo_surface_contract.py``: ``resize`` refuses a degenerate box,

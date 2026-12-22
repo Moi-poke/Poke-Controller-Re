@@ -1,4 +1,4 @@
-"""RED contracts for design steps D and F on ``CaptureArea``; # noqa: SIZE_OK -
+"""RED contracts for design steps D and F on ``CaptureArea``;
 approved brief requires one module per design step group.
 
 The approved brief merges what the design splits into steps D (``CaptureArea``

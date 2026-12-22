@@ -1111,4 +1111,3 @@ def _add_rounded_prism(
         top_scales=(0.5,),
         transform=transform,
     )
-

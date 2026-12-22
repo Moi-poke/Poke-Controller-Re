@@ -17,9 +17,9 @@ from typing import Any
 from loguru import logger
 from pokecon.domain.AudioCapture import audio_available, parse_display
 from pokecon.ui.app_context import PanelHostProxy
-from pokecon.ui.combo_fit import fit_combo_width
-from pokecon.ui.tab_fit import TabFit
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.combo_fit import fit_combo_width
+from pokecon.ui.widgets.tab_fit import TabFit
+from pokecon.ui.widgets.tooltip import Tooltip
 
 METER_INTERVAL_MS = 200
 # 機器名は長い（'22: HDMI/Line In (2- Live Gamer EXTREME 3) [est. 12ms]'）。

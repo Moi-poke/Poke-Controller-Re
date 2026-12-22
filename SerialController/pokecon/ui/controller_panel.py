@@ -13,9 +13,8 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 from pokecon.domain.gamepad_map import DEADZONE_MAX
 from pokecon.domain.pad_layout import AUTO, LAYOUTS, LAYOUT_LABELS, resolve_layout
-from pokecon.ui.collapsible import SectionFrame
 from pokecon.ui.controller_dock import ControllerDock
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.collapsible import SectionFrame
 from pokecon.ui.widgets.spacing import (
     GAP_GROUP,
     GAP_ITEM,
@@ -24,6 +23,7 @@ from pokecon.ui.widgets.spacing import (
     px,
     set_label_wrap,
 )
+from pokecon.ui.widgets.tooltip import Tooltip
 
 #: 設定タブの最低の高さ（px）。
 _TAB_MIN_HEIGHT = 280

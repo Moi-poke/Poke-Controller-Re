@@ -28,15 +28,21 @@ from pokecon.paths import BASE_DIR
 class AudioUnavailableError(RecoverableError, RuntimeError):
     """音声入力デバイスが未接続または停止している場合の回復可能例外。"""
 
+    title = "音声を取得できません"
+
     def __init__(self, message: str) -> None:
-        super().__init__(
+        RecoverableError.__init__(
+            self,
             message,
-            RecoveryAdvice(
-                title="音声を取得できません",
-                detail=message,
-                hint="音声入力デバイスの接続と選択を確認して再試行してください。",
-                auto_attempts=1,
-            ),
+            hint="音声入力デバイスの接続と選択を確認して再試行してください。",
+        )
+
+    def advice(self) -> RecoveryAdvice:
+        return RecoveryAdvice(
+            title=self.title,
+            detail=str(self),
+            hint=self.hint,
+            auto_attempts=1,
         )
 
 
@@ -53,6 +59,7 @@ def _load_template_wav(filespec: str) -> tuple[np.ndarray, int]:
     except OSError:
         return audio_dsp.load_wav_mono(filespec)
     return _load_wav_cached(filespec, mtime_ns)
+
 
 # テンプレートwavの既定の置き場所（画像の Template/ に対応）。
 # SerialController/Template/audio/<pack>/*.wav の規約。

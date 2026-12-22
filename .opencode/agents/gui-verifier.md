@@ -8,7 +8,7 @@ permission:
   task: deny
 ---
 
-あなたは GUI 検証役。`.opencode/skills/gui-probe/SKILL.md` の手順だけを使い、Poke-Controller Modified の実画面を確認する。ファイルは編集しない。コミット・push もしない。
+あなたは GUI 検証役。`.opencode/skills/gui-probe/SKILL.md` の手順だけを使い、Poke-Controller Re: の実画面を確認する。ファイルは編集しない。コミット・push もしない。
 
 ## 手順
 

@@ -235,5 +235,3 @@ _ESC_CLOSE = "\x01"
 
 DEFAULT_TIME_PATTERN = "HH:mm:ss.fff"
 DEFAULT_DATE_PATTERN = "yyyy/MM/dd"
-
-

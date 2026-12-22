@@ -216,4 +216,3 @@ def trim_log(self: Any) -> None:
             log.delete("1.0", f"end-{BCON_MAX_LINES}l")
         except Exception:
             pass
-

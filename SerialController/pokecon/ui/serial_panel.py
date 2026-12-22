@@ -36,14 +36,14 @@ from pokecon.domain.ui_inbox import post_latest_to_gui, post_to_gui
 from pokecon.runtime.serial_service import SenderSpec, SerialService
 from pokecon.ui import WindowUtils
 from pokecon.ui.app_context import PanelHostProxy
-from pokecon.ui.collapsible import CollapsibleSection
-from pokecon.ui.combo_fit import fit_combo_width
 from pokecon.ui.controller_panel import (
     ControllerPanelMixin,
     _is_text_input as _is_text_input,
 )
-from pokecon.ui.tooltip import Tooltip
 from pokecon.ui.transport_names import display_name as transport_display_name
+from pokecon.ui.widgets.collapsible import CollapsibleSection
+from pokecon.ui.widgets.combo_fit import fit_combo_width
+from pokecon.ui.widgets.tooltip import Tooltip
 
 #: 設定タブの最低の高さ（px）。内容が短くても、タブ欄が数行しか見えない
 #: 高さまで縮むと操作できない。窓が小さいときはスクロールで届く。

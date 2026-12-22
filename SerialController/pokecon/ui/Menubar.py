@@ -121,9 +121,7 @@ class PokeController_Menubar(tk.Menu):
             accelerator="F7",
             command=act.pause_command,
         )
-        m.add_command(
-            label="再読み込み", accelerator="F5", command=act.reload_command
-        )
+        m.add_command(label="再読み込み", accelerator="F5", command=act.reload_command)
         m.add_separator()
         m.add_command(
             label="コマンドを選択...",
@@ -188,9 +186,7 @@ class PokeController_Menubar(tk.Menu):
                 )
             m.add_cascade(label="常時表示する項目", menu=status_menu)
         # ドラッグの代わりの手段（ドラッグできない／動かしすぎたときの戻り道）。
-        m.add_command(
-            label="仕切りを既定の位置に戻す", command=act.reset_pane_sashes
-        )
+        m.add_command(label="仕切りを既定の位置に戻す", command=act.reset_pane_sashes)
         m.add_separator()
         m.add_command(
             label="ウィンドウ 1280x720",

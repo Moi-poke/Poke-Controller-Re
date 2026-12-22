@@ -1,6 +1,6 @@
 ---
 name: pokecon-blockly
-description: Poke-Controller Modified の Blockly プログラムを、コンパクトな JSON 仕様または既存 workspace からヘッドレスに組み立て、画像認識の準備・照合・限定試行まで行って `.blockly.json` と `.py` の対として保存する手順。新しい Blockly マクロの作成、既存 Blockly 保存物の修正、画像認識・音声・サブルーチンを含む自動化の組み立てに使う。
+description: Poke-Controller Re: の Blockly プログラムを、コンパクトな JSON 仕様または既存 workspace からヘッドレスに組み立て、画像認識の準備・照合・限定試行まで行って `.blockly.json` と `.py` の対として保存する手順。新しい Blockly マクロの作成、既存 Blockly 保存物の修正、画像認識・音声・サブルーチンを含む自動化の組み立てに使う。
 ---
 
 # Poke-Controller Blockly

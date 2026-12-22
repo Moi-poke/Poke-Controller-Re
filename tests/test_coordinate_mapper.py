@@ -1,4 +1,4 @@
-"""RED contracts for the capture/display coordinate transform layer; # noqa: SIZE_OK -
+"""RED contracts for the capture/display coordinate transform layer
 approved brief requires one module per contract group, and the shared double
 vocabulary this file needs lives in ``tests/gdi_present_doubles.py``, which the
 brief forbids touching.

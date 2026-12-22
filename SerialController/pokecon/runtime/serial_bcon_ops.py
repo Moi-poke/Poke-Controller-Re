@@ -29,6 +29,7 @@ def _has_methods(target: Any, *names: str) -> bool:
     """対象 transport が必要な BCON 操作メソッド群をすべて持つか確認する。"""
     return all(callable(getattr(target, name, None)) for name in names)
 
+
 if TYPE_CHECKING:
     from pokecon.domain.connection_state import ConnectionPhase, ConnectionSnapshot
     from pokecon.domain.serial.sender import Sender
@@ -284,9 +285,7 @@ class BconConnectionMixin:
                 )
                 return
             if (
-                self._establish_bcon(
-                    generation, target, sender, reuse_hello=changed
-                )
+                self._establish_bcon(generation, target, sender, reuse_hello=changed)
                 and not changed
             ):
                 self._connection_log(

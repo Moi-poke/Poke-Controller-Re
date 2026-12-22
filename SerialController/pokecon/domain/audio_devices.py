@@ -190,7 +190,9 @@ def probe_details(want_input: bool) -> list[tuple[int, str, float]]:
                 "device": index,
                 "latency": AUDIO_LATENCY,
             }
-            stream = sd.InputStream(**params) if want_input else sd.OutputStream(**params)
+            stream = (
+                sd.InputStream(**params) if want_input else sd.OutputStream(**params)
+            )
             try:
                 est_ms: float = round(float(stream.latency) * 1000.0)
             except Exception:

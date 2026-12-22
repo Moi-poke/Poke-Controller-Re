@@ -322,15 +322,11 @@ def update_player_lamps(
     if items is not None and canvas is not None:
         if getattr(self, "_lamps_shown", None) != lamps:
             try:
-                for item, is_on in zip(
-                    items, lamps or (False, False, False, False)
-                ):
+                for item, is_on in zip(items, lamps or (False, False, False, False)):
                     if lamps is None:
                         canvas.itemconfigure(item, fill="", outline="#4D4D4D")
                     else:
-                        color = (
-                            PLAYER_LAMP_ON_COLOR if is_on else PLAYER_LAMP_OFF_COLOR
-                        )
+                        color = PLAYER_LAMP_ON_COLOR if is_on else PLAYER_LAMP_OFF_COLOR
                         canvas.itemconfigure(item, fill=color)
                 self._lamps_shown = lamps
             except Exception:
@@ -380,4 +376,3 @@ def note_player_save(self: Any, flags: Any) -> None:
             self._capture_saved_seen = True
     except (TypeError, ValueError):
         pass
-

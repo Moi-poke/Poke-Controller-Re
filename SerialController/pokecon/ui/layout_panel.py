@@ -631,7 +631,9 @@ class LayoutPanelMixin:
             if getattr(self, "_last_profile_text", None) != profile:
                 self._last_profile_text = profile
                 profile_label.config(text=profile)
-            show_profile = bool(profile and not getattr(self, "_exec_bar_minimal", False))
+            show_profile = bool(
+                profile and not getattr(self, "_exec_bar_minimal", False)
+            )
             if getattr(self, "_last_profile_visible", None) != show_profile:
                 self._last_profile_visible = show_profile
                 if show_profile:

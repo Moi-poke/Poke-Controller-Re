@@ -96,7 +96,9 @@ class BconSectionDelegatesMixin:
     def _on_keyboard_send(self) -> None:
         keyboard_section.on_keyboard_send(self)
 
-    def _release_keyboard(self, transport: Any, interval_s: float | None = None) -> bool:
+    def _release_keyboard(
+        self, transport: Any, interval_s: float | None = None
+    ) -> bool:
         if interval_s is None:
             return bool(keyboard_section.release_keyboard(self, transport))
         return bool(keyboard_section.release_keyboard(self, transport, interval_s))

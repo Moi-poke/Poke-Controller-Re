@@ -1,4 +1,4 @@
-"""RED contracts for the ``CaptureArea`` overlay state; # noqa: SIZE_OK -
+"""RED contracts for the ``CaptureArea`` overlay state
 approved brief requires one module per design step group.
 
 Design: ``docs/superpowers/specs/2026-09-26-gdi-preview-renderer-design.md``

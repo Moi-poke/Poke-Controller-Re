@@ -24,7 +24,7 @@ from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import CommandPalette, TagEditor, WindowUtils, input_dialog
 from pokecon.ui.GuiAssets import CaptureAreaProxy
 from pokecon.ui.app_context import PanelHostProxy
-from pokecon.ui.tab_fit import TabFit
+from pokecon.ui.widgets.tab_fit import TabFit
 
 
 class CommandPanelMixin:

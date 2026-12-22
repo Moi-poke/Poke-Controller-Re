@@ -32,12 +32,12 @@ from pokecon.runtime import (
     blockly_run,
     blockly_save,
 )
+from pokecon.runtime.blockly.gyro_export import save_blockly_gyro
 from pokecon.ui import WindowUtils as WindowUtils, input_dialog as input_dialog
 from pokecon.ui.blockly import (
     BlocklyLiveRoutesMixin,
     BlocklyMediaRoutesMixin,
     BlocklyWorkspaceRoutesMixin,
-    save_blockly_gyro,
 )
 
 _BLOCKLY_DIR = Path(WindowUtils.APP_DIR) / "assets" / "blockly"
@@ -48,7 +48,7 @@ def _save_blockly_gyro(
     origin: float | None,
     end: float | None = None,
 ) -> dict[str, Any] | None:
-    """記録中の IMU サンプルを .pgyro に書く（実体は ui/blockly/gyro_export.py）。"""
+    """記録中の IMU サンプルを .pgyro に書く（実体は runtime/blockly/gyro_export.py）。"""
     return save_blockly_gyro(WindowUtils.APP_DIR, take, origin, end)
 
 

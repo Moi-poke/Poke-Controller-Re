@@ -384,5 +384,3 @@ def _add_capture_button(
             height + 0.0015,
             transform=frame,
         )
-
-

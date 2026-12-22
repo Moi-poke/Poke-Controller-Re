@@ -138,4 +138,3 @@ class VisionColorMotionMixin:
         return self.getColorRatio(crop, lower_hsv, upper_hsv) >= float(ratio)
 
     # -- Gemini Decision 1 による画面状態判定 ------------------------------
-

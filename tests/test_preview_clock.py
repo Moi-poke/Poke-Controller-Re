@@ -1,4 +1,4 @@
-"""RED-only clock contracts; # noqa: SIZE_OK - approved brief requires one module."""
+"""RED-only clock contracts."""
 
 from __future__ import annotations
 
@@ -235,7 +235,7 @@ class FakeNativeRuntime:
             ),
         }
 
-    def drain_evidence(self) -> tuple[dict[str, object], ...]:  # noqa: OBJECT_OK
+    def drain_evidence(self) -> tuple[dict[str, object], ...]:
         return ()
 
     def emit_wake(self, source: WakeSource) -> None:

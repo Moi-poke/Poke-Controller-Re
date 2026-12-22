@@ -115,7 +115,9 @@ class Recorder:
                 if str(owner) == "gamepad":
                     continue
                 # 中立（Sender.POSTURE_HAT_CENTER と同じ 8）の置き土産は空とみなす。
-                value = claim[0] if isinstance(claim, (tuple, list)) and claim else claim
+                value = (
+                    claim[0] if isinstance(claim, (tuple, list)) and claim else claim
+                )
                 try:
                     if int(value) == 8:
                         continue
@@ -126,7 +128,11 @@ class Recorder:
             for owner, claim in stick.items():
                 if str(owner) == "gamepad":
                     continue
-                points = claim[0] if isinstance(claim, (tuple, list)) and len(claim) == 2 else claim
+                points = (
+                    claim[0]
+                    if isinstance(claim, (tuple, list)) and len(claim) == 2
+                    else claim
+                )
                 if not isinstance(points, dict):
                     return True
                 for point in points.values():
@@ -171,7 +177,9 @@ class Recorder:
             if owners is not None and self._has_foreign_owner(owners):
                 self._contaminated = True
                 return True
-            if isinstance(arbitration, dict) and self._arbitration_increased(arbitration):
+            if isinstance(arbitration, dict) and self._arbitration_increased(
+                arbitration
+            ):
                 self._contaminated = True
                 return True
             return bool(self._contaminated)

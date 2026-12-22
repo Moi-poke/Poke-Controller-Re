@@ -55,13 +55,9 @@ def build_pair_group(self: Any, col_ops: Any) -> None:
     ttk.Label(mode_row, text="接続方式").grid(
         row=0, column=0, sticky=tk.W, padx=2, pady=2
     )
-    self._btn_w1 = ttk.Button(
-        mode_row, text="有線にする", command=self._on_wired_on
-    )
+    self._btn_w1 = ttk.Button(mode_row, text="有線にする", command=self._on_wired_on)
     self._btn_w1.grid(row=0, column=1, sticky=tk.EW, padx=2, pady=2)
-    self._btn_w0 = ttk.Button(
-        mode_row, text="無線にする", command=self._on_wired_off
-    )
+    self._btn_w0 = ttk.Button(mode_row, text="無線にする", command=self._on_wired_off)
     self._btn_w0.grid(row=0, column=2, sticky=tk.EW, padx=2, pady=2)
     self._btn_winfo = ttk.Button(
         mode_row, text="現在の方式", command=self._on_wired_show
@@ -72,9 +68,7 @@ def build_pair_group(self: Any, col_ops: Any) -> None:
     type_row.grid(row=2, column=0, sticky=tk.EW)
     for column in (1, 2, 3):
         type_row.columnconfigure(column, weight=1, uniform="btn")
-    ttk.Label(type_row, text="種別").grid(
-        row=0, column=0, sticky=tk.W, padx=2, pady=2
-    )
+    ttk.Label(type_row, text="種別").grid(row=0, column=0, sticky=tk.W, padx=2, pady=2)
     self._btn_e0 = ttk.Button(
         type_row, text="Pro Con", command=lambda: self._on_emulate_set(0)
     )
@@ -207,9 +201,7 @@ def on_beacon(self: Any) -> None:
     if not self._admit():
         return
     snapshot = self._service.connection_snapshot()
-    if len(snapshot.player_info) < 2 or not decode_player_save(
-        snapshot.player_info[1]
-    ):
+    if len(snapshot.player_info) < 2 or not decode_player_save(snapshot.player_info[1]):
         self._queue.put(("log", "保存した入力をまだ確認できていません。"))
         return
     self._send_config(T_BEACON_START, b"", "再生開始中", "BEACON")
@@ -321,4 +313,3 @@ def drain_stale_capture_entries(self: Any) -> int:
 def teardown_capture(self: Any) -> None:
     self._cancel_capture_deadline()
     self._drain_stale_capture_entries()
-

@@ -29,10 +29,7 @@ def enumerate_camera_devices(
 ) -> list[tuple[str, str]] | None:
     """Return ``[(name, key), ...]`` for connected cameras, or ``None`` if unsupported."""
     if os_name == "Windows":
-        return [
-            (cam.name, device_key_fn(cam.device_path))
-            for cam in dshow_list_fn()
-        ]
+        return [(cam.name, device_key_fn(cam.device_path)) for cam in dshow_list_fn()]
     if os_name == "Darwin":
         cmd = (
             'system_profiler SPCameraDataType | grep "^    [^ ]" '

@@ -49,7 +49,7 @@ from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import LogPane, WindowGeometry
 from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.log_view import LogView, level_tag
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.tooltip import Tooltip
 
 _STREAM_HINT = "コマンドの出力がここに流れます。"
 _PIN_HINT = "エラー・警告・ピン留めした行がここに残ります"

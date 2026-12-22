@@ -50,12 +50,12 @@ from pokecon.ui.history_panel import HistoryPanel
 from pokecon.ui.layout_panel import LayoutPanel
 from pokecon.ui.live_resize import ResizeFreeze
 from pokecon.ui.log_panel import LogPanel
-from pokecon.ui.notebook_fit import SelectedTabHeight
-from pokecon.ui.pane_layout import PaneArranger
 from pokecon.ui.preview_clock import StopResult
-from pokecon.ui.scroll_host import ScrollHost
 from pokecon.ui.serial_panel import SerialPanel
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.notebook_fit import SelectedTabHeight
+from pokecon.ui.widgets.pane_layout import PaneArranger
+from pokecon.ui.widgets.scroll_host import ScrollHost
+from pokecon.ui.widgets.tooltip import Tooltip
 
 NAME = "Poke-Controller Re:"
 VERSION = f"v{_POKECON_VERSION}"  # based on 1.0-beta3(custom by @dragonite303)
@@ -194,7 +194,9 @@ class PokeControllerApp:
         for panel in panels:
             if inspect.getattr_static(type(panel), name, _MISSING) is not _MISSING:
                 return getattr(panel, name)
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}"
+        )
 
     def __init__(
         self, master: Tk | None = None, profile: str = "", transport: str = ""

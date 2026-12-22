@@ -61,6 +61,7 @@ _SEQ_INDEX: Final = 5
 _CONTROLS_STAMP_INDEX: Final = 12
 _ERROR_BYTES: Final = 4096
 
+
 class MotionPreview:
     """IMU の 3D プレビューを別プロセスで開く。
 

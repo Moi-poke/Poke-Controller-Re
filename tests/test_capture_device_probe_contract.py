@@ -1,4 +1,4 @@
-"""RED contracts for the retained capture-device artifact. # noqa: SIZE_OK
+"""RED contracts for the retained capture-device artifact.
 
 The periodic run this file exists for is the one gap left in Task 4.
 ``test_capture_device_readback.py`` proves the readback logic and, on a real

@@ -1,4 +1,4 @@
-# noqa: SIZE_OK - approved single-file Task 3 contract matrix.
+# approved single-file Task 3 contract matrix.
 """Deterministic contracts for preview FPS measurement and evidence."""
 
 from __future__ import annotations

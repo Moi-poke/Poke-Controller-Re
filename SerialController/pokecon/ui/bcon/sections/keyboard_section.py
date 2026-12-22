@@ -164,4 +164,3 @@ def on_keyboard_release(self: Any) -> None:
             lambda transport: self._release_keyboard(transport, interval_s),
             "キー解放",
         )
-

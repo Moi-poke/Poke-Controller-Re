@@ -37,7 +37,6 @@ from pokecon.runtime.imu_service import (
     LiveTrim as _LiveTrim,
 )
 from pokecon.runtime.imu_session import ImuStatsTracker
-from pokecon.ui.collapsible import CollapsibleSection
 from pokecon.ui.imu.panel_sections import (
     build_manual_section,
     build_mouse_section,
@@ -48,7 +47,8 @@ from pokecon.ui.imu.pointer_lock import (
     PointerLockController,
 )
 from pokecon.ui.imu_preview import MotionPreview
-from pokecon.ui.spacing import GAP_GROUP, GAP_ITEM, px
+from pokecon.ui.widgets.collapsible import CollapsibleSection
+from pokecon.ui.widgets.spacing import GAP_GROUP, GAP_ITEM, px
 
 
 class ImuPanel:

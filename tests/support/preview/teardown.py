@@ -427,5 +427,3 @@ def _run_teardown_probe(
         thread_ids=thread_ids,
         health=health,
     )
-
-

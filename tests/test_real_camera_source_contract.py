@@ -1,4 +1,4 @@
-"""RED contracts for a source that measures a physical board, honestly. # noqa: SIZE_OK
+"""RED contracts for a source that measures a physical board, honestly.
 
 The harness can only drive ``SyntheticFrameSource``, so even with a real board
 attached the 60 Hz run records ``claim="not_applicable_synthetic_source"`` and

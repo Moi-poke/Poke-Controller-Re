@@ -520,7 +520,7 @@ class RawMouseCapture:
                 return
             self._enabled = enabled
             should_clip = enabled and self._clip_rect is not None
-            self._set_clip(should_clip)
+        self._set_clip(should_clip)
         self._notify(enabled, reason or ("start" if enabled else "stop"))
 
     def stop(self) -> None:
@@ -532,8 +532,7 @@ class RawMouseCapture:
             thread = self._thread
             thread_id = self._thread_id
         if thread is None:
-            with self._state_lock:
-                self._set_clip(False)
+            self._set_clip(False)
             return
         if thread.is_alive() and thread is not threading.current_thread():
             if thread_id:
@@ -542,8 +541,8 @@ class RawMouseCapture:
                 except Exception:
                     pass
             thread.join(1.0)
+        self._set_clip(False)
         with self._state_lock:
-            self._set_clip(False)
             if not thread.is_alive():
                 self._thread = None
                 self._thread_id = 0

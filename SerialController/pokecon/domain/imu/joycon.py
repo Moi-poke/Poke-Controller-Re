@@ -469,4 +469,3 @@ def _build_joy(model_id: int) -> _MeshBuilder:
     _add_joy_shoulders(mesh, model_id, outline)
     _add_joy_back_button(mesh, sign)
     return mesh
-

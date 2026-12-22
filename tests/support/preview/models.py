@@ -184,7 +184,7 @@ class FilePin:
     sha256: str
 
 
-@dataclass(slots=True)  # noqa: MUTABLE_OK - brief-required in-place completion.
+@dataclass(slots=True)  # brief-required in-place completion.
 class DispatchRecord:
     """Mutable while its dispatch is in flight, then frozen by teardown timing."""
 
@@ -516,5 +516,3 @@ TEST_CONTRACTS: Final[dict[str, tuple[RunPhase, RunClass]]] = {
         RunClass.NATIVE_PRODUCTION,
     ),
 }
-
-

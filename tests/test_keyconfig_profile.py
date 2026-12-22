@@ -36,10 +36,12 @@ class _StubKeycon:
         master: Any = None,
         profile: str = "",
         on_saved: Any = None,
+        inbox: Any = None,
     ) -> None:
         type(self).last_profile = profile
         type(self).last_on_saved = on_saved
         self.master = master
+        self.inbox = inbox
 
     def protocol(self, _name: str, _cb: object) -> None:
         return None

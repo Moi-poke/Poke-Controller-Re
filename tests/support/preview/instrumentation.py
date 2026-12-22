@@ -404,5 +404,3 @@ class PresentInstrumentation:
 
     def present_entries(self) -> tuple[int, ...]:
         return tuple(record.present_enter_ns for record in self.presents)
-
-

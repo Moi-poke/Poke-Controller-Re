@@ -108,7 +108,11 @@ class RealCaptureHarness:
         # Tk root, the area, the instrumentation, the clock and the report are
         # the identical machinery for both. A second construction site would let
         # the two runs diverge silently, so there must only ever be one.
-        return getattr(sys.modules.get('preview_fps_support'), 'SyntheticFrameSource', SyntheticFrameSource)(self.config.source_hz)
+        return getattr(
+            sys.modules.get("preview_fps_support"),
+            "SyntheticFrameSource",
+            SyntheticFrameSource,
+        )(self.config.source_hz)
 
     def start(self) -> None:
         import tkinter as tk
@@ -446,5 +450,3 @@ class RealCaptureHarness:
             "preview_clock_available": self.preview_clock_available,
             "pending_teardown_proven": False,
         }
-
-

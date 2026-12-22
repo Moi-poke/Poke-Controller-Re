@@ -328,15 +328,18 @@ def test_vision_mixin_decide_methods_crop_and_recover() -> None:
     with pytest.raises(ValueError):
         vision.decideYesNo("エラーか？", threshold=1.0)
 
-    # When: API キー未設定エラーは ask_recovery を呼んで判断を仰ぐ
+    # When: API キー未設定エラーは ask_recovery を呼んで判断を仰ぎ、中止なら RecoveryAborted
+    from pokecon.domain.recovery import RecoveryAborted
+
     vision._gemini_decision_client = gd.GeminiDecisionClient(
         api_key=None,
         config_path=Path("nonexistent_gemini_test.yml"),
         min_interval=0.0,
     )
     vision.recovery_decision = False
-    with pytest.raises(GeminiApiKeyError):
+    with pytest.raises(RecoveryAborted) as exc_info:
         vision.decideYesNo("エラーか？")
+    assert isinstance(exc_info.value.cause, GeminiApiKeyError)
     assert len(vision.recovery_calls) == 1
 
 

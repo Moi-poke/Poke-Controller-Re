@@ -1,4 +1,4 @@
-"""A source that measures a physical board, and says so in its own shape. # noqa: SIZE_OK
+"""A source that measures a physical board, and says so in its own shape.
 
 The harness drives ``SyntheticFrameSource`` and reports
 ``physical_camera_evidence: False``, so a real board attached during a 60 Hz run

@@ -640,7 +640,6 @@ class EvidenceWriter:
         )
 
 
-
 def _record_to_row(record: Any) -> dict[str, Any]:
     if not isinstance(record, type) and is_dataclass(record):
         field_names = getattr(record, "__dataclass_fields__", {})
@@ -1067,19 +1066,21 @@ def _write_artifacts(
     verify_artifact_manifest(writer.directory)
 
 
-
 def _get_capture_harness_cls() -> Any:
     from support.preview.capture_harness import RealCaptureHarness
+
     return RealCaptureHarness
 
 
 def _get_zero_camera_evidence() -> Any:
     from support.preview.teardown import _zero_camera_evidence
+
     return _zero_camera_evidence
 
 
 def _get_teardown_probe() -> Any:
     from support.preview.teardown import _run_teardown_probe
+
     return _run_teardown_probe
 
 
@@ -1716,5 +1717,3 @@ def _run_child_from_environment() -> int:
             else "functional/diagnostic evidence failed"
         )
     return 0
-
-

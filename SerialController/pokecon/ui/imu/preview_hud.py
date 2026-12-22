@@ -223,5 +223,3 @@ def _point_in_rect(rect: tuple[int, int, int, int], point: tuple[int, int]) -> b
         rect[0] <= point[0] < rect[0] + rect[2]
         and rect[1] <= point[1] < rect[1] + rect[3]
     )
-
-

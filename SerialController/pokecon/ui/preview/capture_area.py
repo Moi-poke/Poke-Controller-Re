@@ -743,8 +743,7 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
 
         if (
             not (
-                callable(read_timing)
-                and getattr(self, "_phase_lock", None) is not None
+                callable(read_timing) and getattr(self, "_phase_lock", None) is not None
             )
             and not callable(read_seq)
         ) or primary_error:
@@ -1000,4 +999,3 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
     def saveCapture(self) -> None:
         """現在のフレームを画像として保存する。"""
         self.camera.saveCapture()
-

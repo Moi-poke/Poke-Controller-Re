@@ -22,8 +22,8 @@ from typing import Any
 from loguru import logger
 from pokecon.domain import CommandHistory
 from pokecon.ui.app_context import PanelHostProxy
-from pokecon.ui.tab_fit import TabFit
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.tab_fit import TabFit
+from pokecon.ui.widgets.tooltip import Tooltip
 
 # 列名 → 見出し文字。並べ替えの印（▲▼）はここへ足す。
 _HISTORY_TITLES: dict[str, str] = {

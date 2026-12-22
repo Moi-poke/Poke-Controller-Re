@@ -44,13 +44,13 @@ uv run --frozen pytest tests/test_blockly_author.py tests/test_blockly_author_no
 # C:\PokeCon\_tmp_blockly_probe\server.py
 import functools, http.server, os, pathlib, sys
 
-REPO = pathlib.Path(r"C:\PokeCon\Poke-Controller-Modified")
+REPO = pathlib.Path(r"C:\PokeCon\Poke-Controller-Re")  # 環境に合わせて置換
 APP = pathlib.Path(r"C:\PokeCon\_tmp_blockly_probe\app")
 sys.path.insert(0, str(REPO / "SerialController"))
 os.chdir(REPO / "SerialController")
-import WindowUtils
+from pokecon.ui import WindowUtils
 WindowUtils.APP_DIR = str(APP)          # 保存先を一時 dir に固定
-from ui import blockly_editor
+from pokecon.ui import blockly_editor
 
 httpd = http.server.ThreadingHTTPServer(
     ("127.0.0.1", 0), functools.partial(blockly_editor._Handler)

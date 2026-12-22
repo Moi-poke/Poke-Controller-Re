@@ -46,14 +46,18 @@ class VisionTemplateMatchingMixin:
         _runElapsed: Callable[[], float]
 
         def _ensure_cuda(self) -> bool: ...
-        def _cudaMatcher(self, method: int) -> Any: ...
+        def _cudaMatcher(self, dtype: int, method: int) -> Any: ...
         def _cudaTemplate(self, template_path: str, use_gray: bool) -> Any: ...
-        def _readTemplateWithRecovery(self, template_path: str, flags: int) -> np.ndarray: ...
+        def _readTemplateWithRecovery(
+            self, template_path: str, flags: int
+        ) -> np.ndarray: ...
         def _readFrameOrRaise(self) -> np.ndarray: ...
         def _cropOrRaise(self, frame: np.ndarray, crop: Any) -> np.ndarray: ...
-        def _checkThreshold(self, threshold: float, name: str = "threshold") -> float: ...
+        def _checkThreshold(
+            self, threshold: float, name: str = "threshold"
+        ) -> float: ...
         def _checkTemplate(
-            self, src: np.ndarray, tmpl: np.ndarray, template_path: str = ""
+            self, src: np.ndarray, template: Any, mask: Any = None
         ) -> None: ...
         def _cropKey(self, crop: Any) -> Any: ...
         def _templateMtime(self, template_path: str) -> int | None: ...
@@ -305,8 +309,9 @@ class VisionTemplateMatchingMixin:
         seq = getattr(self, "_cached_seq", None)
 
         tmpl_mtime = self._templateMtime(template_path)
-        mask_mtime = self._templateMtime(mask_path) if mask_path else 0.0
+        mask_mtime = self._templateMtime(mask_path) if mask_path else 0
         match_key = None
+        cache: dict[Any, Any] | None = None
         if seq is not None:
             match_key = (
                 seq,
@@ -314,13 +319,13 @@ class VisionTemplateMatchingMixin:
                 bool(use_gray),
                 str(template_path),
                 str(mask_path) if mask_path else "",
-                float(tmpl_mtime),
-                float(mask_mtime),
+                float(tmpl_mtime or 0),
+                float(mask_mtime or 0),
             )
             cache = getattr(self, "_match_cache", None)
             if cache is None:
-                self._match_cache = {}
-                cache = self._match_cache
+                cache = {}
+                self._match_cache = cache
             with self._vision_cache_lock:
                 hit_cached = cache.get(match_key)
             if hit_cached is not None:
@@ -350,7 +355,7 @@ class VisionTemplateMatchingMixin:
         if show_value:
             print(f"{template_path} ZNCC value: {max_val}")
 
-        if match_key is not None:
+        if match_key is not None and cache is not None:
             try:
                 with self._vision_cache_lock:
                     cache[match_key] = (
@@ -675,4 +680,3 @@ class VisionTemplateMatchingMixin:
                 logger.debug(f"wait_count timeout: {template_path}")
                 return False
             self.wait(interval)
-

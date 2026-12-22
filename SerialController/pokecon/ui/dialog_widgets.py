@@ -309,8 +309,6 @@ class _IntLimitValue:
         return self._minimum <= number <= self._maximum
 
 
-
-
 class PokeConDialogue:
     def __init__(
         self, parent: Any, title: str, message: int | str | list, mode: int = 0
@@ -458,7 +456,6 @@ class PokeConDialogue:
                 )
             if len(spec) < need:
                 raise ValueError(f"{kind} には {need} 要素が必要です: {spec!r}")
-
 
     # -- mode1 種別ごとのビルダー（テーブル駆動） ------------------------------
 
@@ -629,7 +626,9 @@ class PokeConDialogue:
         )
         return var
 
-    _MODE1_BUILDERS: dict[str, Callable[[PokeConDialogue, ttk.LabelFrame, list[Any], dict[str, Any]], Any]] = {
+    _MODE1_BUILDERS: dict[
+        str, Callable[[PokeConDialogue, ttk.LabelFrame, list[Any], dict[str, Any]], Any]
+    ] = {
         "int_limit": _build_int_limit,
         "choice": _build_choice,
         "check": _build_check,

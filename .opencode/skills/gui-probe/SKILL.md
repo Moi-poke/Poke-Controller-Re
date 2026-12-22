@@ -1,6 +1,6 @@
 ---
 name: gui-probe
-description: Poke-Controller Modified の tkinter GUI を、実機シリアル/カメラを掴まずに起動してスクリーンショットとウィジェット geometry を .tmp/gui-probe/ に保存する手順。レイアウト、タブ表示、ラベル、ツールチップ、スクロールバーの実画面確認に使う。Windows のデスクトップセッション専用。
+description: Poke-Controller Re: の tkinter GUI を、実機シリアル/カメラを掴まずに起動してスクリーンショットとウィジェット geometry を .tmp/gui-probe/ に保存する手順。レイアウト、タブ表示、ラベル、ツールチップ、スクロールバーの実画面確認に使う。Windows のデスクトップセッション専用。
 ---
 
 # GUI probe
@@ -35,17 +35,17 @@ import time
 from pathlib import Path
 
 ctypes.windll.user32.SetProcessDPIAware()
-BASE = Path(r"C:\PokeCon\Poke-Controller-Modified")
+BASE = Path(__file__).resolve().parents[2]
 SC = BASE / "SerialController"
 sys.path.insert(0, str(SC))
 os.chdir(SC)
 
-import WindowUtils
+from pokecon.ui import WindowUtils
 
 WindowUtils.listComPorts = lambda: []  # 実ポートへフォールバックさせない
 
 from PIL import ImageGrab
-from Window import PokeControllerApp
+from pokecon.app.Window import PokeControllerApp
 
 outdir = BASE / ".tmp" / "gui-probe" / time.strftime("%Y%m%d-%H%M%S")
 outdir.mkdir(parents=True, exist_ok=True)

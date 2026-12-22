@@ -95,4 +95,3 @@ def on_delete_keys(self: Any) -> None:
         == "yes"
     ):
         self._send_config(T_KEY_DELETE, b"", "ペア鍵削除中", "ペア鍵削除")
-

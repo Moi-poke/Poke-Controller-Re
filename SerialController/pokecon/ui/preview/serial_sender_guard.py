@@ -117,9 +117,9 @@ def live_sender(ser: Any, *, _force_refresh: bool = False) -> Any:
         return ser
     # 照会の前後で時刻を2回読むと、差し替え時計の進み方で TTL がずれる。
     # 照会前の1回だけ読む（数msのずれは TTL 0.5s に埋もれる）。
-    mod = sys.modules.get('pokecon.ui.GuiAssets')
-    clock_fn = getattr(mod, '_ser_opened_clock', _ser_opened_clock)
-    ttl_s = getattr(mod, 'SER_OPENED_TTL_S', SER_OPENED_TTL_S)
+    mod = sys.modules.get("pokecon.ui.GuiAssets")
+    clock_fn = getattr(mod, "_ser_opened_clock", _ser_opened_clock)
+    ttl_s = getattr(mod, "SER_OPENED_TTL_S", SER_OPENED_TTL_S)
     now = clock_fn()
     if not _force_refresh:
         hit = _SER_OPENED_CACHE.get(id(ser))

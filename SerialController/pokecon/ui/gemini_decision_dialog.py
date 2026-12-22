@@ -30,7 +30,7 @@ from pokecon.domain.gemini_decision import (
     resolve_api_key,
     save_api_key,
 )
-from pokecon.ui.tooltip import Tooltip
+from pokecon.ui.widgets.tooltip import Tooltip
 
 _MODES: tuple[tuple[str, str], ...] = (
     ("noul", "Yes / No"),

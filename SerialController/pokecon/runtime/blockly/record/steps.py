@@ -342,9 +342,7 @@ def _emit_chord_component(
                     span["name"],
                 )
             )
-            edges.append(
-                (span["end"], 1, span["rel_seq"], 0, 0, False, span["name"])
-            )
+            edges.append((span["end"], 1, span["rel_seq"], 0, 0, False, span["name"]))
         else:
             rank = button_order.get(span["name"], len(button_order))
             edges.append((span["start"], 2, 0, 0, rank, True, span["name"]))

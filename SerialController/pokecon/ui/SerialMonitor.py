@@ -272,9 +272,7 @@ class SerialMonitor:
                     self._log_view.append(entries)
                 else:
                     self._log.configure(state=tk.NORMAL)
-                    self._log.insert(
-                        tk.END, "".join(f"{e.text}\n" for e in entries)
-                    )
+                    self._log.insert(tk.END, "".join(f"{e.text}\n" for e in entries))
                     self._log.see(tk.END)
                     self._log.configure(state=tk.DISABLED)
         self._update_status()

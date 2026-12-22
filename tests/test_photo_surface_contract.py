@@ -1,4 +1,4 @@
-"""Contracts for the non-Windows fallback surface ``ui/photo_surface.py``; # noqa: SIZE_OK -
+"""Contracts for the non-Windows fallback surface ``ui/photo_surface.py``
 one indivisible fixture set, for the reason given at the end of this docstring.
 
 ``PhotoImageSurface`` is the only ``PreviewRenderer`` a mac/Linux box can ever

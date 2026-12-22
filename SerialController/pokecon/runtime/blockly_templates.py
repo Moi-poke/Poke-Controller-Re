@@ -174,9 +174,7 @@ def _is_option_template_call(node: ast.expr) -> bool:
     )
 
 
-def _has_dynamic_template_arg(
-    python_code: str, *, tree: ast.AST | None = None
-) -> bool:
+def _has_dynamic_template_arg(python_code: str, *, tree: ast.AST | None = None) -> bool:
     """動的なテンプレ指定があれば True（保存は通し警告だけ出す）。
 
     セットの値から解決する `self.option_template(...)` の直接指定は、
@@ -231,9 +229,7 @@ def validate_template_refs(
     return errors
 
 
-def warn_template_refs(
-    python_code: str, *, tree: ast.AST | None = None
-) -> list[str]:
+def warn_template_refs(python_code: str, *, tree: ast.AST | None = None) -> list[str]:
     """配布に含まれない素名参照への注意を返す。保存は通す。"""
     if tree is None:
         try:

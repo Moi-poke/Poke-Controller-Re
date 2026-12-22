@@ -1,4 +1,4 @@
-"""Opt-in 60 s+ production run against a physical capture board. # noqa: SIZE_OK
+"""Opt-in 60 s+ production run against a physical capture board.
 
 The gap this closes is stated plainly in the design doc: every 60 Hz number in
 section 13 comes from ``SyntheticFrameSource``, so the pacer, the mailbox and

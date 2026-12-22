@@ -13,7 +13,7 @@
 - 未実装・未検証の動作は `> 🚧 In-progress:` 形式で明示し、事実として書かない。
 - git 履歴の書き換え・変更の破棄（`checkout --` / `restore` / `clean` / `reset --hard`）は禁止。
 - `build/` `log/` `*.uf2` `*.elf` 等はコミットしない。
-- 凍結パスには触れない（作業役の指示書にも含めない）: `pico-firmware/`、`Programs/`、`retired-scripts/`、`PokeCon.cmd`、`settings*.ini` の形式、`Commands.*` 公開面。
+- 凍結パスには触れない（作業役の指示書にも含めない）: `pico-firmware/`、`settings*.ini` の形式、`Commands.*` 公開面。
 
 ## 段階1：設計
 
@@ -63,12 +63,12 @@
 - <パスを列挙。ワイルドカード不可>
 
 ## 編集禁止
-- 上記以外のすべて（特に `SerialController/Window.py` の公開面、`core/user_api_allowlist.py`、
-  `pico-firmware/`、`Programs/`、`settings*.ini` の形式）
+- 上記以外のすべて（特に `SerialController/Window.py` の公開面、`SerialController/pokecon/domain/user_api_allowlist.py`、
+  `pico-firmware/`、`settings*.ini` の形式）
 
 ## 仕様
 <振る舞い・制約。`SerialController/` は `sys.path` 上にある前提の絶対 import、4スペース、
- 日本語コメント、floors Python 3.12。`core/` は tkinter 禁止、`services/` は UI import 禁止
+ 日本語コメント、floors Python 3.12。`pokecon/domain/` は tkinter 禁止、`pokecon/runtime/` は UI import 禁止
  （`task bounds` が強制）。公開操作は例外を外に出さず `False` + ログで劣化する>
 
 ## 完了条件（コマンド。すべて成功が必須）

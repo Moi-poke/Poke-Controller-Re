@@ -30,7 +30,7 @@ tasks:
       - uv run --frozen mypy {{.FILES}}
 
   bounds:
-    desc: core/ の境界検査（GUI・アプリ層依存の混入防止）
+    desc: pokecon/ 層境界検査（domain/runtime/ui）
     cmds:
       - uv run --frozen python tools/gates/check_core.py
 
@@ -95,9 +95,9 @@ tasks:
       - uv run --frozen python SerialController/launcher.py
 
   clean:
-    desc: 生成物（__pycache__ / .mypy_cache / .tmp / pytest-of-* / 起動ログ残骸）の掃除（OS共通）
+    desc: 生成物（__pycache__ / .mypy_cache / .tmp / pytest-of-* / 起動ログ残骸 / 0B tmp*）の掃除（OS共通）
     cmds:
-      - uv run --frozen python -c "import pathlib,shutil,tempfile; [shutil.rmtree(p,ignore_errors=True) for p in pathlib.Path('.').rglob('__pycache__')]; [shutil.rmtree(p,ignore_errors=True) for p in (pathlib.Path('.mypy_cache'), pathlib.Path('.tmp'), *pathlib.Path('.').glob('pytest-of-*'))]; [p.unlink(missing_ok=True) for d in (pathlib.Path('.'), pathlib.Path(tempfile.gettempdir())) for p in d.glob('pokecon_boot_*.log')]"
+      - uv run --frozen python -c "import pathlib,re,shutil,tempfile; [shutil.rmtree(p,ignore_errors=True) for p in pathlib.Path('.').rglob('__pycache__')]; [shutil.rmtree(p,ignore_errors=True) for p in (pathlib.Path('.mypy_cache'), pathlib.Path('.tmp'), *pathlib.Path('.').glob('pytest-of-*'))]; [p.unlink(missing_ok=True) for d in (pathlib.Path('.'), pathlib.Path(tempfile.gettempdir())) for p in d.glob('pokecon_boot_*.log')]; [p.unlink(missing_ok=True) for p in pathlib.Path('.').iterdir() if p.is_file() and re.fullmatch(r'tmp[a-z0-9_]{8}', p.name) and p.stat().st_size == 0]"
 
   setup_dev:
     desc: 開発環境の準備（pre-commitフックの有効化）

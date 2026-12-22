@@ -169,4 +169,3 @@ def _surface_nets(
     triangles[flip] = triangles[flip][:, [0, 2, 1]]
     triangles = triangles[area > 1.0e-6 * step * step]
     return vertices, normals, triangles
-

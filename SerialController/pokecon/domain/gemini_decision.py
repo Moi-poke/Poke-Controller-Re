@@ -677,5 +677,3 @@ class GeminiDecisionClient:
         ans = batch.answers["result"]
         assert isinstance(ans, DecisionScore)
         return ans
-
-

@@ -1,4 +1,4 @@
-"""Opt-in hardware entry point for the retained capture-device record. # noqa: SIZE_OK
+"""Opt-in hardware entry point for the retained capture-device record.
 
 The periodic run. Everything here is gated off by default, because the claim it
 makes is a fact about a machine rather than about the code: a board that

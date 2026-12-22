@@ -18,6 +18,7 @@ import socket as socket
 import subprocess as subprocess
 import threading
 import time
+import weakref
 from typing import Any
 
 from pokecon.domain.transport.base import BCON_STATE, Transport
@@ -129,7 +130,16 @@ class BconProcTransport(BconProcImuMixin, Transport):
         self._cached_rumble: bytes | None = None
         self._init_imu_state()
         try:
-            atexit.register(self._terminate_worker)
+            self_ref = weakref.ref(self)
+
+            def _cleanup_on_exit() -> None:
+                inst = self_ref()
+                if inst is not None:
+                    inst._terminate_worker()
+
+            # strong reference を atexit に渡すと再生成したインスタンスが GC されないため weakref 化。
+            self._atexit_cb: Any = _cleanup_on_exit
+            atexit.register(_cleanup_on_exit)
         except Exception:
             pass
 
@@ -234,16 +244,26 @@ class BconProcTransport(BconProcImuMixin, Transport):
                     pass
         except Exception:
             pass
+        try:
+            self._dispatch_stop.set()
+        except Exception:
+            pass
+        dispatch_thread = self._dispatch_thread
+        if (
+            dispatch_thread is not None
+            and dispatch_thread is not threading.current_thread()
+        ):
+            try:
+                if bool(dispatch_thread.is_alive()):
+                    dispatch_thread.join(timeout=1.0)
+            except Exception:
+                pass
         for closer in (cmd_q, evt_q):
             try:
                 if closer is not None:
                     closer.close()
             except Exception:
                 pass
-        try:
-            self._dispatch_stop.set()
-        except Exception:
-            pass
 
     def _spawn_worker(self) -> bool:
         """子を起こす。起動済みなら何もしない。"""
@@ -869,11 +889,19 @@ class BconProcTransport(BconProcImuMixin, Transport):
         return self._rpc_bool("set_baud_index", (index, timeout), timeout)
 
     def set_wired_mode(self, enable: bool, timeout: float = 1.0) -> bool:
-        rpc_timeout = max(1.0, float(timeout) if isinstance(timeout, (int, float)) else 1.0) + _baud_hunt_rpc_timeout(None, 0.5) + 1.5
+        rpc_timeout = (
+            max(1.0, float(timeout) if isinstance(timeout, (int, float)) else 1.0)
+            + _baud_hunt_rpc_timeout(None, 0.5)
+            + 1.5
+        )
         return self._rpc_bool("set_wired_mode", (enable, timeout), rpc_timeout)
 
     def set_emulate_mode(self, role: int, timeout: float = 1.0) -> bool:
-        rpc_timeout = max(1.0, float(timeout) if isinstance(timeout, (int, float)) else 1.0) + _baud_hunt_rpc_timeout(None, 0.5) + 1.5
+        rpc_timeout = (
+            max(1.0, float(timeout) if isinstance(timeout, (int, float)) else 1.0)
+            + _baud_hunt_rpc_timeout(None, 0.5)
+            + 1.5
+        )
         return self._rpc_bool("set_emulate_mode", (role, timeout), rpc_timeout)
 
     def send_beacon(self, timeout: float = 2.0) -> dict[str, int] | None:

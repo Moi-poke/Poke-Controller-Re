@@ -99,8 +99,6 @@ def _mm3(p: Sequence[float]) -> Vec3:
     return (p[0] * _PRO_MM, p[1] * _PRO_MM, p[2] * _PRO_MM)
 
 
-
-
 def _pro_base_sdf(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.ndarray:
     """穴を掘る前の Pro 筐体（mm）。"""
     ax = np.abs(x)
@@ -250,7 +248,6 @@ class _ProShape:
         points = [(float(p[0]), float(p[1])) for p in hits]
         normals = [_normalize2((float(g[0]), float(g[1]))) for g in grads]
         return points, normals
-
 
 
 def _pro_shell_material(

@@ -35,6 +35,7 @@ def _make_obj(kc: object) -> PokeKeycon:
     obj = PokeKeycon.__new__(PokeKeycon)
     obj.capturing = _button("A", "A", "#ff4554")
     obj.kc = kc
+    obj._inbox = None
     return obj
 
 

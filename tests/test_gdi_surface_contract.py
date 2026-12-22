@@ -1,4 +1,4 @@
-"""RED-only contracts for the GDI preview renderer; # noqa: SIZE_OK.
+"""RED-only contracts for the GDI preview renderer.
 
 The approved brief requires one module covering design steps A, B and C of
 ``docs/superpowers/specs/2026-09-26-gdi-preview-renderer-design.md``.
@@ -2060,10 +2060,9 @@ def test_release_order_is_reverse_of_construction() -> None:
     # Then: every cached pen, non-stock brush, and the DIB section HBITMAP are
     # deleted; the stock hollow brush is NOT deleted via DeleteObject.
     non_stock_brushes = set(api.brush_handles)
-    assert (
-        set(api.delete_object_calls)
-        == set(api.pen_handles) | non_stock_brushes | {api.bitmap_handle}
-    )
+    assert set(api.delete_object_calls) == set(api.pen_handles) | non_stock_brushes | {
+        api.bitmap_handle
+    }
     assert set(api.pen_handles) <= set(api.delete_object_calls)
     assert api.bitmap_handle in api.delete_object_calls
     assert set(api.hollow_brush_handles).isdisjoint(api.delete_object_calls)

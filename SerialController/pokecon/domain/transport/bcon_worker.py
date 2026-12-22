@@ -265,5 +265,3 @@ def _worker_main(cmd_q: Any, evt_q: Any, cfg: dict) -> None:
         pass
     finally:
         _precise_timer(False)
-
-

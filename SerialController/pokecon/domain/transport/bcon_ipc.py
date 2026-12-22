@@ -156,6 +156,9 @@ def _imu_plan_for_worker(
     return _imu_plan_frames(samples, carry, chunks_max=PROC_IMU_CHUNKS_MAX)
 
 
+_MAX_IPC_FRAME_BYTES = 16 * 1024 * 1024
+
+
 def _pack_frame(obj: Any) -> bytes:
     """オブジェクトを 4B 長さ接頭辞つきの pickle バイト列へ詰める。"""
     raw = pickle.dumps(obj, protocol=4)
@@ -205,6 +208,9 @@ class _SocketQueue:
             pos = self._pos
             mv = memoryview(buf)
             size = int.from_bytes(mv[pos : pos + 4], "big")
+            if size > _MAX_IPC_FRAME_BYTES:
+                mv.release()
+                raise _PeerGone(f"{self._name} frame too large: {size}")
             end = pos + 4 + size
             if len(buf) < end:
                 mv.release()
@@ -458,11 +464,11 @@ def _recv_framed(sock: socket.socket) -> Any:
             raise _PeerGone("hello EOF")
         buf.extend(chunk)
     size = int.from_bytes(bytes(buf[:4]), "big")
+    if size > _MAX_IPC_FRAME_BYTES:
+        raise _PeerGone(f"hello frame too large: {size}")
     while len(buf) < 4 + size:
         chunk = sock.recv(4 + size - len(buf))
         if not chunk:
             raise _PeerGone("hello EOF")
         buf.extend(chunk)
     return pickle.loads(bytes(buf[4 : 4 + size]))
-
-

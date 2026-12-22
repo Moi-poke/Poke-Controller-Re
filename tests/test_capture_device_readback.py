@@ -1,4 +1,4 @@
-"""RED contracts for recording the capture device's real FOURCC and FPS. # noqa: SIZE_OK
+"""RED contracts for recording the capture device's real FOURCC and FPS.
 
 Task 4 of the 60 Hz preview work. The ordering rule pinned here is the one
 ``AGENTS.md`` and the ``_configure_capture`` docstring already state: MJPG
@@ -294,9 +294,7 @@ def _harness_function(name: str) -> ast.FunctionDef:
 
 
 def _harness_camera_summary() -> ast.FunctionDef:
-    source = class_node(
-        combined_module_tree(HARNESS_SOURCES), "SyntheticFrameSource"
-    )
+    source = class_node(combined_module_tree(HARNESS_SOURCES), "SyntheticFrameSource")
     return class_method(source, "camera_summary")
 
 

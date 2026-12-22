@@ -623,7 +623,11 @@ class AudioCapture:
         self._resample_stop.set()
         thread, self._resample_thread = self._resample_thread, None
         if thread is not None and thread.is_alive():
-            thread.join(timeout=0.2)
+            thread.join(timeout=1.0)
+            if thread.is_alive():
+                logger.warning(
+                    "AudioResampler スレッドが制限時間内に終了しませんでした"
+                )
         self._drain_out_pipe()
 
     def _resample_loop(self) -> None:

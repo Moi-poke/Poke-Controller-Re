@@ -1,4 +1,4 @@
-"""Retained, attributable record of what a real capture board granted. # noqa: SIZE_OK
+"""Retained, attributable record of what a real capture board granted.
 
 The periodic-run gap this closes, in one paragraph. The 60 Hz run in
 ``preview_fps_support`` drives ``SyntheticFrameSource``, so its ``report.json``

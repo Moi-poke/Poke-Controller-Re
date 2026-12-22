@@ -115,4 +115,3 @@ def on_color(self: Any) -> None:
         self._queue.put(("log", "色はRRGGBBの6桁で4つ入れてください。"))
         return
     self._send_config(T_COLOR_SET, payload, "色変更中", "色変更")
-

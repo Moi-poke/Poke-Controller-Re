@@ -30,7 +30,6 @@ def _cell_rect(index: int, pygame: Any) -> Any:
     )
 
 
-
 def _make_icon(pygame: Any, kind: str) -> Any:
     """HOME / CAP の単純な白いアイコン。2 倍で描いて縮小する。"""
     size = _ATLAS_CELL * 2
@@ -78,5 +77,3 @@ def _render_atlas(pygame: Any) -> Any:
             image = large.render(label, True, (255, 255, 255))
         atlas.blit(image, image.get_rect(center=rect.center))
     return atlas
-
-
