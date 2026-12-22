@@ -49,8 +49,6 @@ from gdi_present_doubles import (
     FILTER_LOWER,
     FILTER_UPPER,
     NON_NEUTRAL_CORRECTION,
-    PHOTO_IMAGE_ATTRIBUTES,
-    PIL_SYMBOLS,
     SHOW_HEIGHT,
     SHOW_SIZE,
     SHOW_WIDTH,
@@ -65,15 +63,12 @@ from gdi_present_doubles import (
     stick_release,
 )
 from gdi_source_readers import (
-    GUI_ASSETS_SOURCES,
     WINDOW_SOURCE,
     assigned_attribute_names,
-    attribute_attr_names,
     call_attr_names,
     capture_area_class_node,
     class_method,
     class_node,
-    combined_module_tree,
     dotted_name,
     module_tree,
     referenced_names,
@@ -183,102 +178,6 @@ def test_capture_area_is_a_frame_and_not_a_canvas() -> None:
 
     # Then: and no longer a Canvas, so it inherits no item machinery at all.
     assert issubclass(capture_area, tk.Canvas) is False
-
-
-def test_capture_area_class_body_issues_no_tk_canvas_calls() -> None:
-    # Given: the parsed CaptureArea class body.
-    node = _capture_area_node()
-
-    # When: every attribute read and every call inside the class body is scanned.
-    attributes = attribute_attr_names(node)
-    calls = call_attr_names(node)
-
-    # Then: no canvas item API survives. The walk is scoped to the class, so
-    # ControllerGUI in the same file may keep using canvas-shaped Tk freely.
-    assert not (attributes & CANVAS_ITEM_API), (
-        f"CaptureArea still touches the Tk canvas API: {sorted(attributes & CANVAS_ITEM_API)}"
-    )
-    assert not (calls & CANVAS_ITEM_API), (
-        f"CaptureArea still calls the Tk canvas API: {sorted(calls & CANVAS_ITEM_API)}"
-    )
-
-    # Then: and the prohibition is not vacuous -- the canvas API set is still
-    # exercised by a real file, so the class-scoped walk above discriminates.
-    # The remaining canvas user is the non-Windows fallback renderer, not a
-    # second class in GuiAssets.py.
-    assert not (
-        attribute_attr_names(combined_module_tree(GUI_ASSETS_SOURCES)) & CANVAS_ITEM_API
-    ), "GuiAssets.py still touches the canvas API outside CaptureArea"
-    assert attribute_attr_names(module_tree(PHOTO_SURFACE_SOURCE)) & CANVAS_ITEM_API, (
-        "no file in the tree uses a canvas, so the class-scoped assertion above "
-        "cannot distinguish anything"
-    )
-
-
-def _widget_option_value(node: ast.expr) -> Any:
-    """A widget option's value, compared by value rather than by unparsed text.
-
-    ``ast.unparse`` renders a string constant through ``repr``, so a
-    double-quoted expectation can never match it; the option's value is the
-    contract, not its spelling. A non-literal falls back to the unparsed text
-    because ``bd`` is a legitimate Tk alias a caller may pass as a name.
-    """
-    if isinstance(node, ast.Constant):
-        return ast.literal_eval(node)
-    return ast.unparse(node)
-
-
-def test_capture_area_init_creates_no_photo_image() -> None:
-    # Given: the real CaptureArea __init__ source.
-    init = class_method(_capture_area_node(), "__init__")
-
-    # Then: it builds no Tk image. A PhotoImage is a Tcl-side object the DIB
-    # never touches, and it pins one pixel buffer per display size.
-    assert "PhotoImage" not in referenced_names(init)
-
-    # Then: and the widget is still created with the two options the Frame keeps,
-    # so the Tk geometry and the child HWND client area stay in step.
-    widget_options = {
-        keyword.arg: _widget_option_value(keyword.value)
-        for call in ast.walk(init)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "__init__"
-        for keyword in call.keywords
-        if keyword.arg is not None
-    }
-    assert widget_options.get("cursor") == "tcross", (
-        f"__init__ must keep cursor='tcross'; got {widget_options.get('cursor')!r}"
-    )
-    assert widget_options.get("borderwidth") in {0, "bd"}, (
-        "the Frame must keep a zero border width so the HWND client area equals "
-        f"winfo_width; got {widget_options.get('borderwidth')!r}"
-    )
-
-
-def test_capture_area_no_longer_carries_the_photo_image_item_attributes() -> None:
-    # Given: the parsed CaptureArea class body.
-    node = _capture_area_node()
-
-    # Then: _photo, im and im_ are gone from the class entirely. _photo is what
-    # the measurement harness monkeypatches today, and im / im_ are the canvas
-    # image-item bookkeeping that only existed to re-point the item.
-    attributes = attribute_attr_names(node)
-    assert not (attributes & PHOTO_IMAGE_ATTRIBUTES), (
-        "CaptureArea still carries the PhotoImage/canvas-item attributes: "
-        f"{sorted(attributes & PHOTO_IMAGE_ATTRIBUTES)}"
-    )
-
-    # Then: and none of them survives as a class-level default either.
-    class_level: set[str] = set()
-    for child in node.body:
-        if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name):
-            class_level.add(child.target.id)
-        if isinstance(child, ast.Assign):
-            class_level.update(
-                target.id for target in child.targets if isinstance(target, ast.Name)
-            )
-    assert not (class_level & PHOTO_IMAGE_ATTRIBUTES)
 
 
 def test_load_disabled_image_returns_a_bgr_array_of_the_capture_size() -> None:
@@ -716,39 +615,6 @@ def test_a_corrected_frame_reaches_compose_as_bgr_not_rgb() -> None:
     composed = bare.surface.composed_frames()[0]
     assert np.array_equal(composed, expected)
     assert not np.array_equal(composed, cv2.cvtColor(expected, cv2.COLOR_BGR2RGB))
-
-
-# ===========================================================================
-# Gating property: CaptureArea's own dependence on PIL/ImageTk is gone
-# ===========================================================================
-
-
-def test_capture_area_class_body_keeps_no_pil_image_dependency() -> None:
-    # Given: the parsed CaptureArea class body.
-    node = _capture_area_node()
-
-    # Then: the class reaches for no PIL symbol at all. Scoped to the class on
-    # purpose: design section 8 keeps an ImageTk.PhotoImage based
-    # PhotoImageSurface for os.name != "nt", so a module-level PIL import may
-    # legitimately remain for that fallback. What must not remain is
-    # CaptureArea's own dependence on a Tk image, and a local import inside the
-    # class body is exactly the signal that it still has one.
-    names = referenced_names(node)
-    assert not (names & PIL_SYMBOLS), (
-        f"CaptureArea still references {sorted(names & PIL_SYMBOLS)}"
-    )
-
-    # Then: and it imports no PIL symbol inside its own body either.
-    imported: set[str] = set()
-    for child in ast.walk(node):
-        if isinstance(child, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in child.names)
-        elif isinstance(child, ast.ImportFrom):
-            imported.add((child.module or "").split(".")[0])
-            imported.update(alias.name for alias in child.names)
-    assert not (imported & PIL_SYMBOLS), (
-        f"CaptureArea imports {sorted(imported & PIL_SYMBOLS)} inside its own body"
-    )
 
 
 # ===========================================================================

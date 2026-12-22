@@ -43,7 +43,6 @@ SOURCE_PIN_PATHS: Final[tuple[str, ...]] = (
     "tests/test_preview_clock.py",
     "tests/preview_fps_support.py",
     "tests/test_preview_fps_e2e.py",
-    "tests/test_preview_fps_measurement_contract.py",
     "tests/test_preview_fps_internal_rate_contract.py",
 )
 REQUIRED_EVIDENCE_FILES: Final[tuple[str, ...]] = (

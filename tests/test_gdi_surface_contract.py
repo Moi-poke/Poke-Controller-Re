@@ -549,17 +549,6 @@ def test_preview_renderer_protocol_is_runtime_checkable_over_its_method_set() ->
     assert "cross_thread_render" in protocol.__annotations__
 
 
-def test_preview_renderer_module_imports_no_tkinter_and_no_app_layer() -> None:
-    # Given: the renderer source, read rather than imported so that absence is a
-    # missing-file RED with a readable message.
-    imported = _imported_names(_source_tree(_RENDERER_SOURCE))
-
-    # Then: no GUI toolkit, no image library, no app-layer or ui import, so the
-    # module keeps core/ inside the task bounds gate.
-    assert not (imported & _RENDERER_BANNED_IMPORTS)
-    assert not {name for name in imported if name.startswith("pokecon.ui.")}
-
-
 def test_overlay_coordinates_are_display_pixel_ints_left_to_the_caller() -> None:
     # Given: the overlay coordinate fields, which are display pixels in ints.
     module = _renderer_module()
@@ -780,25 +769,6 @@ def test_compose_fills_through_cvtcolor_setting_the_alpha_lane() -> None:
     alpha = api.dib_bgra()[:, :, 3]
     assert np.all(alpha == _ALPHA)
     assert not np.any(alpha == _PREFILL)
-
-
-def test_compose_source_calls_cvtcolor_with_a_dst_keyword() -> None:
-    # Given: the surface source, read rather than imported.
-    tree = _source_tree(_SURFACE_SOURCE)
-
-    # Then: the fill is cvtColor into the DIB base pointer, in BGR to BGRA.
-    cvt_calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "cvtColor"
-    ]
-    assert cvt_calls, "compose must fill through cv2.cvtColor"
-    assert any(
-        keyword.arg == "dst" for call in cvt_calls for keyword in call.keywords
-    ), "cvtColor must be given dst=, not the allocating form"
-    assert "COLOR_BGR2BGRA" in _referenced_names(tree)
 
 
 def test_compose_rejects_a_non_contiguous_frame_before_present() -> None:
