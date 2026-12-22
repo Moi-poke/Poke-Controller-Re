@@ -2,7 +2,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import atexit
 import os
 import threading
 import time
@@ -93,16 +92,12 @@ def _begin_timer_period() -> None:
     1度だけ呼び、終了時に戻す。
     """
     global _TIMER_PERIOD_SET
-    if _TIMER_PERIOD_SET or os.name != "nt":
+    if _TIMER_PERIOD_SET:
         return
-    try:
-        import ctypes
+    from pokecon.domain.win32_timer import acquire_high_res_timer
 
-        ctypes.windll.winmm.timeBeginPeriod(1)
-        atexit.register(ctypes.windll.winmm.timeEndPeriod, 1)
+    if acquire_high_res_timer():
         _TIMER_PERIOD_SET = True
-    except Exception:
-        logger.warning("timeBeginPeriod is unavailable; timer stays coarse")
 
 
 # Python command

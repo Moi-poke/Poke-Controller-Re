@@ -100,32 +100,54 @@ def test_existing_bindings_on_the_widget_are_kept(button: ttk.Button) -> None:
 
 
 def test_every_tooltip_target_is_a_widget_the_window_builds() -> None:
-    # Given: the tooltip table and every self.<name> assignment in the UI sources.
+    # Given: 各パネル内で宣言された Tooltip(self.<widget>, text) 呼び出し。
     import ast
     from pathlib import Path
 
-    from pokecon.app.Window import TOOLTIPS
+    tooltips: dict[str, str] = {}
+    for path in Path("SerialController/pokecon/ui").glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        built = {
+            target.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            if isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+        }
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "Tooltip"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Attribute)
+                and isinstance(node.args[0].value, ast.Name)
+                and node.args[0].value.id == "self"
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                attr = node.args[0].attr
+                assert attr in built, (
+                    f"{path.name} が組み立てていない部品の説明: {attr}"
+                )
+                tooltips[attr] = node.args[1].value
+            elif (
+                isinstance(node, ast.Tuple)
+                and len(node.elts) == 2
+                and isinstance(node.elts[0], ast.Attribute)
+                and isinstance(node.elts[0].value, ast.Name)
+                and node.elts[0].value.id == "self"
+                and isinstance(node.elts[1], ast.Constant)
+                and isinstance(node.elts[1].value, str)
+                and node.elts[0].attr in built
+            ):
+                tooltips.setdefault(node.elts[0].attr, node.elts[1].value)
 
-    sources = [
-        Path("SerialController/pokecon/app/Window.py"),
-        *Path("SerialController/pokecon/ui").glob("*.py"),
-    ]
-    built: set[str] = set()
-    for path in sources:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if (
-                        isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == "self"
-                    ):
-                        built.add(target.attr)
-
-    # Then: 表の名前が実在する部品を指す（改名で黙って外れない）。
-    missing = sorted(set(TOOLTIPS) - built)
-    assert not missing, f"組み立てていない部品の説明: {missing}"
-    # ショートカットのある操作は、説明にキーを書く（覚えなくても見つかる）。
-    assert "F6" in TOOLTIPS["startButton"]
-    assert "F7" in TOOLTIPS["pauseButton"]
-    assert "F5" in TOOLTIPS["reloadCommandButton"]
+    # Then: ショートカットのある操作は、説明にキーを書く（覚えなくても見つかる）。
+    assert "F6" in tooltips["startButton"]
+    assert "F7" in tooltips["pauseButton"]
+    assert "F5" in tooltips["reloadCommandButton"]
+    assert "F6" in tooltips["compact_start"]
+    assert "F7" in tooltips["compact_pause"]

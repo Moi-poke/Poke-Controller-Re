@@ -1233,66 +1233,104 @@ class ImuPanel:
         """HID 直結を開始できなかった理由。IMU 未有効と未接続を区別する。"""
         return imu_service.hid_failure_message()
 
-    def _do_start(self, source: str, pad: int) -> None:
-        """送出開始の実体（作業スレッド）。"""
+    def _open_ready_transport(self) -> Any | None:
         try:
             transport = self._transport_provider()
         except Exception:
             transport = None
         if transport is None:
             self._queue.put(("log", "シリアルが開いていません。先に接続してください。"))
-            return
+            return None
         try:
             opened = bool(transport.is_open())
         except Exception:
             opened = False
         if not opened:
             self._queue.put(("log", "シリアルが開いていません。先に接続してください。"))
+            return None
+        return transport
+
+    def _source_open_failure_message(self, source: str, pad: int) -> str:
+        if source == "sensor":
+            return f"センサーが開けません: pad={pad}。対応パッドを繋いでください。"
+        if source == "hid":
+            return self._hid_failure_message()
+        if source == "file":
+            return self._source_error or "記録を再生できませんでした。"
+        if source == "mouse":
+            return self._source_error or "マウス入力を開始できませんでした。"
+        return f"波形の生成に失敗: {source}。設定を確認してください。"
+
+    def _resolve_stream_interval(self, source: str) -> float | None:
+        if source == "file" and self._player is not None:
+            try:
+                return float(self._player.period_us) / 1_000_000.0
+            except Exception:
+                return None
+        if source == "mouse" and self._mouse_interval_s > 0:
+            return self._mouse_interval_s
+        return None
+
+    def _log_mouse_start_result(self) -> None:
+        capture = self._mouse_capture
+        if capture is None:
+            return
+        try:
+            capture.set_enabled(True, "start")
+        except Exception:
+            pass
+        source_obj = self._mouse_source
+        hotkey = "ctrl+alt+m"
+        reset_hotkey = ""
+        if source_obj is not None:
+            try:
+                hotkey = source_obj.config.hotkey
+            except Exception:
+                pass
+            try:
+                reset_hotkey = source_obj.config.reset_hotkey
+            except Exception:
+                pass
+        if capture.enabled():
+            self._queue.put(
+                ("log", f"マウス入力を開始しました（{hotkey} で解除 / Escで停止）。")
+            )
+            if reset_hotkey:
+                self._queue.put(("log", f"姿勢リセット: {reset_hotkey}"))
+        else:
+            self._queue.put(
+                (
+                    "log",
+                    "マウス入力は待機中です。PokeConを前面にして"
+                    f"{hotkey} を押すと再開します。",
+                )
+            )
+
+    def _do_start(self, source: str, pad: int) -> None:
+        """送出開始の実体（作業スレッド）。"""
+        transport = self._open_ready_transport()
+        if transport is None:
             return
         gen = self._build_source(source, pad)
         if gen is None:
-            if source == "sensor":
-                self._queue.put(
-                    (
-                        "log",
-                        f"センサーが開けません: pad={pad}。対応パッドを繋いでください。",
-                    )
-                )
-            elif source == "hid":
-                self._queue.put(("log", self._hid_failure_message()))
-            elif source == "file":
-                self._queue.put(
-                    ("log", self._source_error or "記録を再生できませんでした。")
-                )
-            elif source == "mouse":
-                self._queue.put(
-                    ("log", self._source_error or "マウス入力を開始できませんでした。")
-                )
-            else:
-                self._queue.put(
-                    ("log", f"波形の生成に失敗: {source}。設定を確認してください。")
-                )
+            self._queue.put(("log", self._source_open_failure_message(source, pad)))
             return
-        # 再生は記録済みの送出値をそのまま返す（符号・倍率を二重に掛けない）。
         if source != "file":
             self._playing = False
         if not self._open_recorder(source):
             self._close_source()
             return
-        # 可視化へ送出値を流す。窓の開閉に追従するため都度引き直す。
         inner = gen
         panel = self
         try:
             settings_now = self._settings_provider()
         except Exception:
             settings_now = {}
-        # 加工値は開始時の設定で固定せず、不変タプルを毎サンプル読む。
-        # GUIスレッドの反転・感度変更は次のサンプルから効く。
-        if source == "file":
-            # 再生は記録済みの送出値をそのまま返す（下のwatchedを参照）。
-            self._live_trim = None
-        else:
-            self._live_trim = self._live_trim_from_settings(settings_now, source)
+        self._live_trim = (
+            None
+            if source == "file"
+            else self._live_trim_from_settings(settings_now, source)
+        )
 
         def watched() -> Any:
             sample = inner()
@@ -1303,42 +1341,22 @@ class ImuPanel:
             except (TypeError, ValueError):
                 return None
             if panel._playing:
-                # 記録は送出値をそのまま持つ。符号・倍率・不感帯を再適用
-                # すると二重に加工され、記録した動きからずれる。
                 out = (ax, ay, az, gx, gy, gz)
                 panel._record_sample(out)
                 panel._push_view(out)
                 return out
-            ax, ay, az, gx, gy, gz = imu_service.trim_and_scale_sample(
+            out = imu_service.trim_and_scale_sample(
                 (ax, ay, az, gx, gy, gz), panel._live_trim
             )
-
-            panel._stats_tracker.record(ax, ay, az, gx, gy, gz)
-            view_sample = (ax, ay, az, gx, gy, gz)
-            panel._push_view(view_sample)
-            # 実際に送出する値を記録する（再生で同じ値が戻る）。
-            panel._record_sample(view_sample)
-            # 加工後の値を送出する（不感帯を実際に効かせる）。
-            return view_sample
+            panel._stats_tracker.record(*out)
+            panel._push_view(out)
+            panel._record_sample(out)
+            return out
 
         if self._stop:
-            # close() が先に走った場合は線を掴まない。
             self._close_source()
             return
-        gen = watched
-        interval_s: float | None = None
-        if source == "file" and self._player is not None:
-            # 記録の周期で送る（v1は200Hz固定。ヘッダー値を尊重する）。
-            try:
-                interval_s = float(self._player.period_us) / 1_000_000.0
-            except Exception:
-                interval_s = None
-        elif source == "mouse" and self._mouse_interval_s > 0:
-            # FWの0x30と同じ5ms。角度の積分はこの周期で行う。
-            interval_s = self._mouse_interval_s
-        # 手動の開始は、マクロのジャイロ再生より利用者の意思を優先する。
-        # replace=True で引き継ぎ、停止は owner="panel" のときだけ行う
-        # （マクロの後始末がパネルの送出を巻き込まない）。
+        interval_s = self._resolve_stream_interval(source)
         previous_owner = ""
         get_owner = getattr(transport, "imu_loop_owner", None)
         if callable(get_owner):
@@ -1351,9 +1369,9 @@ class ImuPanel:
             if not callable(start):
                 ok = False
             elif interval_s is not None:
-                ok = bool(start(gen, interval_s, replace=True, owner="panel"))
+                ok = bool(start(watched, interval_s, replace=True, owner="panel"))
             else:
-                ok = bool(start(gen, replace=True, owner="panel"))
+                ok = bool(start(watched, replace=True, owner="panel"))
         except Exception:
             ok = False
         if ok and previous_owner and previous_owner != "panel":
@@ -1364,42 +1382,8 @@ class ImuPanel:
             return
         self._streaming = True
         self._stream_source = source
-        if source == "mouse" and self._mouse_capture is not None:
-            capture = self._mouse_capture
-            try:
-                capture.set_enabled(True, "start")
-            except Exception:
-                pass
-            source_obj = self._mouse_source
-            hotkey = "ctrl+alt+m"
-            if source_obj is not None:
-                try:
-                    hotkey = source_obj.config.hotkey
-                except Exception:
-                    pass
-            if capture.enabled():
-                self._queue.put(
-                    (
-                        "log",
-                        f"マウス入力を開始しました（{hotkey} で解除 / Escで停止）。",
-                    )
-                )
-                reset_hotkey = ""
-                if source_obj is not None:
-                    try:
-                        reset_hotkey = source_obj.config.reset_hotkey
-                    except Exception:
-                        reset_hotkey = ""
-                if reset_hotkey:
-                    self._queue.put(("log", f"姿勢リセット: {reset_hotkey}"))
-            else:
-                self._queue.put(
-                    (
-                        "log",
-                        "マウス入力は待機中です。PokeConを前面にして"
-                        f"{hotkey} を押すと再開します。",
-                    )
-                )
+        if source == "mouse":
+            self._log_mouse_start_result()
         self._queue.put(("state", "streaming"))
         self._queue.put(("log", "ジャイロ送信を開始しました。"))
 

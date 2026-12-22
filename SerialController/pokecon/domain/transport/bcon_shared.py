@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import math
-import sys
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -40,17 +39,15 @@ ZERO_LIVE_STATS: dict[str, Any] = {
 
 def precise_timer(on: bool) -> None:
     """Windows の待ち粒度を 1ms へ上げる（失敗時は coarse のまま続行）。"""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
+    from pokecon.domain.win32_timer import (
+        acquire_high_res_timer,
+        release_high_res_timer,
+    )
 
-        if on:
-            ctypes.windll.winmm.timeBeginPeriod(1)
-        else:
-            ctypes.windll.winmm.timeEndPeriod(1)
-    except Exception:
-        pass
+    if on:
+        acquire_high_res_timer()
+    else:
+        release_high_res_timer()
 
 
 def zero_status() -> dict[str, int]:

@@ -156,24 +156,17 @@ class SenderLiveMixin:
         """Windows のタイマ分解能を 1ms へ上げる。"""
         if getattr(self, "_live_timer_raised", False):
             return
-        try:
-            import ctypes
+        from pokecon.domain.win32_timer import acquire_high_res_timer
 
-            ctypes.WinDLL("winmm").timeBeginPeriod(1)
-            self._live_timer_raised = True
-        except Exception:
-            self._live_timer_raised = False
+        self._live_timer_raised = acquire_high_res_timer()
 
     def _endPreciseTimer(self) -> None:
         """上げた分解能を必ず戻す（上げっぱなしは消費電力に響く）。"""
         if not getattr(self, "_live_timer_raised", False):
             return
-        try:
-            import ctypes
+        from pokecon.domain.win32_timer import release_high_res_timer
 
-            ctypes.WinDLL("winmm").timeEndPeriod(1)
-        except Exception:
-            pass
+        release_high_res_timer()
         self._live_timer_raised = False
 
     def _transportOpenCached(self, transport: Any, now: float) -> bool:

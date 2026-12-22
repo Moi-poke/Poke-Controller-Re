@@ -63,10 +63,6 @@ max-complexity = 30
 "tools/probes/*.py" = ["E402"]
 "tools/probes/burst_probe.py" = ["C901"]
 "SerialController/Commands/PythonCommands/**/*.py" = ["B007", "C901"]
-# Phase 4 分割対象の既知の複雑関数（新規追加分は C901 > 30 で落とす）
-"SerialController/pokecon/domain/transport/bcon_worker.py" = ["C901"]
-"SerialController/pokecon/domain/blockly_validate.py" = ["C901"]
-"SerialController/pokecon/ui/ImuPanel.py" = ["C901"]
 "tests/test_preview_fps_e2e.py" = ["C901"]
 
 [tool.ruff.lint.isort]

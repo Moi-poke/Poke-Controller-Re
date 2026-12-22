@@ -115,161 +115,163 @@ _KNOWN_SELF_METHODS = frozenset(
 )
 
 
-def _check_subroutines(tree: ast.AST) -> list[str]:
-    """サブルーチン（`do` 以外のメソッド）の検査。異常の一覧を返す。"""
+def _validate_sub_signature(
+    m: ast.FunctionDef, errors: list[str]
+) -> tuple[list[str], int, bool] | None:
+    """サブルーチン定義1件の識別子・引数を検査し、署名情報を返す。"""
     import keyword
 
+    name = m.name
+    if _STEM_RE.fullmatch(name) is None:
+        errors.append(f"サブルーチン名は英字・数字・`_`にしてください: {name}")
+        return None
+    if name.startswith("__") and name.endswith("__"):
+        errors.append(f"予約された名前は使えません: {name}")
+        return None
+    if name in _KNOWN_SELF_METHODS:
+        errors.append(f"サブルーチン名が公開APIと重複しています: {name}")
+        return None
+    pos = list(m.args.posonlyargs) + list(m.args.args)
+    if not pos or pos[0].arg != "self":
+        errors.append(f"サブルーチンの第1引数は self にしてください: {name}")
+        return None
+    params = [a.arg for a in pos[1:]] + [a.arg for a in m.args.kwonlyargs]
+    if m.args.vararg is not None:
+        params.append(m.args.vararg.arg)
+    if m.args.kwarg is not None:
+        params.append(m.args.kwarg.arg)
+    bad = [p for p in params if _STEM_RE.fullmatch(p) is None]
+    if bad:
+        errors.append(
+            f"引数名は英字・数字・`_`にしてください（{name}: {', '.join(bad)}）"
+        )
+        return None
+    if len({p for p in params if p != "self"}) != len(params):
+        errors.append(f"引数名が重複しています: {name}")
+        return None
+    if any(p in keyword.kwlist for p in params):
+        errors.append(f"引数名に予約語は使えません: {name}")
+        return None
+    has_star = m.args.vararg is not None or m.args.kwarg is not None
+    required = (len(pos) - 1 - len(m.args.defaults)) + (
+        len(m.args.kwonlyargs) - sum(1 for d in m.args.kw_defaults if d is not None)
+    )
+    return (
+        [a.arg for a in pos[1:]] + [a.arg for a in m.args.kwonlyargs],
+        required if required >= 0 else 0,
+        has_star,
+    )
+
+
+def _collect_self_calls(
+    methods: list[ast.FunctionDef],
+) -> dict[str, list[tuple[str, int, list[str], bool]]]:
+    calls: dict[str, list[tuple[str, int, list[str], bool]]] = {}
+    for m in methods:
+        found: list[tuple[str, int, list[str], bool]] = []
+        for sub in ast.walk(m):
+            if not isinstance(sub, ast.Call) or not isinstance(sub.func, ast.Attribute):
+                continue
+            recv = sub.func.value
+            if not (isinstance(recv, ast.Name) and recv.id == "self"):
+                continue
+            has_unpack = any(isinstance(a, ast.Starred) for a in sub.args) or any(
+                k.arg is None for k in sub.keywords
+            )
+            kw_names = [k.arg for k in sub.keywords if k.arg is not None]
+            found.append((sub.func.attr, len(sub.args), kw_names, has_unpack))
+        calls[m.name] = found
+    return calls
+
+
+def _check_self_call_targets(
+    calls: dict[str, list[tuple[str, int, list[str], bool]]],
+    sub_names: set[str],
+    sigs: dict[str, tuple[list[str], int, bool]],
+    errors: list[str],
+) -> None:
+    for caller, lst in calls.items():
+        for attr, n_pos, kw_names, has_unpack in lst:
+            if attr in ("do", "__init__"):
+                errors.append(f"`self.{attr}()` は呼ばないでください（{caller} から）")
+            elif attr in _KNOWN_SELF_METHODS:
+                continue
+            elif attr not in sub_names:
+                errors.append(
+                    f"未定義のサブルーチンです: self.{attr}()（{caller} から）"
+                )
+            elif attr in sigs and not has_unpack:
+                param_names, required, has_star = sigs[attr]
+                given = n_pos + len(kw_names)
+                unknown_kw = [k for k in kw_names if k not in param_names]
+                if unknown_kw:
+                    errors.append(
+                        f"引数名が違います: self.{attr}()"
+                        f"（{caller} から: {', '.join(unknown_kw)}）"
+                    )
+                elif not has_star and (given < required or given > len(param_names)):
+                    errors.append(
+                        f"引数の数が違います: self.{attr}()"
+                        f"（{caller} から: {given}個、定義は{len(param_names)}個）"
+                    )
+
+
+def _check_subroutine_cycles(
+    calls: dict[str, list[tuple[str, int, list[str], bool]]],
+    sub_names: set[str],
+    errors: list[str],
+) -> None:
+    nodes = set(sub_names) | {"do"}
+    graph = {
+        caller: {attr for attr, _, _, _ in lst if attr in sub_names or attr == "do"}
+        for caller, lst in calls.items()
+        if caller in nodes
+    }
+    visited: dict[str, int] = {}
+
+    def _visit(cur: str, stack: list[str]) -> None:
+        state = visited.get(cur, 0)
+        if state == 2:
+            return
+        if state == 1:
+            cycle = stack[stack.index(cur) :] + [cur] if cur in stack else [cur]
+            errors.append(
+                "サブルーチンの循環呼び出しがあります: "
+                + " -> ".join(f"self.{c}()" for c in cycle)
+            )
+            return
+        visited[cur] = 1
+        for nxt in sorted(graph.get(cur, set())):
+            _visit(nxt, [*stack, cur])
+        visited[cur] = 2
+
+    for start in sorted(graph):
+        _visit(start, [])
+
+
+def _check_subroutines(tree: ast.AST) -> list[str]:
+    """サブルーチン（`do` 以外のメソッド）の検査。異常の一覧を返す。"""
     errors: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.ClassDef):
             continue
-        methods: list[ast.FunctionDef] = [
-            item for item in node.body if isinstance(item, ast.FunctionDef)
-        ]
+        methods = [item for item in node.body if isinstance(item, ast.FunctionDef)]
         if not methods:
             continue
-        # 重複（`do` 同士も含む）は上書きで片方が消えるため異常にする。
         seen: set[str] = set()
-        dupes: set[str] = set()
-        for m in methods:
-            if m.name in seen:
-                dupes.add(m.name)
-            seen.add(m.name)
-        for name in sorted(dupes):
+        dupes = sorted({m.name for m in methods if m.name in seen or seen.add(m.name)})  # type: ignore[func-returns-value]
+        for name in dupes:
             errors.append(f"サブルーチン名が重複しています: {name}")
-        subs: list[ast.FunctionDef] = [
-            m for m in methods if m.name not in ("do", "__init__")
-        ]
+        subs = [m for m in methods if m.name not in ("do", "__init__")]
         sub_names = {m.name for m in subs}
         sigs: dict[str, tuple[list[str], int, bool]] = {}
         for m in subs:
-            name = m.name
-            if _STEM_RE.fullmatch(name) is None:
-                errors.append(f"サブルーチン名は英字・数字・`_`にしてください: {name}")
-                continue
-            if name.startswith("__") and name.endswith("__"):
-                errors.append(f"予約された名前は使えません: {name}")
-                continue
-            if name in _KNOWN_SELF_METHODS:
-                errors.append(f"サブルーチン名が公開APIと重複しています: {name}")
-                continue
-            pos = list(m.args.posonlyargs) + list(m.args.args)
-            if not pos or pos[0].arg != "self":
-                errors.append(f"サブルーチンの第1引数は self にしてください: {name}")
-                continue
-            params = [a.arg for a in pos[1:]] + [a.arg for a in m.args.kwonlyargs]
-            if m.args.vararg is not None:
-                params.append(m.args.vararg.arg)
-            if m.args.kwarg is not None:
-                params.append(m.args.kwarg.arg)
-            bad = [p for p in params if _STEM_RE.fullmatch(p) is None]
-            if bad:
-                errors.append(
-                    f"引数名は英字・数字・`_`にしてください（{name}: {', '.join(bad)}）"
-                )
-                continue
-            kw = {p for p in params if p != "self"}
-            if len(kw) != len(params):
-                errors.append(f"引数名が重複しています: {name}")
-                continue
-            if any(p in keyword.kwlist for p in params):
-                errors.append(f"引数名に予約語は使えません: {name}")
-                continue
-            has_star = m.args.vararg is not None or m.args.kwarg is not None
-            pos_params = len(pos) - 1
-            kwonly = len(m.args.kwonlyargs)
-            n_defaults = len(m.args.defaults)
-            n_kw_defaults = sum(1 for d in m.args.kw_defaults if d is not None)
-            required = (pos_params - n_defaults) + (kwonly - n_kw_defaults)
-            # kwonly名も含めて保持する（呼び出し検査用）。
-            sigs[name] = (
-                [a.arg for a in pos[1:]] + [a.arg for a in m.args.kwonlyargs],
-                required if required >= 0 else 0,
-                has_star,
-            )
-        # 呼び出しの収集（caller -> [(attr, pos数, kw名)]）。
-        calls: dict[str, list[tuple[str, int, list[str], bool]]] = {}
-        for m in methods:
-            found: list[tuple[str, int, list[str], bool]] = []
-            for sub in ast.walk(m):
-                if not isinstance(sub, ast.Call):
-                    continue
-                func = sub.func
-                if not isinstance(func, ast.Attribute):
-                    continue
-                recv = func.value
-                if not (isinstance(recv, ast.Name) and recv.id == "self"):
-                    continue
-                attr = func.attr
-                has_unpack = any(isinstance(a, ast.Starred) for a in sub.args) or any(
-                    k.arg is None for k in sub.keywords
-                )
-                kw_names = [k.arg for k in sub.keywords if k.arg is not None]
-                found.append((attr, len(sub.args), kw_names, has_unpack))
-            calls[m.name] = found
-        for caller, lst in calls.items():
-            for attr, n_pos, kw_names, has_unpack in lst:
-                if attr in ("do", "__init__"):
-                    errors.append(
-                        f"`self.{attr}()` は呼ばないでください（{caller} から）"
-                    )
-                    continue
-                if attr in _KNOWN_SELF_METHODS:
-                    continue
-                if attr not in sub_names:
-                    errors.append(
-                        f"未定義のサブルーチンです: self.{attr}()（{caller} から）"
-                    )
-                    continue
-                if attr in sigs and not has_unpack:
-                    param_names, required, has_star = sigs[attr]
-                    total = len(param_names)
-                    given = n_pos + len(kw_names)
-                    unknown_kw = [k for k in kw_names if k not in param_names]
-                    if unknown_kw:
-                        errors.append(
-                            f"引数名が違います: self.{attr}()"
-                            f"（{caller} から: {', '.join(unknown_kw)}）"
-                        )
-                    elif not has_star and (given < required or given > total):
-                        errors.append(
-                            f"引数の数が違います: self.{attr}()"
-                            f"（{caller} から: {given}個、定義は{total}個）"
-                        )
-        # 循環（直接の再帰を含む）は無限ループになるため異常にする。
-        graph: dict[str, set[str]] = {}
-        nodes = set(sub_names) | {"do"}
-        for caller, lst in calls.items():
-            if caller not in nodes:
-                continue
-            edges = {attr for attr, _, _, _ in lst if attr in sub_names or attr == "do"}
-            # `do` への辺は循環検出に含める（sub -> do -> sub を捉える）。
-            graph[caller] = edges
-        visited: dict[str, int] = {}
-
-        def _visit(
-            cur: str,
-            stack: list[str],
-            _visited: dict[str, int] = visited,
-            _graph: dict[str, set[str]] = graph,
-        ) -> None:
-            state = _visited.get(cur, 0)
-            if state == 2:
-                return
-            if state == 1:
-                cycle = stack[stack.index(cur) :] + [cur] if cur in stack else [cur]
-                errors.append(
-                    "サブルーチンの循環呼び出しがあります: "
-                    + " -> ".join(f"self.{c}()" for c in cycle)
-                )
-                return
-            _visited[cur] = 1
-            for nxt in sorted(_graph.get(cur, set())):
-                _visit(nxt, [*stack, cur], _visited, _graph)
-            _visited[cur] = 2
-
-        for start in sorted(graph):
-            _visit(start, [])
+            sig = _validate_sub_signature(m, errors)
+            if sig is not None:
+                sigs[m.name] = sig
+        calls = _collect_self_calls(methods)
+        _check_self_call_targets(calls, sub_names, sigs, errors)
+        _check_subroutine_cycles(calls, sub_names, errors)
     return errors
 
 

@@ -193,27 +193,17 @@ class SwitchGamepadController:
         """
         if self._timer_raised:
             return
-        try:
-            import ctypes
-            import os
+        from pokecon.domain.win32_timer import acquire_high_res_timer
 
-            if os.name != "nt":
-                return
-            ctypes.WinDLL("winmm").timeBeginPeriod(1)
-            self._timer_raised = True
-        except Exception:
-            self._timer_raised = False
+        self._timer_raised = acquire_high_res_timer()
 
     def _end_precise_timer(self) -> None:
         """上げた分解能を必ず戻す（上げっぱなしは消費電力に響く）。"""
         if not self._timer_raised:
             return
-        try:
-            import ctypes
+        from pokecon.domain.win32_timer import release_high_res_timer
 
-            ctypes.WinDLL("winmm").timeEndPeriod(1)
-        except Exception:
-            pass
+        release_high_res_timer()
         self._timer_raised = False
 
     @property
