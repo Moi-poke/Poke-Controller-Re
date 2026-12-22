@@ -6,20 +6,23 @@ from typing import Any
 
 import pytest
 from pokecon.app.Window import PokeControllerApp
+from pokecon.ui import app_context
 from pokecon.ui.Menubar import PokeController_Menubar
-from pokecon.ui.app_context import AppActions, CommandStateSnapshot, PanelHostProxy
+from pokecon.ui.app_context import AppActions, CommandStateSnapshot
 
 
 def test_app_does_not_inherit_panel_mixins() -> None:
     mro_names = [cls.__name__ for cls in PokeControllerApp.__mro__]
     assert not any(name.endswith("PanelMixin") for name in mro_names), mro_names
+    assert not hasattr(PokeControllerApp, "__getattr__")
+    assert not hasattr(app_context, "PanelHostProxy")
 
 
 def test_menubar_has_no_string_dispatch_helper() -> None:
     assert not hasattr(PokeController_Menubar, "_app_call")
 
 
-def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
+def test_panels_are_independent_without_magic_delegation() -> None:
     app: Any = PokeControllerApp.__new__(PokeControllerApp)
     app._init_panels()
 
@@ -36,14 +39,12 @@ def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
     )
     for attr in independent:
         panel = getattr(app, attr)
-        assert not isinstance(panel, PanelHostProxy)
+        assert not hasattr(panel, "_app")
 
-    # Panel method lookup routes to the owning composed panel.
-    assert callable(app.select_bcon_tab)
-    assert callable(app.reloadAudio)
-    assert callable(app.resetPaneSashes)
+    assert callable(app.bcon_panel.select_bcon_tab)
+    assert callable(app.audio_panel.reloadAudio)
+    assert callable(app.layout_panel.resetPaneSashes)
 
-    # Unknown attribute raises AttributeError cleanly (no infinite recursion).
     with pytest.raises(AttributeError):
         _ = app.definitely_nonexistent_attribute_xyz
     with pytest.raises(AttributeError):

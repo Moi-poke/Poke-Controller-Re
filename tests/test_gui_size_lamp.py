@@ -180,7 +180,7 @@ def test_setting_tabs_separate_four_sections() -> None:
         assert tab in src
     for path, frame in (
         ("SerialController/pokecon/ui/serial_panel.py", "tab_serial"),
-        ("SerialController/pokecon/ui/serial_panel.py", "tab_controller"),
+        ("SerialController/pokecon/ui/controller_panel.py", "tab_controller"),
         ("SerialController/pokecon/ui/audio_panel.py", "tab_audio"),
         ("SerialController/pokecon/ui/command_panel.py", "tab_command"),
     ):

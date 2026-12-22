@@ -11,7 +11,6 @@ ui/ の Mixin（camera / serial / command / log の各パネル）が持ち、
 from __future__ import annotations
 
 import argparse
-import inspect
 import os
 import platform
 import sys
@@ -47,12 +46,12 @@ from pokecon.ui.history_panel import HistoryPanel
 from pokecon.ui.layout_panel import LayoutPanel
 from pokecon.ui.live_resize import ResizeFreeze
 from pokecon.ui.log_panel import LogPanel
+from pokecon.ui.panel_protocol import ClosablePanel, SettingsAwarePanel
 from pokecon.ui.preview_clock import StopResult
 from pokecon.ui.serial_panel import SerialPanel
 from pokecon.ui.widgets.notebook_fit import SelectedTabHeight
 from pokecon.ui.widgets.pane_layout import PaneArranger
 from pokecon.ui.widgets.scroll_host import ScrollHost
-from pokecon.ui.widgets.tooltip import Tooltip
 
 NAME = "Poke-Controller Re:"
 VERSION = f"v{_POKECON_VERSION}"  # based on 1.0-beta3(custom by @dragonite303)
@@ -60,14 +59,6 @@ VERSION = f"v{_POKECON_VERSION}"  # based on 1.0-beta3(custom by @dragonite303)
 
 # タイトルに出すコマンド名の上限。長い名前でウィンドウ名が埋まるのを防ぐ
 TITLE_COMMAND_MAX = 20
-
-
-# ボタン等の説明（ツールチップ）。キーは部品の属性名。ショートカットのある
-# 操作はキーも書く（キーの束縛は ui/command_panel.py の _bind_keys が正）。
-TOOLTIPS: dict[str, str] = {
-    "compact_start": "コマンドを開始 / 停止 (F6 / Esc)",
-    "compact_pause": "コマンドを一時停止 / 再開 (F7)",
-}
 
 
 # メインウィンドウの最小サイズ。中身が収まらない分はスクロールバーで届くので、
@@ -102,9 +93,6 @@ def _enable_system_dpi_awareness() -> None:
         ctypes.windll.user32.SetProcessDPIAware()
     except Exception as exc:  # pragma: no cover - OS 差
         logger.debug(f"DPI awareness を設定できませんでした: {exc}")
-
-
-_MISSING = object()
 
 
 class PokeControllerApp:
@@ -341,6 +329,20 @@ class PokeControllerApp:
             self.log_panel,
             self.layout_panel,
         )
+        self._settings_panels: tuple[SettingsAwarePanel, ...] = (
+            self.camera_panel,
+            self.controller_panel,
+            self.serial_panel,
+            self.audio_panel,
+            self.log_panel,
+        )
+        self._closable_panels: tuple[ClosablePanel, ...] = (
+            self.log_panel,
+            self.command_panel,
+            self.audio_panel,
+            self.history_panel,
+            self.serial_panel,
+        )
 
     def _build_app_actions(self) -> AppActions:
         """Menubar へ渡す型付きアクション束を組む。"""
@@ -364,23 +366,10 @@ class PokeControllerApp:
             open_camera=self.camera_panel.openCamera,
             reload_audio=self.audio_panel.reloadAudio,
             select_bcon_tab=self.bcon_panel.select_bcon_tab,
-            apply_input_log_settings=self._apply_input_log_settings,
+            apply_input_log_settings=self.serial_panel._apply_input_log_settings,
             apply_display_settings=self.camera_panel.applyDisplaySettings,
             reload_commands=self.command_panel.reloadCommands,
             exit_app=self.exit,
-        )
-
-    def __getattr__(self, name: str) -> Any:
-        """パネル間・互換入口のメソッド委譲（クラス定義のみ検索し再帰しない）。"""
-        panels = self.__dict__.get("_panels")
-        if panels is None:
-            self._init_panels()
-            panels = self.__dict__.get("_panels", ())
-        for panel in panels:
-            if inspect.getattr_static(type(panel), name, _MISSING) is not _MISSING:
-                return getattr(panel, name)
-        raise AttributeError(
-            f"{type(self).__name__!r} object has no attribute {name!r}"
         )
 
     def __init__(
@@ -436,8 +425,8 @@ class PokeControllerApp:
 
         self.camera_panel._start_camera()
         self.audio_panel.start()
-        self._subscribe_connection_state()
-        self._start_serial()
+        self.serial_panel._subscribe_connection_state()
+        self.serial_panel._start_serial()
         self.camera_panel._build_preview()
         self._update_title()
 
@@ -456,7 +445,7 @@ class PokeControllerApp:
         # プレビュー確定後に設定どおりのレイアウトを適用する。ここで入れ替えないと、
         # 隠す部品があるのに標準のまま見せる、またはプレビューが標準用の要求
         # サイズのままになる（起動が 1 回ぶんずれる）。
-        self._apply_layout()
+        self.layout_panel._apply_layout()
         # プレビュー確定後に中身の実寸で最小化を制限する。
         # _build_ui 時点では canvas が最終寸法になっていないため、
         # ここで測り直す（早すぎると小さな値で無意味になる）。
@@ -598,6 +587,26 @@ class PokeControllerApp:
         return self.camera_panel.preview
 
     @property
+    def show_mode(self) -> Any:
+        return self.camera_panel.show_mode
+
+    @property
+    def show_size(self) -> Any:
+        return self.camera_panel.show_size
+
+    @property
+    def fps(self) -> Any:
+        return self.camera_panel.fps
+
+    @property
+    def renderer(self) -> Any:
+        return self.camera_panel.renderer
+
+    @property
+    def transport_cb(self) -> Any:
+        return self.serial_panel.transport_cb
+
+    @property
     def ser(self) -> Any:
         """送り先。実体は serial サービスが持つ。
 
@@ -652,20 +661,10 @@ class PokeControllerApp:
         # レイアウト切替の部品（色の帯とコンパクトバー）。他の欄が
         # 揃った後に作る（コンパクトバーはカメラ欄の子として載せる）。
         self.layout_panel.build()
-        # 説明の吹き出し。部品が揃ってから表を 1 回だけ当てる。
-        self._attach_tooltips()
 
-        self.frame_1.config(height=720, padding=5, relief="flat", width=1280)
+        self.frame_1.config(height=720, padding=4, relief="flat", width=1280)
         self.frame_1.pack(expand=True, fill="both", side="top")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-
-    def _attach_tooltips(self) -> None:
-        """TOOLTIPS の表どおりに説明を付ける。無い部品は飛ばす（OS 差のため）。"""
-        self._tooltips = [
-            Tooltip(widget, text)
-            for name, text in TOOLTIPS.items()
-            if (widget := getattr(self, name, None)) is not None
-        ]
 
     def _apply_content_minsize(self) -> None:
         """レイアウトに合わせて最小サイズを決める。
@@ -674,7 +673,7 @@ class PokeControllerApp:
         要求寸法までは縮め止めない。標準は操作欄が読める下限、コンパクト /
         プレビューは 4 台を 1 画面に並べられる小さい下限にする。
         """
-        if self._layout_plan().enforce_min_window:
+        if self.layout_panel._layout_plan().enforce_min_window:
             self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         else:
             self.root.minsize(MIN_COMPACT_WIDTH, MIN_COMPACT_HEIGHT)
@@ -752,7 +751,7 @@ class PokeControllerApp:
             str(self.settings.pane_sashes.get())
         )
         # 入力ログの表示。settings.ini の [Input Log] enabled と対にする
-        self.show_input_log.set(self.settings.input_log_enabled.get())
+        self.log_panel.show_input_log.set(self.settings.input_log_enabled.get())
         # ログ欄の表示（時刻・折り返し・まとめ・集約）。[Log View] と対にする
         self.log_panel.apply_settings(self.settings)
         self.serial_panel.apply_settings(self.settings)
@@ -791,7 +790,9 @@ class PokeControllerApp:
             self.root.title(title)
         # 状態が変わる経路は全部この関数を通る（実行開始・一時停止・停止待ち・
         # 接続・切断）。だから 1 行の配信もここに置けば、配信経路が 1 つで済む。
-        self._publish_status()
+        layout = self.__dict__.get("layout_panel")
+        if layout is not None:
+            layout.publish_status()
 
     # ------------------------------------------------------------------
     # コマンド
@@ -843,10 +844,8 @@ class PokeControllerApp:
                 pass
         self._sash_after_id = None
         self._inbox_after_id = None
-        self.log_panel.close()
-        self.command_panel.close()
-        self.audio_panel.close()
-        self.history_panel.close()
+        for panel in self._closable_panels:
+            panel.close()
         freeze = getattr(self, "_resize_freeze", None)
         if freeze is not None:
             freeze.cleanup()
@@ -911,10 +910,10 @@ class PokeControllerApp:
             if self.menu is not None:
                 self._exit_step("子窓", self.menu.closeAll)
             # Bcon タブの購読・期限予約・poll を root 破棄の前に止める
-            self._exit_step("bcon タブ", self._close_bcon_tab)
+            self._exit_step("bcon タブ", self.bcon_panel._close_bcon_tab)
             self._exit_step("コマンド停止", lambda: self.runner.shutdown(self.ser))
             self._exit_step("キーボード", self.serial.stop_keyboard)
-            self._exit_step("コントローラ", self.closingController)
+            self._exit_step("コントローラ", self.controller_panel.close)
             self._exit_step("シリアル", _close_serial)
             # 設定と統計は落ちると復元できないので、後片付けより先に残す。
             # 保存元は Tk 変数（com_port など）で、serial の生状態は読まない
@@ -1010,7 +1009,7 @@ class PokeControllerApp:
         # 音声は表示名（"番号: 名前"）ではなく番号で保存する。
         # 表示のまま書くと次回開けない（同名重複の曖昧さ・est suffix）。
         self.audio_panel.collect_settings(self.settings)
-        self.settings.input_log_enabled.set(self.show_input_log.get())
+        self.settings.input_log_enabled.set(self.log_panel.show_input_log.get())
         self.log_panel.collect_settings(self.settings)
         self.settings.save()
 

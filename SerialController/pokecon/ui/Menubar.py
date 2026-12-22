@@ -367,7 +367,7 @@ class PokeController_Menubar(tk.Menu):
         メニューが無反応に見えないよう理由を画面へ出す。
         """
         logger.debug("Select Bcon tab")
-        if self.app.select_bcon_tab():
+        if self.actions.select_bcon_tab():
             return
         self.app.setting_nb.select(self.app.tab_serial)
         self.app.transport_cb.focus_set()

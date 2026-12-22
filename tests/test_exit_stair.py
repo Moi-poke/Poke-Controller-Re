@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from pokecon.app import Window
@@ -79,6 +80,8 @@ class _FakeApp:
         self.ser: Any = None
         self.settings = None
         self.log_pane = None
+        self.bcon_panel = SimpleNamespace(_close_bcon_tab=self._close_bcon_tab)
+        self.controller_panel = SimpleNamespace(close=self.closingController)
         self.profile = "test"
         self.command_stats: dict[str, Any] = {}
         self.retries = 0
@@ -122,7 +125,7 @@ def test_all_teardown_steps_run_even_if_one_fails() -> None:
     def _boom() -> None:
         raise RuntimeError("わざと")
 
-    app._close_bcon_tab = _boom  # type: ignore[method-assign]
+    app.bcon_panel._close_bcon_tab = _boom
     app._continue_exit()
     assert app.runner.shutdown_calls == 1, "後続の段が飛んでいる"
     assert app.serial.stopped >= 1, "シリアルの停止が飛んでいる"

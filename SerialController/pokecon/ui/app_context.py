@@ -84,24 +84,3 @@ class AppActions:
             reload_commands=lambda: app.reloadCommands(),
             exit_app=lambda: app.exit(),
         )
-
-
-class PanelHostProxy:
-    """コンポジション化されたパネルの共通基底。
-
-    ``self._app``（PokeControllerApp 本体）の属性へ透過的に委譲しつつ、
-    パネル自身のメソッドは独立インスタンスとして保持する。これにより、
-    Window 側の多重継承を段階的に外しながら既存の画面部品・テスト互換を維持する。
-    """
-
-    def __init__(self, app: Any) -> None:
-        object.__setattr__(self, "_app", app)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._app, name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == "_app":
-            object.__setattr__(self, name, value)
-        else:
-            setattr(self._app, name, value)

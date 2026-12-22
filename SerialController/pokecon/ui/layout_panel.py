@@ -20,6 +20,7 @@ from pokecon.domain.pane_arrangement import arrangement_tree, normalize_arrangem
 from pokecon.domain.status_view import BADGE_COLORS, status_view
 from pokecon.ui.app_context import CommandStateSnapshot
 from pokecon.ui.transport_names import display_name as transport_display_name
+from pokecon.ui.widgets.tooltip import Tooltip
 
 STATUS_ITEMS: tuple[tuple[str, str], ...] = (
     ("state", "実行状態"),
@@ -201,6 +202,10 @@ class LayoutPanel:
             command=lambda: self._invoke_button(self._start_button_provider()),
         )
         self.compact_start.pack(side="right", padx=(2, 0))
+        self._tooltips = [
+            Tooltip(self.compact_start, "コマンドを開始 / 停止 (F6 / Esc)"),
+            Tooltip(self.compact_pause, "コマンドを一時停止 / 再開 (F7)"),
+        ]
         ttk.Button(
             self.compact_bar, text="選択...", command=self._on_open_command_palette
         ).pack(side="right", padx=2)
