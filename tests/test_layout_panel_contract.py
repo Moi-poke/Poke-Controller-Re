@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 from pokecon.domain.connection_state import ConnectionSnapshot
 from pokecon.ui.camera_panel import CameraPanelMixin
-from pokecon.ui.layout_panel import LayoutPanelMixin
+from pokecon.ui.layout_panel import LayoutPanel
 from pokecon.ui.pane_layout import PaneArranger
 from pokecon.ui.scroll_host import ScrollHost
 
@@ -63,7 +63,7 @@ class _Runner:
     stop_waited = 0
 
 
-class _Host(LayoutPanelMixin):
+class _Host:
     """Window と同じ欄・仕切りで部品を並べた最小の宿主。"""
 
     _current_preview_layout = CameraPanelMixin._current_preview_layout
@@ -83,14 +83,11 @@ class _Host(LayoutPanelMixin):
         self.com_port_name = tk.StringVar(master=root, value="COM9")
         self.transport_name = tk.StringVar(master=root, value="switch-bcon")
 
-        # 欄の並べ方と折りたたみ（Window._init_state と同じ既定）。
         self.arrangement = tk.StringVar(master=root, value="log_right")
         self.show_tabs_pane = tk.BooleanVar(master=root, value=True)
         self.show_log_pane = tk.BooleanVar(master=root, value=True)
 
-        # Window と同じく、本体は窓いっぱいの枠。スクロールは設定タブの欄の中だけ。
         self.frame_1 = ttk.Frame(root)
-        # Window._build_ui と同じ: 3 つの欄を frame_1 の子として作り、仕切りに載せる。
         self.camera_lf = ttk.Labelframe(self.frame_1, text="Camera")
         ttk.Label(self.camera_lf, text="Camera ID").grid(padx="5", sticky="ew")
         self.preview = _PreviewDouble(self.camera_lf)
@@ -100,7 +97,6 @@ class _Host(LayoutPanelMixin):
         self.setting_nb.grid(row=0, column=0, sticky="nsew")
         self.tabs_scroll.inner.rowconfigure(0, weight=1)
         self.tabs_scroll.inner.columnconfigure(0, weight=1)
-        # ログ欄の枠（ノートとツールバー）。log_panel._build_log_area と同じ形。
         self.log_area = ttk.Frame(self.frame_1)
         self.log_nb = ttk.Frame(self.log_area, width=300, height=200)
         self.log_nb.grid(column=0, row=0, sticky="nsew")
@@ -112,11 +108,50 @@ class _Host(LayoutPanelMixin):
         )
         self.startButton = ttk.Button(self.frame_1, text="Start")
         self.pauseButton = ttk.Button(self.frame_1, text="Pause")
-        self._build_layout_widgets()
+
+        self.layout_panel = LayoutPanel(
+            root_provider=lambda: self.root,
+            frame_provider=lambda: self.frame_1,
+            camera_lf_provider=lambda: self.camera_lf,
+            preview_area_provider=lambda: self.camera_lf,
+            preview_provider=lambda: self.preview,
+            tabs_scroll_provider=lambda: self.tabs_scroll,
+            log_area_provider=lambda: self.log_area,
+            pane_arranger_provider=lambda: self._pane_arranger,
+            serial_provider=lambda: self.serial,
+            runner_provider=lambda: self.runner,
+            profile_getter=lambda: self.profile,
+            running_command_getter=lambda: self._running_command,
+            paused_getter=lambda: self._paused,
+            show_mode_getter=lambda: str(self.show_mode.get()),
+            show_size_getter=lambda: str(self.show_size.get()),
+            transport_name_getter=lambda: str(self.transport_name.get()),
+            start_button_provider=lambda: self.startButton,
+            pause_button_provider=lambda: self.pauseButton,
+            on_open_command_palette=self.openCommandPalette,
+            on_apply_preview_layout=self._apply_preview_layout,
+            on_apply_content_minsize=self._apply_content_minsize,
+            on_setting_changed=self._on_setting_changed,
+        )
+        self.layout_panel.init_vars(
+            layout_mode=self.layout_mode,
+            profile_color=self.profile_color,
+            arrangement=self.arrangement,
+            show_tabs_pane=self.show_tabs_pane,
+            show_log_pane=self.show_log_pane,
+        )
+        self.layout_panel.build()
 
         self.frame_1.pack(expand=True, fill="both", side="top")
-        # Window も組み立て直後に 1 回適用する（起動時のレイアウト）。
-        self._apply_layout()
+        self.layout_panel.apply_layout()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        panel = self.__dict__.get("layout_panel")
+        if panel is not None and hasattr(panel, name):
+            return getattr(panel, name)
+        raise AttributeError(name)
 
     def openCommandPalette(self) -> None:
         pass

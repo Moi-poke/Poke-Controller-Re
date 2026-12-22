@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""log_panel.py - ログ欄の組み立てと表示ポンプを受け持つMixin.
+"""log_panel.py - ログ欄の組み立てと表示ポンプを受け持つ独立パネル.
 
-PokeControllerApp に混ぜて使う（多重継承）。状態は self 越しに
-触るため、触る属性は下に宣言しておく（mypy のため。値は Window 側が持つ）。
-1欄ぶんの描画は ui/log_view.py の LogView、キューは LogPane が持つ。
+LogPanel はコンポジションで Window から依存を受け取り、1欄ぶんの描画は
+ui/log_view.py の LogView、キューは LogPane が持つ。
 ここは欄どうしの連携（下の欄から上へ飛ぶ・検索の対象・絞り込み）と、
 一定間隔の取り出しを行う。
 
@@ -33,6 +32,7 @@ import tkinter as tk
 import tkinter.filedialog as filedialog
 import tkinter.ttk as ttk
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -45,9 +45,7 @@ from pokecon.domain.log_model import (
     entries_for,
     visible_levels,
 )
-from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import LogPane, WindowGeometry
-from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.log_view import LogView, level_tag
 from pokecon.ui.widgets.tooltip import Tooltip
 
@@ -61,49 +59,152 @@ _STATUS_MS = 4000
 _FIND_DEBOUNCE_MS = 200
 
 
-class LogPanelMixin:
-    """ログ欄Mixin。単体では使わない。"""
+class LogPanel:
+    """ログ表示・フィルタ・検索の独立コンポジション用パネル。"""
 
-    frame_1: Any
-    log_area: Any
-    root: Any
-    settings: Any
-    serial: SerialService
-    log_nb: Any
-    log_pane: Any
-    logView: LogView
-    pinView: LogView
-    inputView: LogView
-    logArea: Any
-    subLogArea: Any
-    inputLogArea: Any
-    show_input_log: Any
-    log_show_time: Any
-    log_wrap: Any
-    log_group_similar: Any
-    log_collect_problems: Any
-    log_bar: Any
-    log_search_var: Any
-    log_find_status: Any
-    log_status_var: Any
-    log_filter_vars: dict[str, Any]
-    log_problem_buttons: dict[str, Any]
-    _log_search_entry: Any
-    _log_find_after: Any
-    _log_status_after: Any
-    _log_target: Any
-    _log_classifier: LineClassifier
-    _log_problem_counts: dict[str, int]
-    _pin_title: Any
-    _closing: bool
-    _display_after_id: Any
-    _sash_after_id: Any
-    _sash_restore_attempts: int
-    _stat_ticks: int
-    camera: Any
-    preview: Any
-    runner: Any
-    _on_setting_changed: Any
+    def __init__(
+        self,
+        *,
+        root_provider: Callable[[], Any] = lambda: None,
+        serial_provider: Callable[[], Any] = lambda: None,
+        settings_provider: Callable[[], Any] = lambda: None,
+        camera_provider: Callable[[], Any] = lambda: None,
+        preview_provider: Callable[[], Any] = lambda: None,
+        runner_provider: Callable[[], Any] = lambda: None,
+        on_setting_changed: Callable[[], Any] = lambda: None,
+        on_pin_visibility: Callable[[bool], Any] = lambda _opened: None,
+        on_video_stats: Callable[[float], Any] = lambda _fps: None,
+        is_closing: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._root_provider = root_provider
+        self._serial_provider = serial_provider
+        self._settings_provider = settings_provider
+        self._camera_provider = camera_provider
+        self._preview_provider = preview_provider
+        self._runner_provider = runner_provider
+        self._on_setting_changed_cb = on_setting_changed
+        self._on_log_pin_visibility = on_pin_visibility
+        self.publishVideoStats = on_video_stats
+        self._is_closing_cb = is_closing
+        self._closed = False
+
+        self.frame_1: Any = None
+        self.log_area: Any = None
+        self.log_nb: Any = None
+        self.log_pane: Any = None
+        self.logView: Any = None
+        self.pinView: Any = None
+        self.pinTabView: Any = None
+        self.pin_tab_frame: Any = None
+        self._pin_frame: Any = None
+        self._pin_visible = False
+        self._log_pin_tab_mode = False
+        self.inputView: Any = None
+        self.logArea: Any = None
+        self.subLogArea: Any = None
+        self.inputLogArea: Any = None
+        self.show_input_log: Any = None
+        self.log_show_time: Any = None
+        self.log_wrap: Any = None
+        self.log_group_similar: Any = None
+        self.log_collect_problems: Any = None
+        self.log_bar: Any = None
+        self.log_search_var: Any = None
+        self.log_find_status: Any = None
+        self.log_status_var: Any = None
+        self.log_filter_vars: dict[str, Any] = {}
+        self.log_problem_buttons: dict[str, Any] = {}
+        self._log_search_entry: Any = None
+        self._log_search_hint: Any = None
+        self._log_find_after: Any = None
+        self._log_status_after: Any = None
+        self._log_target: Any = None
+        self._log_classifier: LineClassifier = LineClassifier()
+        self._log_problem_counts: dict[str, int] = {
+            level: 0 for level in PROBLEM_LEVELS
+        }
+        self._pin_title: Any = None
+        self._display_after_id: Any = None
+        self._sash_after_id: Any = None
+        self._sash_restore_attempts = 0
+        self._stat_ticks = 0
+        self._log_flush_ms = 0.0
+        self._log_flush_max_ms = 0.0
+        self._pump_gap_max_ms = 0.0
+        self._pump_last_at: float | None = None
+        self._log_trim_noticed = False
+        self._video_telemetry: Any = None
+
+    @property
+    def root(self) -> Any:
+        return self._root_provider()
+
+    @property
+    def serial(self) -> Any:
+        return self._serial_provider()
+
+    @property
+    def settings(self) -> Any:
+        return self._settings_provider()
+
+    @property
+    def camera(self) -> Any:
+        return self._camera_provider()
+
+    @property
+    def preview(self) -> Any:
+        return self._preview_provider()
+
+    @property
+    def runner(self) -> Any:
+        return self._runner_provider()
+
+    @property
+    def _closing(self) -> bool:
+        return self._closed or bool(self._is_closing_cb())
+
+    def _on_setting_changed(self) -> None:
+        self._on_setting_changed_cb()
+
+    def build(self, parent: Any) -> ttk.Frame:
+        """ログ欄を親フレーム内に組み立てる。"""
+        self.frame_1 = parent
+        self._build_log_area()
+        return self.log_area
+
+    def apply_settings(self, settings: Any) -> None:
+        self._load_log_view_settings(settings)
+
+    def collect_settings(self, settings: Any) -> None:
+        self._store_log_view_settings(settings)
+
+    def start_pump(self) -> None:
+        """ログ表示ポンプを開始する。"""
+        if self.logArea is None:
+            return
+        self._closed = False
+        self._display_after_id = self.logArea.after(
+            LogPane.FLUSH_INTERVAL_MS, self.display_text
+        )
+
+    def close(self) -> None:
+        """ログ欄が持つすべての after 予約を取り消す。二重呼び出し安全。"""
+        self._closed = True
+        root = self.root
+        for widget, attr in (
+            (self.logArea, "_display_after_id"),
+            (root, "_sash_after_id"),
+            (root, "_log_find_after"),
+            (root, "_log_status_after"),
+        ):
+            after_id = getattr(self, attr, None)
+            if after_id is None or widget is None:
+                continue
+            try:
+                widget.after_cancel(after_id)
+            except (tk.TclError, ValueError):
+                pass
+            setattr(self, attr, None)
 
     # -- 組み立て ------------------------------------------------------------
 
@@ -907,7 +1008,3 @@ class LogPanelMixin:
                     )
                 except (tk.TclError, RuntimeError):
                     self._display_after_id = None
-
-
-class LogPanel(PanelHostProxy, LogPanelMixin):
-    """ログ表示・フィルタ・検索のコンポジション用パネル。"""

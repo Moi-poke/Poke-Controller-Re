@@ -1,6 +1,6 @@
 """実 Tk でログ欄（上＝全出力、下＝結果とエラー）を組み立てて確かめる E2E.
 
-LogPanelMixin._build_log_area を本物の Tk 上で呼び、キューへ行を積んで
+LogPanel.build を本物の Tk 上で呼び、キューへ行を積んで
 display_text（GUI の取り出しポンプ）を回し、画面の Text に起きたことを
 観測する。各シナリオは子プロセスで走らせ、証跡（report.json・
 observations.jsonl・teardown.json）を外部ディレクトリへ残す。

@@ -96,24 +96,15 @@ def _make_service(tmp_path: Any) -> Any:
 def _make_log_host(service: Any) -> Any:
     from pokecon.ui import log_panel
 
-    host = log_panel.LogPanelMixin.__new__(log_panel.LogPanelMixin)
-    host._closing = False
-    host._log_flush_ms = 0.0
-    host._log_flush_max_ms = 0.0
-    host._pump_gap_max_ms = 0.0
-    host._pump_last_at = None
-    host._stat_ticks = 0
-    host._display_after_id = None
-    host.log_autoscroll = _FakeVar(True)
+    host = log_panel.LogPanel(
+        serial_provider=lambda: service,
+        runner_provider=lambda: type("R", (), {"state": "idle"})(),
+    )
     host.show_input_log = _FakeVar(True)
     host.logArea = _FakeArea()
     host.subLogArea = _FakeArea()
     host.inputLogArea = _FakeArea()
-    host.camera = None
-    host.preview = None
-    host.runner = type("R", (), {"state": "idle"})()
     host._log_video_stats = lambda: None
-    host.serial = service
     return host
 
 
@@ -121,7 +112,7 @@ def test_display_text_returns_fast_with_stalled_transport(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """表示ポンプが8秒停滞に引きずられないこと。"""
-    from pokecon.ui import LogPane, log_panel
+    from pokecon.ui import LogPane
 
     service = _make_service(tmp_path)
     host = _make_log_host(service)
@@ -137,12 +128,12 @@ def test_display_text_returns_fast_with_stalled_transport(
     monkeypatch.setattr(LogPane, "flushQueue", lambda _q, _w, _f: None)
 
     began = time.perf_counter()
-    log_panel.LogPanelMixin.display_text(host)
+    host.display_text()
     elapsed = time.perf_counter() - began
     assert elapsed < FAST_S, f"display_text が停滞しました: {elapsed:.1f}秒"
 
     began = time.perf_counter()
-    log_panel.LogPanelMixin.display_text(host)
+    host.display_text()
     elapsed2 = time.perf_counter() - began
     assert elapsed2 < FAST_S, f"display_text が停滞しました: {elapsed2:.1f}秒"
     gap_ms = float(host._pump_gap_max_ms)

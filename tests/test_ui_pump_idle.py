@@ -46,40 +46,37 @@ def test_display_text_idle_skips_tcl_but_keeps_stats() -> None:
     LogPane.sub_log_queue = LogPane.DropOldestQueue(maxsize=100)
     LogPane.input_log_queue = LogPane.DropOldestQueue(maxsize=100)
 
-    host = _FakeLogPanelHost()
-    host._closing = False  # type: ignore[attr-defined]
-    host._log_flush_ms = 0.0  # type: ignore[attr-defined]
-    host._log_flush_max_ms = 0.0  # type: ignore[attr-defined]
-    host._pump_gap_max_ms = 0.0  # type: ignore[attr-defined]
-    host._pump_last_at = None  # type: ignore[attr-defined]
-    host._stat_ticks = 0  # type: ignore[attr-defined]
-    host._display_after_id = None  # type: ignore[attr-defined]
-    host.log_autoscroll = _FakeVar(True)  # type: ignore[attr-defined]
-    host.show_input_log = _FakeVar(False)  # type: ignore[attr-defined]
-    host.logArea = _FakeArea()  # type: ignore[attr-defined]
-    host.subLogArea = _FakeArea()  # type: ignore[attr-defined]
-    host.inputLogArea = _FakeArea()  # type: ignore[attr-defined]
-    host.camera = None  # type: ignore[attr-defined]
-    host.preview = None  # type: ignore[attr-defined]
-    host.runner = type("R", (), {"state": "idle"})()  # type: ignore[attr-defined]
-    # display_textが呼ぶ補助（Tclなしの stub）。
-    host._log_video_stats = lambda: None  # type: ignore[attr-defined]
-    host.display_text = lambda: None  # type: ignore[attr-defined]
-
     class FakeSerial:
         def is_open(self) -> bool:
             return False
 
-    host.serial = FakeSerial()  # type: ignore[attr-defined]
+    panel = log_panel.LogPanel(
+        serial_provider=lambda: FakeSerial(),
+        runner_provider=lambda: type("R", (), {"state": "idle"})(),
+        is_closing=lambda: False,
+    )
+    panel._log_flush_ms = 0.0
+    panel._log_flush_max_ms = 0.0
+    panel._pump_gap_max_ms = 0.0
+    panel._pump_last_at = None
+    panel._stat_ticks = 0
+    panel._display_after_id = None
+    panel.log_autoscroll = _FakeVar(True)
+    panel.show_input_log = _FakeVar(False)
+    panel.logArea = _FakeArea()
+    panel.subLogArea = _FakeArea()
+    panel.inputLogArea = _FakeArea()
+    # display_textが呼ぶ補助（Tclなしの stub）。
+    panel._log_video_stats = lambda: None
 
-    # 高速路：空ならVar.get（Tcl往復）を省く。現状は毎回呼ぶためRED。
-    log_panel.LogPanelMixin.display_text(host)
-    assert host.log_autoscroll.get_calls == 0, "空なのにVar取得しています"  # type: ignore[attr-defined]
-    assert host.show_input_log.get_calls == 0  # type: ignore[attr-defined]
+    # 高速路：空ならVar.get（Tcl往復）を省く。
+    panel.display_text()
+    assert panel.log_autoscroll.get_calls == 0, "空なのにVar取得しています"
+    assert panel.show_input_log.get_calls == 0
     # 統計は生きている（ポンプ間隔の最大だけは初回None→設定なしでも属性あり）。
-    assert hasattr(host, "_log_flush_ms")
+    assert hasattr(panel, "_log_flush_ms")
     # after予約は次周期のため残す。
-    assert host.logArea.after_calls == 1  # type: ignore[attr-defined]
+    assert panel.logArea.after_calls == 1
 
 
 def test_serial_monitor_idle_skips_status_tcl() -> None:

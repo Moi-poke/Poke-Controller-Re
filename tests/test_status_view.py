@@ -69,7 +69,7 @@ def test_open_port_without_ready_never_shows_idle(phase: Any) -> None:
 
 
 def test_layout_projects_snapshot_without_querying_transport() -> None:
-    from pokecon.ui.layout_panel import LayoutPanelMixin
+    from pokecon.ui.layout_panel import LayoutPanel
 
     class Value:
         value = ""
@@ -83,21 +83,21 @@ def test_layout_projects_snapshot_without_querying_transport() -> None:
         transport_name="switch-bcon-proc",
         opened=True,
     )
-    host: Any = SimpleNamespace(
-        serial=SimpleNamespace(connection_snapshot=lambda: connection),
-        runner=SimpleNamespace(stop_waited=0),
-        status_state=Value(),
-        status_device=Value(),
+    panel = LayoutPanel(
+        serial_provider=lambda: SimpleNamespace(connection_snapshot=lambda: connection),
+        runner_provider=lambda: SimpleNamespace(stop_waited=0),
     )
-    LayoutPanelMixin._publish_status(host)
-    assert host.status_state.value == "HELLO 確認中"
-    assert host.status_device.value == "送信先: confirmed-port / Pico 中継（USB）"
+    panel.status_state = Value()
+    panel.status_device = Value()
+    panel.publish_status()
+    assert panel.status_state.value == "HELLO 確認中"
+    assert panel.status_device.value == "送信先: confirmed-port / Pico 中継（USB）"
 
 
 def test_bcon_link_state_is_shown_in_the_global_bar_and_marks_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from pokecon.ui.layout_panel import LayoutPanelMixin
+    from pokecon.ui.layout_panel import LayoutPanel
 
     class Value:
         value = ""
@@ -111,16 +111,16 @@ def test_bcon_link_state_is_shown_in_the_global_bar_and_marks_stale(
         status=(0x20, 1, 0, 0, 0),
         status_received_at=96.0,
     )
-    host: Any = SimpleNamespace(
-        serial=SimpleNamespace(connection_snapshot=lambda: connection),
-        runner=SimpleNamespace(stop_waited=0),
-        status_state=Value(),
-        status_device=Value(),
-        status_bcon=Value(),
+    panel = LayoutPanel(
+        serial_provider=lambda: SimpleNamespace(connection_snapshot=lambda: connection),
+        runner_provider=lambda: SimpleNamespace(stop_waited=0),
     )
+    panel.status_state = Value()
+    panel.status_device = Value()
+    panel.status_bcon = Value()
     monkeypatch.setattr("pokecon.ui.layout_panel.time.monotonic", lambda: 100.0)
-    LayoutPanelMixin._publish_status(host)
-    assert host.status_bcon.value == "Pico↔Switch: 有線（更新停止）"
+    panel.publish_status()
+    assert panel.status_bcon.value == "Pico↔Switch: 有線（更新停止）"
 
 
 def test_a_stopped_and_connected_app_reads_as_idle() -> None:

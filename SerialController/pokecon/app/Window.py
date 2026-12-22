@@ -169,8 +169,49 @@ class PokeControllerApp:
             notebook_provider=lambda: getattr(self, "setting_nb", None),
             command_tab_provider=lambda: getattr(self, "tab_command", None),
         )
-        self.log_panel = LogPanel(self)
-        self.layout_panel = LayoutPanel(self)
+        self.layout_panel: LayoutPanel
+        self.log_panel = LogPanel(
+            root_provider=lambda: self.__dict__.get("root"),
+            serial_provider=lambda: self.serial,
+            settings_provider=lambda: self.__dict__.get("settings"),
+            camera_provider=lambda: self.__dict__.get("camera"),
+            preview_provider=lambda: self.__dict__.get("preview"),
+            runner_provider=lambda: self.runner,
+            on_setting_changed=self._on_setting_changed,
+            on_pin_visibility=lambda opened: self.layout_panel.on_log_pin_visibility(
+                opened
+            ),
+            on_video_stats=lambda fps: self.layout_panel.publishVideoStats(fps),
+            is_closing=lambda: self._closing,
+        )
+        self.layout_panel = LayoutPanel(
+            root_provider=lambda: self.__dict__.get("root"),
+            frame_provider=lambda: self.__dict__.get("frame_1"),
+            camera_lf_provider=lambda: self.__dict__.get("camera_lf"),
+            preview_area_provider=lambda: self.__dict__.get("preview_area"),
+            preview_provider=lambda: self.__dict__.get("preview"),
+            tabs_scroll_provider=lambda: self.__dict__.get("tabs_scroll"),
+            log_area_provider=lambda: self.log_panel.log_area,
+            pane_arranger_provider=lambda: self.__dict__.get("_pane_arranger"),
+            serial_provider=lambda: self.serial,
+            runner_provider=lambda: self.runner,
+            settings_provider=lambda: self.__dict__.get("settings"),
+            profile_getter=lambda: self.profile,
+            running_command_getter=lambda: self._running_command,
+            paused_getter=lambda: self._paused,
+            show_mode_getter=lambda: str(self.show_mode.get()),
+            show_size_getter=lambda: str(self.show_size.get()),
+            transport_name_getter=lambda: str(self.transport_name.get()),
+            selected_command_getter=self._current_selected_command_name,
+            start_button_provider=lambda: self.__dict__.get("startButton"),
+            pause_button_provider=lambda: self.__dict__.get("pauseButton"),
+            on_stop_play=self.command_panel.stopPlay,
+            on_open_command_palette=self.command_panel.openCommandPalette,
+            on_apply_preview_layout=self.camera_panel._apply_preview_layout,
+            on_apply_content_minsize=self._apply_content_minsize,
+            on_set_log_pin_tab_mode=self.log_panel.setLogPinTabMode,
+            on_setting_changed=self._on_setting_changed,
+        )
         self._panels: tuple[Any, ...] = (
             self.camera_panel,
             self.audio_panel,
@@ -259,7 +300,7 @@ class PokeControllerApp:
         self._build_ui()
 
         # 標準出力をログエリアにリダイレクト
-        sys.stdout = LogPane.QueueStdoutRedirector(self.logArea)
+        sys.stdout = LogPane.QueueStdoutRedirector(self.log_panel.logArea)
         # logger の ERROR 以上もログ欄へ（ファイルにしか出ず、画面では
         # 「止まった」としか分からなかった失敗を見せる）。print と同じ
         # 失敗を二重に出す箇所は logger.bind(gui=False) で外す。
@@ -269,9 +310,7 @@ class PokeControllerApp:
             format="{message}",
             filter=lambda record: record["extra"].get("gui", True),
         )
-        self._display_after_id: Any = self.logArea.after(
-            LogPane.FLUSH_INTERVAL_MS, self.display_text
-        )
+        self.log_panel.start_pump()
         self.loadSettings()
         self._apply_settings_to_widgets()
         self._setup_camera_name()
@@ -443,9 +482,24 @@ class PokeControllerApp:
         self.arrangement = tk.StringVar(value=DEFAULT_ARRANGEMENT)
         self.show_tabs_pane = tk.BooleanVar(value=True)
         self.show_log_pane = tk.BooleanVar(value=True)
-        self._display_after_id = None
+        self.layout_panel.init_vars(
+            layout_mode=self.layout_mode,
+            profile_color=self.profile_color,
+            arrangement=self.arrangement,
+            show_tabs_pane=self.show_tabs_pane,
+            show_log_pane=self.show_log_pane,
+        )
         self._sash_after_id: Any = None
         self._sash_restore_attempts = 0
+
+    def _current_selected_command_name(self) -> str:
+        try:
+            nb = self.Command_nb
+            idx = int(nb.index(nb.select()))
+            combo = self.py_cb if idx == 0 else self.mcu_cb
+            return str(self.command_panel._selectedName(combo) or "")
+        except (AttributeError, tk.TclError, TypeError, ValueError):
+            return ""
 
     @property
     def ser(self) -> Any:
@@ -487,19 +541,19 @@ class PokeControllerApp:
         self._build_control_frame()
         self._build_command_frame()
         self.history_panel.build(self.tab_history, viewport=self.tabs_scroll)
-        self._build_log_area()
+        log_area = self.log_panel.build(self.frame_1)
         # 3 つの欄を仕切りに載せる道具。並べ方は _apply_layout が決める。
         self._pane_arranger = PaneArranger(
             self.frame_1,
             {
                 "preview": self.preview_area,
                 "tabs": self.tabs_scroll,
-                "log": self.log_area,
+                "log": log_area,
             },
         )
         # レイアウト切替の部品（色の帯とコンパクトバー）。他の欄が
         # 揃った後に作る（コンパクトバーはカメラ欄の子として載せる）。
-        self._build_layout_widgets()
+        self.layout_panel.build()
         # 説明の吹き出し。部品が揃ってから表を 1 回だけ当てる。
         self._attach_tooltips()
 
@@ -626,7 +680,7 @@ class PokeControllerApp:
         # 入力ログの表示。settings.ini の [Input Log] enabled と対にする
         self.show_input_log.set(self.settings.input_log_enabled.get())
         # ログ欄の表示（時刻・折り返し・まとめ・集約）。[Log View] と対にする
-        self._load_log_view_settings(self.settings)
+        self.log_panel.apply_settings(self.settings)
         # 表示フィルタのパラメータ（ON/OFFは持たず起動時は常にOFF）。
         self._applyFilterSettings()
 
@@ -728,11 +782,8 @@ class PokeControllerApp:
         except Exception as exc:
             logger.warning(f"ランプ巡回の停止で例外: {exc}")
         for widget, after_id in (
-            (self.logArea, self._display_after_id),
             (self.root, self._sash_after_id),
             (self.root, getattr(self, "_inbox_after_id", None)),
-            (self.root, getattr(self, "_log_find_after", None)),
-            (self.root, getattr(self, "_log_status_after", None)),
         ):
             if after_id is None:
                 continue
@@ -740,15 +791,9 @@ class PokeControllerApp:
                 widget.after_cancel(after_id)
             except (tk.TclError, ValueError):
                 pass
-        self._display_after_id = None
         self._sash_after_id = None
         self._inbox_after_id = None
-        for attr in (
-            "_log_find_after",
-            "_log_status_after",
-        ):
-            if hasattr(self, attr):
-                setattr(self, attr, None)
+        self.log_panel.close()
         self.audio_panel.close()
         self.history_panel.close()
         freeze = getattr(self, "_resize_freeze", None)
@@ -866,7 +911,7 @@ class PokeControllerApp:
 
     def _save_exit_settings_and_stats(self) -> None:
         try:
-            WindowGeometry.rememberSash(self.log_pane, self.settings)
+            WindowGeometry.rememberSash(self.log_panel.log_pane, self.settings)
         except Exception as exc:
             logger.warning(f"仕切り位置の保存に失敗しました: {exc}")
         self._remember_geometry()
@@ -954,7 +999,7 @@ class PokeControllerApp:
         self.settings.filt_upper_v.set(int(filt["upper"][2]))
         self.settings.filt_mode.set(str(filt["mode"]))
         self.settings.input_log_enabled.set(self.show_input_log.get())
-        self._store_log_view_settings(self.settings)
+        self.log_panel.collect_settings(self.settings)
         # 通信方式。起動引数で一時的に替えている場合も、
         #   画面に出ている値＝実際に使っている値なのでそのまま保存する。
         self.settings.transport_name.set(self.transport_name.get())
