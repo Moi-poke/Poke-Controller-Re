@@ -98,28 +98,36 @@ class _FakeSetup:
 
 
 def _make_app(monkeypatch: pytest.MonkeyPatch, transport: str) -> Any:
-    """Tk を作らず BconPanelMixin の殻だけ用意する。"""
+    """Tk を作らず BconPanel の殻だけ用意する。"""
     import pokecon.ui.bcon_panel as bcon_panel
-    from pokecon.ui.bcon_panel import BconPanelMixin
+    from pokecon.ui.bcon_panel import BconPanel
 
     _FakeSetup.made = []
     monkeypatch.setattr(bcon_panel, "BconSetup", _FakeSetup)
-    app: Any = BconPanelMixin.__new__(BconPanelMixin)
     tabs = [
         _FakeTab(".nb.serial"),
         _FakeTab(".nb.controller"),
         _FakeTab(".nb.audio"),
         _FakeTab(".nb.command"),
     ]
+    serial = _FakeSerial()
+    transport_var = _FakeVar(transport)
+    from types import SimpleNamespace
+
+    runner = SimpleNamespace(is_busy=lambda: False)
+    app: Any = BconPanel(
+        serial_provider=lambda: serial,
+        runner_busy=lambda: bool(runner.is_busy()),
+        keyboard_enabled=lambda: False,
+        transport_name_getter=lambda: transport_var.get(),
+    )
     app.tab_serial = tabs[0]
     app.tab_bcon = _FakeTab(".nb.bcon")
     app.setting_nb = _FakeNotebook(tabs)
-    app.serial = _FakeSerial()
-    app.transport_name = _FakeVar(transport)
+    app.serial = serial
+    app.transport_name = transport_var
     app._bcon_setup = None
-    from types import SimpleNamespace
-
-    app.runner = SimpleNamespace(is_busy=lambda: False)
+    app.runner = runner
     return app
 
 

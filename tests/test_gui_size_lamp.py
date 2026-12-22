@@ -186,10 +186,10 @@ def test_audio_tab_has_no_diagnostic_record_or_latency_buttons() -> None:
     """Test Rec と遅延計測は外した。Monitor と Level で疎通は確かめられ、
     実測値はどこからも使われていなかったため（計測本体は tools 用に core に残す）。
     """
-    from pokecon.ui.audio_panel import AudioPanelMixin
+    from pokecon.ui.audio_panel import AudioPanel
 
-    assert not hasattr(AudioPanelMixin, "recordAudioTest")
-    assert not hasattr(AudioPanelMixin, "measureLatency")
+    assert not hasattr(AudioPanel, "recordAudioTest")
+    assert not hasattr(AudioPanel, "measureLatency")
     src = Path("SerialController/pokecon/ui/audio_panel.py").read_text(encoding="utf-8")
     assert "Test Rec" not in src
     assert "遅延計測" not in src

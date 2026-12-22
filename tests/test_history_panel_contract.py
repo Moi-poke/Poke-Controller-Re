@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from pokecon.domain import CommandHistory
 from pokecon.ui.command_panel import CommandPanelMixin
-from pokecon.ui.history_panel import HistoryPanelMixin
+from pokecon.ui.history_panel import HistoryPanel
 
 
 class _PyCmd:
@@ -48,7 +48,7 @@ class _FakeRunner:
         return self._current
 
 
-class _Host(HistoryPanelMixin, CommandPanelMixin):
+class _Host(CommandPanelMixin):
     """組み立てに要る口だけを持つ器。足りない口は何もしない関数で返す。"""
 
     def __init__(self, window: tk.Toplevel) -> None:
@@ -64,10 +64,33 @@ class _Host(HistoryPanelMixin, CommandPanelMixin):
         self.command_history: list[Any] = []
         self.start_calls: list[str] = []
         self.stop_calls: list[str] = []
+        self.history_panel = HistoryPanel(
+            runner_provider=lambda: self.runner,
+            history_provider=lambda: self.command_history,
+            py_map_provider=lambda: self.py_map,
+            mcu_map_provider=lambda: self.mcu_map,
+            on_start_play=self.startPlay,
+            on_stop_play=self.stopPlay,
+            on_select_command=self.selectCommandByName,
+            root_provider=lambda: self.root,
+            notebook_provider=lambda: self.setting_nb,
+            command_tab_provider=lambda: self.tab_command,
+        )
+
+    @property
+    def _history_confirm(self) -> Any:
+        return self.history_panel._history_confirm
+
+    @_history_confirm.setter
+    def _history_confirm(self, fn: Any) -> None:
+        self.history_panel._history_confirm = fn
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
             raise AttributeError(name)
+        panel = self.__dict__.get("history_panel")
+        if panel is not None and hasattr(panel, name):
+            return getattr(panel, name)
         return lambda *args, **kwargs: None
 
     def startPlay(self, *args: Any) -> None:
@@ -142,7 +165,7 @@ def host(tk_root: tk.Tk) -> Iterator[_Host]:
         CommandHistory.finish(py, CommandHistory.RESULT_DONE, 1.0)
         h.command_history = entries
         h._history_confirm = lambda: True
-        h._build_history_frame()
+        h.history_panel.build(h.tab_history)
         # 隠れたタブの Treeview は描画されず bbox が空になる。利用者が
         # 行を叩くときは必ず履歴タブが開いているので、それに合わせる。
         h.setting_nb.select(h.tab_history)

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""history_panel.py - 実行履歴タブの組み立てと選び直し・再実行の画面側。
+"""history_panel.py - 実行履歴タブの組み立てと選び直し・再実行を担う独立 UI パネル。
 
-PokeControllerApp に混ぜて使う（多重継承）。1 回の実行 = 1 行を
-新しい順に並べ、ダブルクリック / Enter で選び直して実行できる。
-存在しない命令の行は薄く出し、実行の対象にしない。
+1 回の実行 = 1 行を新しい順に並べ、ダブルクリック / Enter で選び直して
+実行できる。存在しない命令の行は薄く出し、実行の対象にしない。
 
 CommandStats（回数 + 最終日時）とは別物で、そちらには触らない。
-Tk ウィジェットに触るのは GUI スレッドだけにする（呼び出し元は
-すべて GUI スレッドの合図）。
+Tk ウィジェットに触るのは GUI スレッドだけにする。
 """
 
 from __future__ import annotations
@@ -21,11 +19,9 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain import CommandHistory
-from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.widgets.tab_fit import TabFit
 from pokecon.ui.widgets.tooltip import Tooltip
 
-# 列名 → 見出し文字。並べ替えの印（▲▼）はここへ足す。
 _HISTORY_TITLES: dict[str, str] = {
     "started": "日時",
     "kind": "種別",
@@ -38,45 +34,62 @@ _HISTORY_COLUMNS: tuple[str, ...] = ("started", "kind", "name", "result", "secon
 _HISTORY_SEARCH_DEBOUNCE_MS = 120
 
 
-class HistoryPanelMixin:
-    """履歴パネルMixin。単体では使わない。"""
+class HistoryPanel:
+    """実行履歴タブの独立コンポジション用パネル（PanelHostProxy 非依存）。"""
 
-    root: Any
-    tab_history: Any
-    tab_command: Any
-    setting_nb: Any
-    runner: Any
-    command_history: list[Any]
-    py_map: dict[str, Any]
-    mcu_map: dict[str, Any]
-    startPlay: Any
-    stopPlay: Any
-    selectCommandByName: Any
-    history_tv: Any
-    history_query: Any
-    history_search_entry: Any
-    history_count_label: Any
-    historyRunButton: Any
-    historyStopButton: Any
-    historySelectButton: Any
-    historyDeleteButton: Any
-    historyClearButton: Any
-    history_menu: Any
-    _history_sort_column: str
-    _history_sort_desc: bool
-    _history_confirm: Callable[[], bool]
+    def __init__(
+        self,
+        *,
+        runner_provider: Callable[[], Any],
+        history_provider: Callable[[], list[Any]],
+        py_map_provider: Callable[[], dict[str, Any]],
+        mcu_map_provider: Callable[[], dict[str, Any]],
+        on_start_play: Callable[[], Any],
+        on_stop_play: Callable[[], Any],
+        on_select_command: Callable[[str, str], bool],
+        root_provider: Callable[[], Any] = lambda: None,
+        notebook_provider: Callable[[], Any] = lambda: None,
+        command_tab_provider: Callable[[], Any] = lambda: None,
+    ) -> None:
+        self._runner_provider = runner_provider
+        self._history_provider = history_provider
+        self._py_map_provider = py_map_provider
+        self._mcu_map_provider = mcu_map_provider
+        self._on_start_play = on_start_play
+        self._on_stop_play = on_stop_play
+        self._on_select_command = on_select_command
+        self._root_provider = root_provider
+        self._notebook_provider = notebook_provider
+        self._command_tab_provider = command_tab_provider
 
-    def _build_history_frame(self) -> None:
-        # 並べ替えの初期値は日時順（新しい方が先）。欄を作るたびに戻す。
+        self.tab_history: Any = None
+        self.history_lf: Any = None
+        self.history_tv: Any = None
+        self.history_query: Any = None
+        self.history_search_entry: Any = None
+        self.history_count_label: Any = None
+        self.history_empty_label: Any = None
+        self.historyRunButton: Any = None
+        self.historyStopButton: Any = None
+        self.historySelectButton: Any = None
+        self.historyDeleteButton: Any = None
+        self.historyClearButton: Any = None
+        self.history_menu: Any = None
+        self._history_tab_fit: TabFit | None = None
+        self._history_sort_column: str = "started"
+        self._history_sort_desc: bool = True
+        self._history_visible_columns: list[str] = list(_HISTORY_COLUMNS)
+        self._history_by_id: dict[int, Any] | None = None
+        self._history_search_after_id: str | None = None
+        self._history_confirm: Callable[[], bool] = self._ask_history_clear_confirm
+
+    def build(self, tab_history: Any, *, viewport: Any = None) -> ttk.Frame:
+        """実行履歴タブの UI を組み立てる。"""
+        self.tab_history = tab_history
         self._history_sort_column = "started"
         self._history_sort_desc = True
-        # 検証で差し替えた確認手順は残す。ここで上書きすると検証も
-        # 利用者の操作も同じ問いかけになり、取り違えの検査ができない。
-        if "_history_confirm" not in self.__dict__:
-            self._history_confirm = self._ask_history_clear_confirm
-        self.history_lf = ttk.Frame(self.tab_history, padding=(6, 4))
+        self.history_lf = ttk.Frame(tab_history, padding=(6, 4))
 
-        # 上段は検索と件数。探す→選ぶ が上から下へ並ぶよう検索を上に置く。
         search_f = ttk.Frame(self.history_lf)
         search_f.pack(fill="x", padx=5, pady=2, side="top")
         ttk.Label(search_f, text="検索").pack(side="left", padx="2")
@@ -87,13 +100,9 @@ class HistoryPanelMixin:
             self.history_search_entry,
             "実行履歴を名前・結果・種別・日時で絞り込む（Esc で解除）",
         )
-        # 打つそばから絞る。確定を待つと、目当てが出るまで見えない。
         self.history_search_entry.bind(
             "<KeyRelease>", self._on_history_search_changed, add=""
         )
-        # Esc は検索語を捨てて抜ける。迷子になったときの戻り道。
-        # "break" で止めるのは、検索欄にいる間の Esc を停止操作へ
-        # 伝えないため（打ち間違いで走行中が止まると困る）。
         self.history_search_entry.bind(
             "<Escape>", self._on_history_search_escape, add=""
         )
@@ -106,7 +115,6 @@ class HistoryPanelMixin:
         self.history_count_label = ttk.Label(search_f, text="0 件")
         self.history_count_label.pack(side="right", padx="2")
 
-        # 中段は一覧。名前だけ伸ばし、日時・種別・結果・所要時間は幅を保つ。
         list_f = ttk.Frame(self.history_lf)
         list_f.pack(fill="both", expand=True, padx=5, pady="2", side="top")
         self.history_tv = ttk.Treeview(
@@ -127,8 +135,6 @@ class HistoryPanelMixin:
         self.history_tv.column("name", width=150, stretch=True)
         self.history_tv.column("result", width=90, stretch=False)
         self.history_tv.column("seconds", width=60, stretch=False, anchor="e")
-        # 実行中は青系、失敗は赤系、存在しない命令は薄く出す。
-        # 色そのものより「行の状態が見た目で分かる」ことが要点。
         self.history_tv.tag_configure("running", foreground="#0066CC")
         self.history_tv.tag_configure("error", foreground="#CC0000")
         self.history_tv.tag_configure("missing", foreground="gray50")
@@ -136,12 +142,10 @@ class HistoryPanelMixin:
             list_f, orient="vertical", command=self.history_tv.yview
         )
         self.history_tv.configure(yscrollcommand=scrollbar.set)
-        # 幅が狭いときは補助列を隠し、主要列だけで読めるようにする。
         self._history_visible_columns = list(_HISTORY_COLUMNS)
         self.history_tv.bind("<Configure>", self._fit_history_columns, add="+")
         self.history_tv.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
-        # 行の真ん叩きだけが実行になる。見出し・区切りは対象にしない。
         self.history_tv.bind("<Double-1>", self._on_history_double_click)
         self.history_tv.bind("<Return>", self._on_history_return_key)
         self.history_tv.bind("<KP_Enter>", self._on_history_return_key)
@@ -151,7 +155,6 @@ class HistoryPanelMixin:
         self.history_tv.bind("<<TreeviewSelect>>", self._on_history_selected)
         self.history_tv.bind("<Button-3>", self._on_history_right_click)
 
-        # 0 件のときの案内。空の表だけを出さない。
         self.history_empty_label = ttk.Label(
             list_f,
             text="実行履歴はまだありません",
@@ -160,7 +163,6 @@ class HistoryPanelMixin:
             wraplength=260,
         )
 
-        # 下段は操作。選ぶ→実行 が左から右へ続くよう並べる。
         button_f = ttk.Frame(self.history_lf)
         button_f.pack(fill="x", padx=5, pady=(0, 5), side="top")
         for col in range(3):
@@ -169,9 +171,6 @@ class HistoryPanelMixin:
             button_f, text="実行", command=self.run_history_selection
         )
         self.historyRunButton.grid(row=0, column=0, padx=2, pady=1, sticky="ew")
-        # 履歴から走らせた無限ループ系（手動停止が前提）のコマンドを、
-        # コマンドタブへ戻らずにその場で止められるようにする。実行と
-        # 兼用にしないのは、ダブルクリックの打ち損じで止まらないため。
         self.historyStopButton = ttk.Button(
             button_f, text="停止", command=self.stop_from_history
         )
@@ -189,8 +188,7 @@ class HistoryPanelMixin:
         )
         self.historyClearButton.grid(row=1, column=2, padx=2, pady=1, sticky="ew")
 
-        # 右クリックの一覧。ボタンと同じ手順に通す（二重に持たない）。
-        self.history_menu = tk.Menu(self.root, tearoff=0)
+        self.history_menu = tk.Menu(self._root_provider(), tearoff=0)
         self.history_menu.add_command(label="実行", command=self.run_history_selection)
         self.history_menu.add_command(label="停止", command=self.stop_from_history)
         self.history_menu.add_command(
@@ -207,13 +205,14 @@ class HistoryPanelMixin:
             label="履歴をすべて消去", command=self.clear_history
         )
         self._history_tab_fit = TabFit(
-            self.tab_history,
+            tab_history,
             self.history_lf,
-            getattr(self, "tabs_scroll", None),
+            viewport,
             expand_height=True,
         )
         self._update_history_heading_marks()
         self.refresh_history_view()
+        return self.history_lf
 
     def _ask_history_clear_confirm(self) -> bool:
         """全消去の確認。検証では差し替えて使う。"""
@@ -222,7 +221,7 @@ class HistoryPanelMixin:
                 tkmsg.askyesno(
                     "履歴の消去",
                     "実行履歴をすべて消去しますか？",
-                    parent=self.root,
+                    parent=self._root_provider(),
                 )
             )
         except Exception as e:
@@ -235,12 +234,12 @@ class HistoryPanelMixin:
             wanted = int(iid)
         except (TypeError, ValueError):
             return None
-        index: dict[int, Any] | None = self.__dict__.get("_history_by_id")
-        if index is not None:
-            hit = index.get(wanted)
-            if hit is not None and hit in self.command_history:
+        history = self._history_provider()
+        if self._history_by_id is not None:
+            hit = self._history_by_id.get(wanted)
+            if hit is not None and hit in history:
                 return hit
-        for entry in self.command_history:
+        for entry in history:
             if getattr(entry, "id", None) == wanted:
                 return entry
         return None
@@ -248,12 +247,12 @@ class HistoryPanelMixin:
     def _history_is_missing(self, entry: Any) -> bool:
         """その行のコマンドが現在の一覧に無いか。"""
         if entry.kind == CommandHistory.KIND_MCU:
-            return entry.name not in self.mcu_map
-        return entry.name not in self.py_map
+            return entry.name not in self._mcu_map_provider()
+        return entry.name not in self._py_map_provider()
 
     def _fit_history_columns(self, _event: Any = None) -> None:
         """表の幅に合わせて、補助列を隠す（横スクロールを要求しない）。"""
-        tv = self.__dict__.get("history_tv")
+        tv = self.history_tv
         if tv is None:
             return
         width = int(tv.winfo_width())
@@ -265,44 +264,35 @@ class HistoryPanelMixin:
             columns = ["started", "name", "result"]
         else:
             columns = list(_HISTORY_COLUMNS)
-        if columns == getattr(self, "_history_visible_columns", None):
+        if columns == self._history_visible_columns:
             return
         self._history_visible_columns = columns
         try:
             tv.configure(displaycolumns=columns)
         except Exception:
             pass
-        empty = self.__dict__.get("history_empty_label")
-        if empty is not None:
+        if self.history_empty_label is not None:
             try:
-                empty.configure(wraplength=max(140, width - 24))
+                self.history_empty_label.configure(wraplength=max(140, width - 24))
             except Exception:
                 pass
 
     def refresh_history_view(self) -> None:
-        """一覧を作り直す。選択と先頭位置はできるだけ保つ。
-
-        欄がまだ無い（組み立て前）の呼び出しでは何もしない。終了直後や
-        再読み込みの合図は組み立て順によらず飛んで来るため。
-        """
-        tv = self.__dict__.get("history_tv")
+        """一覧を作り直す。選択と先頭位置はできるだけ保つ。"""
+        tv = self.history_tv
         if tv is None:
             return
-        self._history_by_id: dict[int, Any] = {
-            int(e.id): e
-            for e in self.command_history
-            if getattr(e, "id", None) is not None
+        history = self._history_provider()
+        self._history_by_id = {
+            int(e.id): e for e in history if getattr(e, "id", None) is not None
         }
         query = str(self.history_query.get())
-        entries = CommandHistory.filtered(self.command_history, query)
-        column = self.__dict__.get("_history_sort_column", "started")
-        desc = bool(self.__dict__.get("_history_sort_desc", True))
+        entries = CommandHistory.filtered(history, query)
         ordered = sorted(
             entries,
-            key=lambda e: CommandHistory.sort_key(e, column),
-            reverse=desc,
+            key=lambda e: CommandHistory.sort_key(e, self._history_sort_column),
+            reverse=self._history_sort_desc,
         )
-        # 作り直しの前後で選択と先頭位置を保つ。消えた行は捨てる。
         kept = set(tv.selection())
         try:
             top = tv.yview()[0]
@@ -341,60 +331,55 @@ class HistoryPanelMixin:
                 tv.yview_moveto(top)
             except Exception:
                 pass
-        total = len(self.command_history)
+        total = len(history)
         if query.strip():
             self.history_count_label["text"] = f"{len(ordered)} / {total} 件"
         else:
             self.history_count_label["text"] = f"{total} 件"
         self._fit_history_columns()
-        empty = self.__dict__.get("history_empty_label")
-        if empty is not None:
+        if self.history_empty_label is not None:
             if ordered:
-                empty.place_forget()
+                self.history_empty_label.place_forget()
             else:
                 text = (
                     "該当する履歴はありません\n検索語を変えてください"
                     if query.strip()
                     else "実行履歴はまだありません\nコマンドタブで実行すると残ります"
                 )
-                empty.configure(
+                self.history_empty_label.configure(
                     text=text, wraplength=max(120, int(tv.winfo_width()) - 24)
                 )
-                empty.place(relx=0.5, rely=0.45, anchor="center")
+                self.history_empty_label.place(relx=0.5, rely=0.45, anchor="center")
         self._update_history_buttons()
 
     def _update_history_buttons(self) -> None:
         """ボタンが押せるかを今の選択に合わせる。"""
-        tv = self.__dict__.get("history_tv")
+        tv = self.history_tv
         if tv is None:
             return
+        runner = self._runner_provider()
+        history = self._history_provider()
         sel = tv.selection()
         entry = self._history_entry_by_iid(sel[0]) if len(sel) == 1 else None
-        busy = bool(self.runner.is_busy())
+        busy = bool(runner.is_busy())
         can_run = entry is not None and not self._history_is_missing(entry) and not busy
         runnable = "normal" if can_run else "disabled"
         self.historyRunButton["state"] = runnable
-        # 停止は走っている間だけ押せる。停止処理の最中に押せると、
-        # 止まりきらない間に二重に頼んだように見えて紛らわしい。
-        running = str(getattr(self.runner, "state", "idle")) == "running"
+        running = str(getattr(runner, "state", "idle")) == "running"
         self.historyStopButton["state"] = "normal" if running else "disabled"
         self.historySelectButton["state"] = runnable
         self.historyDeleteButton["state"] = "normal" if len(sel) >= 1 else "disabled"
-        self.historyClearButton["state"] = (
-            "normal" if len(self.command_history) >= 1 else "disabled"
-        )
+        self.historyClearButton["state"] = "normal" if len(history) >= 1 else "disabled"
 
     def _update_history_heading_marks(self) -> None:
         """並べ替えの印（▲▼）を今の列へ付ける。"""
-        tv = self.__dict__.get("history_tv")
+        tv = self.history_tv
         if tv is None:
             return
-        column = self.__dict__.get("_history_sort_column", "started")
-        desc = bool(self.__dict__.get("_history_sort_desc", True))
         for name in _HISTORY_COLUMNS:
             text = _HISTORY_TITLES[name]
-            if name == column:
-                text += " ▼" if desc else " ▲"
+            if name == self._history_sort_column:
+                text += " ▼" if self._history_sort_desc else " ▲"
             try:
                 tv.heading(name, text=text)
             except Exception:
@@ -404,10 +389,9 @@ class HistoryPanelMixin:
         """見出し押しで並べ替える。同じ列は昇順・降順を反転する。"""
         if column not in _HISTORY_COLUMNS:
             column = "started"
-        if self.__dict__.get("_history_sort_column") == column:
+        if self._history_sort_column == column:
             self._history_sort_desc = not self._history_sort_desc
         elif column == "started":
-            # 日時は新しい方が先に見たいので、切り替え直後は降順にする。
             self._history_sort_column = column
             self._history_sort_desc = True
         else:
@@ -418,7 +402,7 @@ class HistoryPanelMixin:
 
     def run_history_selection(self) -> None:
         """選んだ 1 行を選び直して実行する。"""
-        if self.runner.is_busy():
+        if self._runner_provider().is_busy():
             print("実行中は履歴から開始できません")
             return
         sel = self.history_tv.selection()
@@ -430,14 +414,14 @@ class HistoryPanelMixin:
         if self._history_is_missing(entry):
             print(f"コマンドが見つかりません: {entry.name}")
             return
-        if self.selectCommandByName(entry.kind, entry.name):
-            self.startPlay()
+        if self._on_select_command(entry.kind, entry.name):
+            self._on_start_play()
 
     def stop_from_history(self) -> None:
         """走っているコマンドを止める。手順はコマンドタブの停止と同じ。"""
-        if str(getattr(self.runner, "state", "idle")) != "running":
+        if str(getattr(self._runner_provider(), "state", "idle")) != "running":
             return
-        self.stopPlay()
+        self._on_stop_play()
 
     def update_history_buttons(self) -> None:
         """実行状態の合図で呼ぶ入口。一覧は作り直さずボタンだけ見直す。"""
@@ -445,7 +429,7 @@ class HistoryPanelMixin:
 
     def select_history_selection(self) -> None:
         """選んだ 1 行をコマンドタブで選ぶだけ（実行しない）。"""
-        if self.runner.is_busy():
+        if self._runner_provider().is_busy():
             print("実行中は履歴から選択できません")
             return
         sel = self.history_tv.selection()
@@ -457,11 +441,10 @@ class HistoryPanelMixin:
         if self._history_is_missing(entry):
             print(f"コマンドが見つかりません: {entry.name}")
             return
-        if not self.selectCommandByName(entry.kind, entry.name):
+        if not self._on_select_command(entry.kind, entry.name):
             return
-        # コマンドタブを開く。枠が無い構成では選ぶだけに留める。
-        notebook = getattr(self, "setting_nb", None)
-        tab = getattr(self, "tab_command", None)
+        notebook = self._notebook_provider()
+        tab = self._command_tab_provider()
         if notebook is None or tab is None:
             return
         try:
@@ -482,24 +465,26 @@ class HistoryPanelMixin:
                 continue
         if not ids:
             return
-        running = self.runner.current_history_entry
+        runner = self._runner_provider()
+        running = runner.current_history_entry
         running_id = getattr(running, "id", None)
         targets = [i for i in ids if i != running_id]
         if not targets:
             return
-        removed = CommandHistory.remove(self.command_history, targets)
+        removed = CommandHistory.remove(self._history_provider(), targets)
         if removed:
-            self.runner.history_dirty = True
+            runner.history_dirty = True
             self.refresh_history_view()
 
     def clear_history(self) -> None:
         """履歴をすべて消す。実行中の行は残す。確認が要る。"""
         if not self._history_confirm():
             return
+        runner = self._runner_provider()
         CommandHistory.clear(
-            self.command_history, keep=self.runner.current_history_entry
+            self._history_provider(), keep=runner.current_history_entry
         )
-        self.runner.history_dirty = True
+        runner.history_dirty = True
         self.refresh_history_view()
 
     def copy_history_selection(self) -> None:
@@ -516,67 +501,78 @@ class HistoryPanelMixin:
         if not names:
             return
         text = "\n".join(names)
+        root = self._root_provider()
+        if root is None:
+            return
         try:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(text)
+            root.clipboard_clear()
+            root.clipboard_append(text)
         except Exception as e:
             logger.warning(f"履歴の写しに失敗しました: {e}")
 
     def _cancel_history_search_debounce(self) -> None:
-        aid = self.__dict__.get("_history_search_after_id")
+        aid = self._history_search_after_id
         if aid is not None:
-            self._history_search_after_id: str | None = None
-            try:
-                self.root.after_cancel(aid)
-            except Exception:
-                pass
+            self._history_search_after_id = None
+            root = self._root_provider()
+            if root is not None:
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
+
+    def close(self) -> None:
+        """検索デバウンス予約を止める。二重呼び出し安全。"""
+        self._cancel_history_search_debounce()
 
     def _flush_history_search(self) -> None:
         self._history_search_after_id = None
         self.refresh_history_view()
 
     def _on_history_search_changed(self, event: Any = None) -> None:
-        """検索欄の入力でデバウンスして絞り直す。"""
         _ = event
         self._cancel_history_search_debounce()
+        root = self._root_provider()
+        if root is None:
+            self.refresh_history_view()
+            return
         try:
-            self._history_search_after_id = self.root.after(
+            self._history_search_after_id = root.after(
                 _HISTORY_SEARCH_DEBOUNCE_MS, self._flush_history_search
             )
         except Exception:
             self.refresh_history_view()
 
     def _on_history_search_escape(self, event: Any = None) -> str:
-        """検索語を捨てて検索欄から抜ける（停止操作へ伝えない）。"""
         _ = event
         self._cancel_history_search_debounce()
         self.history_query.set("")
         self.refresh_history_view()
-        try:
-            self.root.focus_set()
-        except Exception:
-            pass
+        root = self._root_provider()
+        if root is not None:
+            try:
+                root.focus_set()
+            except Exception:
+                pass
         return "break"
 
     def _on_history_search_leave(self, event: Any = None) -> Any:
-        """検索欄からフォーカスを外す。"""
         _ = event
-        try:
-            self.root.focus_set()
-        except Exception:
-            pass
+        root = self._root_provider()
+        if root is not None:
+            try:
+                root.focus_set()
+            except Exception:
+                pass
         return "break"
 
     def _on_history_double_click(self, event: Any) -> None:
-        """行の真ん叩きで実行する。見出し・区切りは対象にしない。"""
         try:
             region = self.history_tv.identify_region(event.x, event.y)
         except Exception:
             return
         if region not in ("cell", "tree"):
             return
-        # ダブルクリックの前にその行を選ぶ。押した行と走る行が
-        # ずれないようにするため（選択だけ古いまま残る事故を防ぐ）。
         try:
             row = self.history_tv.identify_row(event.x, event.y)
         except Exception:
@@ -588,27 +584,22 @@ class HistoryPanelMixin:
         self.run_history_selection()
 
     def _on_history_return_key(self, event: Any = None) -> None:
-        """Enter で選んだ行を実行する。"""
         _ = event
         self.run_history_selection()
 
     def _on_history_delete_key(self, event: Any = None) -> None:
-        """Delete で選んだ行を消す。"""
         _ = event
         self.delete_history_selection()
 
     def _on_history_copy_key(self, event: Any = None) -> None:
-        """Ctrl+C でコマンド名を写す。"""
         _ = event
         self.copy_history_selection()
 
     def _on_history_selected(self, event: Any = None) -> None:
-        """選択が変わったらボタンを見直す。"""
         _ = event
         self._update_history_buttons()
 
     def _on_history_right_click(self, event: Any) -> None:
-        """右クリックした行を選んで一覧を出す。"""
         try:
             row = self.history_tv.identify_row(event.x, event.y)
         except Exception:
@@ -626,7 +617,3 @@ class HistoryPanelMixin:
                 self.history_menu.grab_release()
             except Exception:
                 pass
-
-
-class HistoryPanel(PanelHostProxy, HistoryPanelMixin):
-    """実行履歴タブのコンポジション用パネル。"""

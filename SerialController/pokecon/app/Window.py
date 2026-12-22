@@ -26,6 +26,7 @@ import cv2
 from loguru import logger
 from pokecon import __version__ as _POKECON_VERSION, paths
 from pokecon.app import Settings
+from pokecon.app.app_controller import AppController, build_window_title
 from pokecon.domain import CommandHistory, CommandStats, PokeConLogger
 from pokecon.domain.Camera import Camera
 from pokecon.domain.display_mode import DEFAULT_LAYOUT
@@ -35,9 +36,7 @@ from pokecon.domain.pane_arrangement import (
     parse_sash_ratios,
 )
 from pokecon.domain.ui_inbox import UiInbox
-from pokecon.runtime.audio_service import AudioService
 from pokecon.runtime.command_runner import CommandRunner
-from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import LogPane, WindowGeometry
 from pokecon.ui.GuiAssets import CaptureArea
 from pokecon.ui.Menubar import PokeController_Menubar
@@ -85,7 +84,6 @@ TOOLTIPS: dict[str, str] = {
     "disconnectComPort": "シリアルポートを閉じる",
     "cb_show_serial": "送信したデータをログに残す（確認用）",
     "simpleConButton": "仮想コントローラを別ウィンドウへ出す／タブに戻す",
-    "audio_reload_button": "音声デバイスを開き直す",
     "compact_start": "コマンドを開始 / 停止 (F6 / Esc)",
     "compact_pause": "コマンドを一時停止 / 再開 (F7)",
 }
@@ -139,11 +137,38 @@ class PokeControllerApp:
     def _init_panels(self) -> None:
         """各 UI パネルをコンポジションとして組み立てる。"""
         self.camera_panel = CameraPanel(self)
-        self.audio_panel = AudioPanel(self)
+        self.audio_panel = AudioPanel(
+            audio_service_provider=lambda: self.audio_service,
+            settings_provider=lambda: self.settings,
+            root_provider=lambda: self.root,
+            camera_name_getter=lambda: str(self.camera_name_fromDLL.get()),
+            on_setting_changed=self._on_setting_changed,
+            is_closing=lambda: self._closing,
+        )
         self.serial_panel = SerialPanel(self)
-        self.bcon_panel = BconPanel(self)
         self.command_panel = CommandPanel(self)
-        self.history_panel = HistoryPanel(self)
+        self.bcon_panel = BconPanel(
+            serial_provider=lambda: self.serial,
+            runner_busy=lambda: bool(self.runner.is_busy()),
+            keyboard_enabled=lambda: bool(self.is_use_keyboard.get()),
+            transport_name_getter=lambda: str(self.transport_name.get()),
+            inbox_provider=lambda: getattr(self, "inbox", None),
+            on_emulate_role=self.serial_panel._set_controller_layout_choice,
+            on_refresh_com_ports=self.serial_panel.refreshComPorts,
+            viewport_provider=lambda: getattr(self, "tabs_scroll", None),
+        )
+        self.history_panel = HistoryPanel(
+            runner_provider=lambda: self.runner,
+            history_provider=lambda: self.command_history,
+            py_map_provider=lambda: self.py_map,
+            mcu_map_provider=lambda: self.mcu_map,
+            on_start_play=self.command_panel.startPlay,
+            on_stop_play=self.command_panel.stopPlay,
+            on_select_command=self.command_panel.selectCommandByName,
+            root_provider=lambda: self.root,
+            notebook_provider=lambda: getattr(self, "setting_nb", None),
+            command_tab_provider=lambda: getattr(self, "tab_command", None),
+        )
         self.log_panel = LogPanel(self)
         self.layout_panel = LayoutPanel(self)
         self._panels: tuple[Any, ...] = (
@@ -252,7 +277,7 @@ class PokeControllerApp:
         self._setup_camera_name()
 
         self._start_camera()
-        self._start_audio()
+        self.audio_panel.start()
         self._subscribe_connection_state()
         self._start_serial()
         self._build_preview()
@@ -315,27 +340,23 @@ class PokeControllerApp:
         self.baud_rate_state = "disabled"
         self.os_name = platform.system()
 
+        self.controller = AppController(
+            app_name=NAME,
+            app_version=VERSION,
+            profile=self.profile,
+            transport_override=self._transport_override,
+            base_dir=BASE_DIR,
+            notify_user=print,
+            input_log_emit=LogPane.emitInputLog,
+        )
         self.camera: Camera | None = None
-        self.audio_service = AudioService(notify_user=print)
-        # 送り先と実行状態の所有者。実体は services が持つ。
-        # Window は tk 変数の読み書きと見た目の反映だけを行う。
+        self.audio_service = self.controller.audio_service
         # 窓のフォーカス有無（キーボード操作の門）。pynput は OS 全体の
         # 打鍵を拾うため、Listener 側では窓内外を区別できない。別スレッド
         # から Tk を触れないので、GUI 側が Event へ写し、述語だけ渡す。
-        # 初期は下ろしておく（結線直後の即時同期で正される）。
-        self._kb_window_active = threading.Event()
-        # ゲームパッド操作の門。キーボードと違い、読取はポーリングの
-        # ため窓外の入力を拾わない。フォーカスに連動させない。
-        # 有効化中は常に開けておく。
-        self._gamepad_active = threading.Event()
-        self.serial = SerialService(
-            notify_user=print,
-            base_dir=BASE_DIR,
-            input_log_emit=LogPane.emitInputLog,
-            keyboard_active=self._kb_window_active.is_set,
-            gamepad_active=self._gamepad_active.is_set,
-        )
-        self.serial.transport_override = self._transport_override
+        self._kb_window_active = self.controller.kb_window_active
+        self._gamepad_active = self.controller.gamepad_active
+        self.serial = self.controller.serial
         # いま使っている通信方式の名前（画面表示と保存に使う）
         self.transport_name = tk.StringVar()
         # 入力の優先付けの設定（画面表示と保存に使う）。
@@ -360,10 +381,10 @@ class PokeControllerApp:
         # コマンド検索パレット（Ctrl+K）。二重に開かないよう参照を持つ
         self._palette: Any = None
         # 使用履歴（実行回数 / 最終実行日時）。書き出しは終了時に1回だけ
-        self.command_stats: dict[str, dict] = CommandStats.load(self.profile)
+        self.command_stats: dict[str, dict] = self.controller.command_stats
         # 実行履歴（1 回の実行 = 1 行）。履歴タブに新しい順で出す。
-        self.command_history: list[CommandHistory.HistoryEntry] = CommandHistory.load(
-            self.profile
+        self.command_history: list[CommandHistory.HistoryEntry] = (
+            self.controller.command_history
         )
         # 実行の状態機械。タイマーは root.after で GUI スレッドへ回し、
         # 見た目の反映は合図（_apply_runner_state）で受ける。
@@ -461,11 +482,11 @@ class PokeControllerApp:
         self._build_setting_tabs()
         # カメラの選択と表示フィルタはカメラタブ（タブ枠ができてから組む）。
         self._build_camera_tab()
-        self._build_audio_frame()
+        self.audio_panel.build(self.tab_audio, viewport=self.tabs_scroll)
         self._build_serial_frame()
         self._build_control_frame()
         self._build_command_frame()
-        self._build_history_frame()
+        self.history_panel.build(self.tab_history, viewport=self.tabs_scroll)
         self._build_log_area()
         # 3 つの欄を仕切りに載せる道具。並べ方は _apply_layout が決める。
         self._pane_arranger = PaneArranger(
@@ -533,7 +554,7 @@ class PokeControllerApp:
         self.setting_nb.add(self.tab_history, text="履歴")
         # Bcon タブは Transport が bcon 系のときだけ「シリアル」の隣へ足す
         # （枠だけここで作る。出し入れは _refresh_bcon_tab）。
-        self._build_bcon_tab()
+        self.bcon_panel.build(self.setting_nb, self.tab_serial)
         self.setting_nb.bind(
             "<<NotebookTabChanged>>", self._unfocus_setting_tab, add="+"
         )
@@ -632,7 +653,7 @@ class PokeControllerApp:
 
         # 前回のウィンドウ位置とサイズを戻す
         self._restore_geometry()
-        self._apply_audio_widgets()
+        self.audio_panel.apply_settings(self.settings)
 
         # ここまでは「設定を GUI へ流し込む」段階なので保存してはいけない。
         # 以降の変更（＝利用者の操作）だけを保存対象にする。
@@ -643,48 +664,20 @@ class PokeControllerApp:
     # ------------------------------------------------------------------
 
     def _update_title(self) -> None:
-        """ウィンドウ名を今の状態に合わせて組み立て直す。
-
-        並列起動すると同じ名前の窓が並ぶため、タスクバーで見分けられる
-        必要がある。タスクバーは先頭から表示が切れるので、見分けに要る
-        情報ほど前へ置く（[プロファイル] → ポート → 実行状態 → アプリ名）。
-        """
-        parts = []
-        if self.profile:
-            parts.append(f"[{self.profile}]")
-
-        snapshot = self.serial.connection_snapshot()
+        """ウィンドウ名を今の状態に合わせて組み立て直す。"""
         port_var = getattr(self, "com_port_name", None)
         selected = port_var.get() if port_var is not None else ""
-        device = snapshot.port_name if snapshot.opened else selected
-        phases = {
-            "disconnected": "未接続",
-            "opening": "ポート接続中",
-            "hello": "HELLO 確認中",
-            "ready": "接続済み",
-            "failed": "HELLO 失敗" if snapshot.opened else "接続失敗",
-            "closing": "切断中",
-            "restarting": "再起動待ち",
-            "bootloader": "BOOTSEL モード",
-        }
-        state = phases[snapshot.phase]
-        parts.append(f"{device}({state})" if device else state)
-
-        if self._running_command:
-            name = self._running_command
-            if len(name) > TITLE_COMMAND_MAX:
-                name = name[: TITLE_COMMAND_MAX - 1] + "…"
-            mark = "⏸" if self._paused else "▶"
-            parts.append(f"{mark}{name}")
-
-        # 停止を待っている間はそれを出す。ボタンが disabled のままな理由が
-        # 画面から分かるようにするため（待つ以外の手は終了しかない）。
-        waited = self.runner.stop_waited
-        if waited:
-            parts.append(f"⏳停止待ち {waited // 1000}秒")
-
-        head = " ".join(parts)
-        title = f"{head} - {NAME} {VERSION}"
+        title = build_window_title(
+            NAME,
+            VERSION,
+            profile=self.profile,
+            snapshot=self.serial.connection_snapshot(),
+            selected_port=selected,
+            running_command=self._running_command,
+            paused=self._paused,
+            stop_waited_ms=self.runner.stop_waited,
+            command_max=TITLE_COMMAND_MAX,
+        )
         if title != getattr(self, "_last_window_title", None):
             self._last_window_title = title
             self.root.title(title)
@@ -738,10 +731,8 @@ class PokeControllerApp:
             (self.logArea, self._display_after_id),
             (self.root, self._sash_after_id),
             (self.root, getattr(self, "_inbox_after_id", None)),
-            (self.root, getattr(self, "_probe_after_id", None)),
             (self.root, getattr(self, "_log_find_after", None)),
             (self.root, getattr(self, "_log_status_after", None)),
-            (self.root, getattr(self, "_history_search_after_id", None)),
         ):
             if after_id is None:
                 continue
@@ -753,13 +744,13 @@ class PokeControllerApp:
         self._sash_after_id = None
         self._inbox_after_id = None
         for attr in (
-            "_probe_after_id",
             "_log_find_after",
             "_log_status_after",
-            "_history_search_after_id",
         ):
             if hasattr(self, attr):
                 setattr(self, attr, None)
+        self.audio_panel.close()
+        self.history_panel.close()
         freeze = getattr(self, "_resize_freeze", None)
         if freeze is not None:
             freeze.cleanup()
@@ -892,7 +883,7 @@ class PokeControllerApp:
 
     def _stop_audio(self) -> None:
         try:
-            self._stop_meter()
+            self.audio_panel.close()
         except Exception as exc:
             logger.warning(f"音声メーターの停止で例外: {exc}")
         try:
@@ -947,12 +938,7 @@ class PokeControllerApp:
         self.settings.camera_key.set(self.camera_key.get())
         # 音声は表示名（"番号: 名前"）ではなく番号で保存する。
         # 表示のまま書くと次回開けない（同名重複の曖昧さ・est suffix）。
-        self.settings.audio_input.set(self._selected_index(self.audio_input_name.get()))
-        self.settings.audio_output.set(
-            self._selected_index(self.audio_output_name.get())
-        )
-        self.settings.audio_monitor_enabled.set(self.audio_monitor.get())
-        self.settings.audio_monitor_volume.set(self.audio_volume.get())
+        self.audio_panel.collect_settings(self.settings)
         # 表示フィルタはパネル側の辞書が正本。設定変数へ写して保存する。
         filt = self._filt_params
         self.settings.filt_gamma.set(float(filt["gamma"]))

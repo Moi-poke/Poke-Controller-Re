@@ -23,17 +23,19 @@ def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
     app: Any = PokeControllerApp.__new__(PokeControllerApp)
     app._init_panels()
 
-    expected = (
+    independent = ("audio_panel", "bcon_panel", "history_panel")
+    for attr in independent:
+        panel = getattr(app, attr)
+        assert not isinstance(panel, PanelHostProxy)
+
+    migrating = (
         "camera_panel",
-        "audio_panel",
         "serial_panel",
-        "bcon_panel",
         "command_panel",
-        "history_panel",
         "log_panel",
         "layout_panel",
     )
-    for attr in expected:
+    for attr in migrating:
         panel = getattr(app, attr)
         assert isinstance(panel, PanelHostProxy)
 

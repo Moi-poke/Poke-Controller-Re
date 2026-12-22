@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""audio_panel.py - 音声枠の組み立てと音声操作を受け持つMixin.
-
-PokeControllerApp に混ぜて使う（多重継承）。camera_panel.py と同じ
-流儀で、触る属性は下に宣言しておく（mypy のため）。
-"""
+"""audio_panel.py - 音声枠の組み立てと音声操作を受け持つ独立 UI パネル。"""
 
 from __future__ import annotations
 
@@ -12,11 +8,11 @@ import math
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
 from pokecon.domain.AudioCapture import audio_available, parse_display
-from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.widgets.combo_fit import fit_combo_width
 from pokecon.ui.widgets.tab_fit import TabFit
 from pokecon.ui.widgets.tooltip import Tooltip
@@ -43,38 +39,58 @@ def format_volume_label(value: Any) -> str:
     return f"{pct}% ({20.0 * math.log10(ratio):.1f} dB)"
 
 
-class AudioPanelMixin:
-    """音声パネルMixin。単体では使わない。"""
+class AudioPanel:
+    """音声タブの独立コンポジション用パネル（PanelHostProxy 非依存）。"""
 
-    frame_1: Any
-    tab_audio: Any
-    root: Any
-    settings: Any
-    serial: Any
-    camera_name_fromDLL: Any
-    audio_service: Any
-    audio_lf: Any
-    audio_input_cb: Any
-    audio_output_cb: Any
-    audio_input_name: Any
-    audio_output_name: Any
-    _audio_input_tip: Any
-    _audio_output_tip: Any
-    audio_monitor: Any
-    audio_volume: Any
-    audio_level: Any
-    audio_latency: Any
-    audio_reload_button: Any
-    audio_volume_scale: Any
-    audio_volume_label: Any
-    _audio_meter_after_id: Any
-    _probe_thread: Any
-    _probe_done: Any
-    _probe_after_id: Any
-    _on_setting_changed: Any
+    def __init__(
+        self,
+        *,
+        audio_service_provider: Callable[[], Any],
+        settings_provider: Callable[[], Any],
+        root_provider: Callable[[], Any] = lambda: None,
+        camera_name_getter: Callable[[], str] = lambda: "",
+        on_setting_changed: Callable[[], Any] = lambda: None,
+        is_closing: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._audio_service_provider = audio_service_provider
+        self._settings_provider = settings_provider
+        self._root_provider = root_provider
+        self._camera_name_getter = camera_name_getter
+        self._on_setting_changed = on_setting_changed
+        self._is_closing = is_closing
 
-    def _build_audio_frame(self) -> None:
-        self.audio_lf = ttk.Frame(self.tab_audio, padding=(6, 4))
+        self.tab_audio: Any = None
+        self.audio_lf: Any = None
+        self.audio_input_cb: Any = None
+        self.audio_output_cb: Any = None
+        self.audio_input_name: Any = None
+        self.audio_output_name: Any = None
+        self._audio_input_tip: Any = None
+        self._audio_output_tip: Any = None
+        self.audio_monitor: Any = None
+        self.audio_volume: Any = None
+        self.audio_level: Any = None
+        self.audio_latency: Any = None
+        self.audio_reload_button: Any = None
+        self.audio_volume_scale: Any = None
+        self.audio_volume_label: Any = None
+        self._audio_tab_fit: TabFit | None = None
+        self._audio_meter_after_id: Any = None
+        self._probe_thread: threading.Thread | None = None
+        self._probe_done: threading.Event | bool = False
+        self._probe_after_id: Any = None
+        self._last_audio_level: str | None = None
+        self._closed = False
+
+    def build(
+        self,
+        tab_audio: Any,
+        *,
+        viewport: Any = None,
+    ) -> ttk.Frame:
+        """音声タブの UI を組み立てる。"""
+        self.tab_audio = tab_audio
+        self.audio_lf = ttk.Frame(tab_audio, padding=(6, 4))
         self.audio_input_name = tk.StringVar()
         self.audio_output_name = tk.StringVar()
         self.audio_monitor = tk.BooleanVar()
@@ -93,6 +109,7 @@ class AudioPanelMixin:
             in_head, text="再読み込み", command=self.reloadAudio
         )
         self.audio_reload_button.grid(row=0, column=1, sticky="e", padx=(6, 0))
+        Tooltip(self.audio_reload_button, "音声デバイスを開き直す")
         self.audio_input_cb = ttk.Combobox(
             self.audio_lf,
             textvariable=self.audio_input_name,
@@ -117,7 +134,6 @@ class AudioPanelMixin:
         self.audio_output_cb.bind(
             "<<ComboboxSelected>>", self._onAudioOutputSelected, add=""
         )
-        # モニター（入力を出力へ流す）は出力の直下に置く。
         monitor = ttk.Checkbutton(
             self.audio_lf,
             text="モニター（入力を出力へ流す）",
@@ -127,7 +143,6 @@ class AudioPanelMixin:
         monitor.grid(row=4, column=0, sticky="w", pady=(2, 0))
         Tooltip(monitor, "入力を出力へ流して耳で確認する")
 
-        # 機器名は幅の上限で切るため、長い名前はホバーで全文を読めるようにする。
         self._audio_input_tip = Tooltip(self.audio_input_cb, "")
         self._audio_output_tip = Tooltip(self.audio_output_cb, "")
         self.audio_input_name.trace_add(
@@ -138,7 +153,6 @@ class AudioPanelMixin:
         )
         self._refresh_audio_name_tooltips()
 
-        # 音量（スライダーと値）。値は行の右端に固定し、動かしても揺れない。
         vol_head = ttk.Frame(self.audio_lf)
         vol_head.grid(row=5, column=0, sticky="ew", pady=(6, 0))
         vol_head.columnconfigure(0, weight=1)
@@ -157,8 +171,6 @@ class AudioPanelMixin:
             "<ButtonRelease-1>", self._onVolumeReleased, add=""
         )
 
-        # 計測系（レベル・遅延の推定と実測）。色やグラフだけに頼らず、
-        # 数値と状態を文字でも出す。
         ttk.Label(self.audio_lf, text="レベル").grid(
             row=7, column=0, sticky="w", pady=(6, 0)
         )
@@ -166,23 +178,19 @@ class AudioPanelMixin:
         measure.grid(row=8, column=0, sticky="w")
         ttk.Label(measure, textvariable=self.audio_level, width=8).pack(side="left")
         ttk.Label(measure, textvariable=self.audio_latency).pack(side="left", padx=8)
-        self._audio_tab_fit = TabFit(
-            self.tab_audio, self.audio_lf, getattr(self, "tabs_scroll", None)
-        )
+        self._audio_tab_fit = TabFit(tab_audio, self.audio_lf, viewport)
+        return self.audio_lf
 
     def _refreshAudioDevices(self) -> None:
-        """入出力の候補を流し込む。速い列挙を即出しし、開ける物だけ裏で絞る。
-
-        試し開き（75台で数秒）で起動を止めないよう、裏スレッドで絞って
-        GUI スレッドの poll で受け取る。スレッドから widget は触らない。
-        """
+        """入出力の候補を流し込む。速い列挙を即出しし、開ける物だけ裏で絞る。"""
+        service = self._audio_service_provider()
         try:
-            inputs = self.audio_service.list_inputs()
+            inputs = service.list_inputs()
         except Exception as e:
             logger.warning(f"音声入力の列挙に失敗しました: {e}")
             inputs = []
         try:
-            outputs = self.audio_service.list_outputs()
+            outputs = service.list_outputs()
         except Exception as e:
             logger.warning(f"音声出力の列挙に失敗しました: {e}")
             outputs = []
@@ -194,17 +202,17 @@ class AudioPanelMixin:
 
     def _start_probe(self) -> None:
         """開けるデバイスの絞り込みを裏で始める。多重起動しない。"""
-        thread = getattr(self, "_probe_thread", None)
+        thread = self._probe_thread
         if thread is not None and thread.is_alive():
             return
-        # 完了旗は Event で渡す（bool直書きの競合を避ける）
         self._probe_done = threading.Event()
+        service = self._audio_service_provider()
 
         def work() -> None:
             try:
-                self.audio_service.refresh_probe_cache()
+                service.refresh_probe_cache()
             finally:
-                done = getattr(self, "_probe_done", None)
+                done = self._probe_done
                 if isinstance(done, threading.Event):
                     done.set()
                 else:
@@ -218,38 +226,42 @@ class AudioPanelMixin:
 
     def _poll_probe(self) -> None:
         """絞り込みの完了を GUI スレッドで待つ。終われば候補を置き換える。"""
-        flag = getattr(self, "_probe_done", None)
+        if self._closed or self._is_closing():
+            return
+        flag = self._probe_done
         done = flag.is_set() if isinstance(flag, threading.Event) else bool(flag)
         if done:
             self._finish_probe()
             return
-        # 予約前の取り消しで鎖を1本に保つ（予約後取り消しはやめる）。
+        root = self._root_provider()
+        if root is None:
+            return
         try:
-            old = getattr(self, "_probe_after_id", None)
-            if old is not None:
-                self.root.after_cancel(old)
+            if self._probe_after_id is not None:
+                root.after_cancel(self._probe_after_id)
         except (tk.TclError, ValueError):
             pass
         self._probe_after_id = None
         try:
-            self._probe_after_id = self.root.after(500, self._poll_probe)
+            self._probe_after_id = root.after(500, self._poll_probe)
         except tk.TclError:
             self._probe_after_id = None
-            return
 
     def _finish_probe(self) -> None:
         """絞り込み完了時の候補置き換え（GUIスレッド専用）。"""
         self._probe_after_id = None
+        service = self._audio_service_provider()
+        settings = self._settings_provider()
         try:
-            inputs = self.audio_service.cached_inputs()
-            outputs = self.audio_service.cached_outputs()
+            inputs = service.cached_inputs()
+            outputs = service.cached_outputs()
             if inputs:
                 self.audio_input_cb["values"] = inputs
                 fit_combo_width(self.audio_input_cb, **_DEVICE_FIT)
                 self._restore_selection(
                     self.audio_input_cb,
                     self.audio_input_name,
-                    self.settings.audio_input.get(),
+                    settings.audio_input.get(),
                     inputs,
                 )
             if outputs:
@@ -258,12 +270,11 @@ class AudioPanelMixin:
                 self._restore_selection(
                     self.audio_output_cb,
                     self.audio_output_name,
-                    self.settings.audio_output.get(),
+                    settings.audio_output.get(),
                     outputs,
                 )
             self._update_latency_label()
         except tk.TclError:
-            # 終了間際に発火した分。鎖は切れているので再予約しない。
             return
 
     @staticmethod
@@ -291,28 +302,26 @@ class AudioPanelMixin:
         except tk.TclError:
             pass
 
-    def _start_audio(self) -> None:
-        """入力を開き、候補・メーターを回し始める。失敗はログだけ。
-
-        設定が空なら取込口を自動選択する（ゲーム音はキャプチャボード
-        からしか取れないため）。自動分は保存せず、毎回推定し直す。
-        """
+    def start(self) -> None:
+        """入力を開き、候補・メーターを回し始める。失敗はログだけ。"""
+        self._closed = False
         self._refreshAudioDevices()
-        spec = self.settings.audio_input.get()
+        service = self._audio_service_provider()
+        settings = self._settings_provider()
+        spec = settings.audio_input.get()
         auto = ""
         if not spec.strip():
             try:
-                auto = self.audio_service.auto_input(self.camera_name_fromDLL.get())
+                auto = service.auto_input(self._camera_name_getter())
             except Exception as e:
                 logger.debug(f"取込口の自動選択に失敗しました: {e}")
             if auto:
                 spec = auto
-        opened = self.audio_service.open(spec)
+        opened = service.open(spec)
         if not opened:
-            # バックエンド欠如は静かに（debug）。実デバイス失敗のprintは残す。
             try:
                 missing = not audio_available() and (
-                    getattr(self.audio_service.capture, "_factory", None) is None
+                    getattr(service.capture, "_factory", None) is None
                 )
             except Exception:
                 missing = False
@@ -320,32 +329,38 @@ class AudioPanelMixin:
                 logger.debug("音声バックエンドがないため取込なしで起動します")
             else:
                 print(f"音声入力を開けませんでした: {spec or '既定の入力'}")
-        self._apply_audio_widgets()
+        self.apply_settings(settings)
         if opened:
-            # 設定ONなのに無音、を防ぐ（入力の開き直しは出力を止める）。
             self._ensure_monitor_running()
         if auto:
-            self.audio_input_name.set(self.audio_service.display_input(auto))
+            self.audio_input_name.set(service.display_input(auto))
             self._update_latency_label()
         self._schedule_meter()
 
-    def _apply_audio_widgets(self) -> None:
+    def apply_settings(self, settings: Any) -> None:
         """設定値を画面へ流し込む（起動時と設定読込後のみ）。"""
-        self.audio_input_name.set(
-            self.audio_service.display_input(self.settings.audio_input.get())
-        )
-        self.audio_output_name.set(
-            self.audio_service.display_output(self.settings.audio_output.get())
-        )
-        self.audio_monitor.set(self.settings.audio_monitor_enabled.get())
-        self.audio_volume.set(self.settings.audio_monitor_volume.get())
+        service = self._audio_service_provider()
+        self.audio_input_name.set(service.display_input(settings.audio_input.get()))
+        self.audio_output_name.set(service.display_output(settings.audio_output.get()))
+        self.audio_monitor.set(settings.audio_monitor_enabled.get())
+        self.audio_volume.set(settings.audio_monitor_volume.get())
         self._update_volume_label()
         self._update_latency_label()
 
+    def collect_settings(self, settings: Any) -> None:
+        """画面の現在値を設定オブジェクトへ書き戻す。"""
+        if self.audio_input_name is None:
+            return
+        settings.audio_input.set(self._selected_index(self.audio_input_name.get()))
+        settings.audio_output.set(self._selected_index(self.audio_output_name.get()))
+        settings.audio_monitor_enabled.set(self.audio_monitor.get())
+        settings.audio_monitor_volume.set(self.audio_volume.get())
+
     def _update_latency_label(self) -> None:
         """選択中ペアの推定遅延を表示する。不明は -- のまま。"""
+        service = self._audio_service_provider()
         try:
-            est_in, est_out = self.audio_service.pair_est(
+            est_in, est_out = service.pair_est(
                 self._selected_index(self.audio_input_name.get()),
                 self._selected_index(self.audio_output_name.get()),
             )
@@ -369,44 +384,41 @@ class AudioPanelMixin:
             pass
 
     def _onAudioInputSelected(self, *event: Any) -> None:
+        service = self._audio_service_provider()
+        settings = self._settings_provider()
         display = self.audio_input_name.get()
         spec = self._selected_index(display)
-        if self.audio_service.reopen(spec):
-            self.settings.audio_input.set(spec)
+        if service.reopen(spec):
+            settings.audio_input.set(spec)
             self._update_latency_label()
             self._on_setting_changed()
             self._ensure_monitor_running()
         else:
             print(f"音声入力を開けませんでした: {display}")
-            # 表示は意図（ON）のまま残す。エラーは出ているため、
-            # 後で入力が開けたら _ensure_monitor_running で自己回復する。
 
     def _ensure_monitor_running(self) -> None:
-        """ON表示のモニタが実際に鳴っているようにする。
-
-        入力の開き直し（openInput）は先頭で close() → 出力停止するため、
-        放っておくと無音なのに Monitor が ON 表示のままになる。
-        起動時も同じ理由で呼ぶ（設定ONなのに無音の防止）。
-        """
+        """ON表示のモニタが実際に鳴っているようにする。"""
         if not bool(self.audio_monitor.get()):
             return
+        service = self._audio_service_provider()
         out = self.audio_output_name.get()
         spec = self._selected_index(out)
         try:
             vol = float(self.audio_volume.get())
         except (TypeError, ValueError):
             vol = 0.8
-        if not self.audio_service.set_monitor(True, spec, vol):
+        if not service.set_monitor(True, spec, vol):
             self.audio_monitor.set(False)
 
     def _onAudioOutputSelected(self, *event: Any) -> None:
         """再生中に出力を変えたら新デバイスで開き直す（失敗時は元に戻す）。"""
+        service = self._audio_service_provider()
+        settings = self._settings_provider()
         out = self.audio_output_name.get()
         spec = self._selected_index(out)
-        capture = getattr(self.audio_service, "capture", None)
+        capture = getattr(service, "capture", None)
         if capture is None or not capture.isMonitorEnabled():
-            # 停止中も選択は覚え、次回の有効化で使う。
-            self.settings.audio_output.set(spec)
+            settings.audio_output.set(spec)
             self._update_latency_label()
             self._on_setting_changed()
             return
@@ -414,14 +426,14 @@ class AudioPanelMixin:
             vol = float(self.audio_volume.get())
         except (TypeError, ValueError):
             vol = 0.8
-        previous = self.settings.audio_output.get()
-        if self.audio_service.set_monitor(True, spec, vol):
-            self.settings.audio_output.set(spec)
-            self.settings.audio_monitor_volume.set(vol)
+        previous = settings.audio_output.get()
+        if service.set_monitor(True, spec, vol):
+            settings.audio_output.set(spec)
+            settings.audio_monitor_volume.set(vol)
             self._update_latency_label()
             self._on_setting_changed()
         else:
-            self.audio_output_name.set(self.audio_service.display_output(previous))
+            self.audio_output_name.set(service.display_output(previous))
 
     def _update_volume_label(self) -> None:
         """音量バーの表示（%＋dB）を変数の値に合わせる。"""
@@ -435,82 +447,94 @@ class AudioPanelMixin:
             pass
 
     def _onVolumeReleased(self, *event: Any) -> None:
-        """音量バー確定時に保存する。開き直さないため途切れない。
-
-        ドラッグ中は表示だけ動かし、離した値をサービスへ渡す。
-        鳴らし中は出力コールバックが読む値のため即反映し、
-        停止中は次回の有効化で使う。出力の開き直し（GUI固まりの
-        原因）は行わない。
-        """
+        """音量バー確定時に保存する。開き直さないため途切れない。"""
         try:
             vol = max(0.0, min(float(self.audio_volume.get()), 1.0))
         except (TypeError, ValueError):
             return
         self._update_volume_label()
-        self.settings.audio_monitor_volume.set(vol)
-        self.audio_service.set_volume(vol)
+        self._settings_provider().audio_monitor_volume.set(vol)
+        self._audio_service_provider().set_volume(vol)
         self._on_setting_changed()
 
     def _onMonitorToggled(self, *event: Any) -> None:
+        service = self._audio_service_provider()
+        settings = self._settings_provider()
         on = bool(self.audio_monitor.get())
         out = self.audio_output_name.get()
         vol = float(self.audio_volume.get())
         spec = self._selected_index(out)
-        if self.audio_service.set_monitor(on, spec, vol):
-            self.settings.audio_monitor_enabled.set(on)
-            self.settings.audio_output.set(spec)
-            self.settings.audio_monitor_volume.set(vol)
+        if service.set_monitor(on, spec, vol):
+            settings.audio_monitor_enabled.set(on)
+            settings.audio_output.set(spec)
+            settings.audio_monitor_volume.set(vol)
             self._update_latency_label()
             self._on_setting_changed()
         else:
-            # 失敗時は表示を実態へ戻す（ONに見えたままにしない）
             self.audio_monitor.set(False)
 
     def _schedule_meter(self) -> None:
         self._stop_meter()
-        self._audio_meter_after_id = self.root.after(
-            METER_INTERVAL_MS, self._update_meter
-        )
+        root = self._root_provider()
+        if root is None:
+            return
+        self._audio_meter_after_id = root.after(METER_INTERVAL_MS, self._update_meter)
 
     def _stop_meter(self) -> None:
-        after_id = getattr(self, "_audio_meter_after_id", None)
+        after_id = self._audio_meter_after_id
         if after_id is None:
             return
-        try:
-            self.root.after_cancel(after_id)
-        except (tk.TclError, ValueError):
-            pass
+        root = self._root_provider()
+        if root is not None:
+            try:
+                root.after_cancel(after_id)
+            except (tk.TclError, ValueError):
+                pass
         self._audio_meter_after_id = None
+
+    def _stop_probe_poll(self) -> None:
+        after_id = self._probe_after_id
+        if after_id is None:
+            return
+        root = self._root_provider()
+        if root is not None:
+            try:
+                root.after_cancel(after_id)
+            except (tk.TclError, ValueError):
+                pass
+        self._probe_after_id = None
 
     def _update_meter(self) -> None:
         self._audio_meter_after_id = None
-        if getattr(self, "_closing", False):
+        if self._closed or self._is_closing():
             return
         try:
-            capture = self.audio_service.capture
+            capture = self._audio_service_provider().capture
             peak = capture.peak() if capture is not None else 0.0
             text = f"{peak:.2f}"
-            if text != getattr(self, "_last_audio_level", None):
+            if text != self._last_audio_level:
                 self._last_audio_level = text
                 self.audio_level.set(text)
         except Exception as e:
             logger.debug(f"レベル表示を更新できません: {e}")
         finally:
-            # 終了後に予約が残っていても再予約しない。
-            # root 破棄後の after() は TclError になるため握る。
-            if not getattr(self, "_closing", False):
-                try:
-                    self._audio_meter_after_id = self.root.after(
-                        METER_INTERVAL_MS, self._update_meter
-                    )
-                except tk.TclError:
-                    pass
+            if not self._closed and not self._is_closing():
+                root = self._root_provider()
+                if root is not None:
+                    try:
+                        self._audio_meter_after_id = root.after(
+                            METER_INTERVAL_MS, self._update_meter
+                        )
+                    except tk.TclError:
+                        pass
+
+    def close(self) -> None:
+        """音声メーターとプローブ予約を止める。二重呼び出し安全。"""
+        self._closed = True
+        self._stop_probe_poll()
+        self._stop_meter()
 
     def reloadAudio(self) -> None:
         """入力を開き直す。"""
         self._refreshAudioDevices()
         self._onAudioInputSelected()
-
-
-class AudioPanel(PanelHostProxy, AudioPanelMixin):
-    """音声タブのコンポジション用パネル。"""

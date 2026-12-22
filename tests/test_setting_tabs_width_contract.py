@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from bcon_ui_support import Service
-from pokecon.ui.audio_panel import AudioPanelMixin
+from pokecon.ui.audio_panel import AudioPanel
 from pokecon.ui.serial_panel import SerialPanelMixin
 
 # ログを右に置いた窓や 4 つ並べた小さな窓でも横スクロールにならないよう、
@@ -23,7 +23,7 @@ from pokecon.ui.serial_panel import SerialPanelMixin
 MAX_TAB_WIDTH = 340
 
 
-class _Host(SerialPanelMixin, AudioPanelMixin):
+class _Host(SerialPanelMixin):
     """組み立てに要る口だけを持つ偽物。処理の入口は何もしない関数で返す。"""
 
     def __init__(
@@ -67,7 +67,12 @@ def host(tk_root: tk.Tk) -> Iterator[_Host]:
     try:
         h = _Host(window)
         h._build_serial_frame()
-        h._build_audio_frame()
+        h.audio_panel = AudioPanel(
+            audio_service_provider=lambda: h.audio_service,
+            settings_provider=lambda: h.settings,
+            root_provider=lambda: h.root,
+        )
+        h.audio_panel.build(h.tab_audio)
         window.update()
         yield h
     finally:
@@ -127,7 +132,9 @@ def test_the_serial_tab_still_fits_when_the_bcon_rows_appear(host: _Host) -> Non
 
 def test_the_audio_tab_fits_a_narrow_tab_area(host: _Host) -> None:
     # Then: オーディオも同じ幅に収まる。
-    assert host.audio_lf.winfo_reqwidth() <= _limit(host.audio_lf)
+    assert host.audio_panel.audio_lf.winfo_reqwidth() <= _limit(
+        host.audio_panel.audio_lf
+    )
 
 
 def test_every_serial_and_audio_control_is_still_shown(host: _Host) -> None:
@@ -145,11 +152,11 @@ def test_every_serial_and_audio_control_is_still_shown(host: _Host) -> None:
         host.reloadComPort,
         host.disconnectComPort,
         host.cb_show_serial,
-        host.audio_input_cb,
-        host.audio_output_cb,
-        host.audio_volume_scale,
-        host.audio_volume_label,
-        host.audio_reload_button,
+        host.audio_panel.audio_input_cb,
+        host.audio_panel.audio_output_cb,
+        host.audio_panel.audio_volume_scale,
+        host.audio_panel.audio_volume_label,
+        host.audio_panel.audio_reload_button,
     ):
         assert widget.winfo_ismapped(), widget
 

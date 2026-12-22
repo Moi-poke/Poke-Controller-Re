@@ -11,7 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from pokecon.ui.audio_panel import AudioPanelMixin
+from pokecon.ui.audio_panel import AudioPanel
 
 
 class Var:
@@ -45,16 +45,20 @@ class FakeAudioService:
         return self.monitor_ok
 
 
-class PanelHarness(AudioPanelMixin):
+class PanelHarness(AudioPanel):
     def __init__(self, service: FakeAudioService, monitor_on: bool) -> None:
         self.audio_service: Any = service
-        self.audio_input_name: Any = Var("22: HDMI/Line In")
-        self.audio_output_name: Any = Var("8: スピーカー")
-        self.audio_volume: Any = Var(0.8)
-        self.audio_monitor: Any = Var(monitor_on)
         self.settings: Any = SimpleNamespace(audio_input=Var(""))
         self.setting_changed: list[bool] = []
-        self._on_setting_changed: Any = lambda: self.setting_changed.append(True)
+        super().__init__(
+            audio_service_provider=lambda: self.audio_service,
+            settings_provider=lambda: self.settings,
+            on_setting_changed=lambda: self.setting_changed.append(True),
+        )
+        self.audio_input_name = Var("22: HDMI/Line In")
+        self.audio_output_name = Var("8: スピーカー")
+        self.audio_volume = Var(0.8)
+        self.audio_monitor = Var(monitor_on)
 
 
 def _panel(monitor_on: bool) -> tuple[PanelHarness, FakeAudioService]:
@@ -166,18 +170,10 @@ class StartupService(FakeAudioService):
         return (12.0, 93.0)
 
 
-class StartupHarness(AudioPanelMixin):
+class StartupHarness(AudioPanel):
     def __init__(self, service: StartupService, monitor_on: bool) -> None:
         self.root: Any = FakeAfterRoot()
         self.audio_service: Any = service
-        self.audio_input_name: Any = Var("")
-        self.audio_output_name: Any = Var("")
-        self.audio_volume: Any = Var(0.0)
-        self.audio_monitor: Any = Var(False)
-        self.audio_level: Any = Var("--")
-        self.audio_latency: Any = Var("")
-        self.audio_input_cb: Any = FakeCb()
-        self.audio_output_cb: Any = FakeCb()
         self.camera_name_fromDLL: Any = Var("Live Gamer")
         self.settings: Any = SimpleNamespace(
             audio_input=Var("22"),
@@ -185,7 +181,23 @@ class StartupHarness(AudioPanelMixin):
             audio_monitor_enabled=Var(monitor_on),
             audio_monitor_volume=Var(0.8),
         )
-        self._on_setting_changed: Any = lambda: None
+        super().__init__(
+            audio_service_provider=lambda: self.audio_service,
+            settings_provider=lambda: self.settings,
+            root_provider=lambda: self.root,
+            camera_name_getter=lambda: str(self.camera_name_fromDLL.get()),
+        )
+        self.audio_input_name = Var("")
+        self.audio_output_name = Var("")
+        self.audio_volume = Var(0.0)
+        self.audio_monitor = Var(False)
+        self.audio_level = Var("--")
+        self.audio_latency = Var("")
+        self.audio_input_cb = FakeCb()
+        self.audio_output_cb = FakeCb()
+
+    def _start_audio(self) -> None:
+        self.start()
 
 
 def _startup(monitor_on: bool) -> tuple[StartupHarness, StartupService]:

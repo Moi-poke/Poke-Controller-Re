@@ -17,7 +17,7 @@ from pokecon.domain.pad_layout import (
     PROCON,
 )
 from pokecon.ui.BconSetup import BconSetup
-from pokecon.ui.bcon_panel import BconPanelMixin
+from pokecon.ui.bcon_panel import BconPanel
 from pokecon.ui.serial_panel import SerialPanelMixin
 
 
@@ -113,20 +113,20 @@ def test_an_unknown_saved_layout_falls_back_to_auto() -> None:
 
 
 def test_bcon_role_change_selects_the_matching_layout() -> None:
-    class _BconPanel(BconPanelMixin):
-        def __init__(self) -> None:
-            self.chosen: list[str] = []
-
-        def _set_controller_layout_choice(self, mode: str) -> None:
-            self.chosen.append(mode)
-
-    panel = _BconPanel()
+    chosen: list[str] = []
+    panel = BconPanel(
+        serial_provider=lambda: None,
+        runner_busy=lambda: False,
+        keyboard_enabled=lambda: False,
+        transport_name_getter=lambda: "",
+        on_emulate_role=chosen.append,
+    )
     panel._on_bcon_emulate_role(0)
     panel._on_bcon_emulate_role(1)
     panel._on_bcon_emulate_role(2)
     panel._on_bcon_emulate_role(9)
 
-    assert panel.chosen == [PROCON, JOYCON_L, JOYCON_R]
+    assert chosen == [PROCON, JOYCON_L, JOYCON_R]
 
 
 def test_bcon_notifies_the_role_only_after_a_successful_switch() -> None:
@@ -166,15 +166,18 @@ def test_bcon_success_goes_to_the_app_inbox_when_the_tab_is_hidden() -> None:
         def post(self, callback: Any) -> None:
             self.callbacks.append(callback)
 
-    class _Panel(BconPanelMixin):
-        def __init__(self) -> None:
-            self.inbox = _Inbox()
-
-    panel = _Panel()
+    inbox = _Inbox()
+    panel = BconPanel(
+        serial_provider=lambda: None,
+        runner_busy=lambda: False,
+        keyboard_enabled=lambda: False,
+        transport_name_getter=lambda: "",
+        inbox_provider=lambda: inbox,
+    )
 
     def callback() -> None:
         pass
 
     panel._queue_bcon_success(callback)
 
-    assert panel.inbox.callbacks == [callback]
+    assert inbox.callbacks == [callback]
