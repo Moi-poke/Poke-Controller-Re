@@ -24,8 +24,10 @@ def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
     app._init_panels()
 
     independent = (
+        "camera_panel",
         "audio_panel",
         "bcon_panel",
+        "command_panel",
         "history_panel",
         "log_panel",
         "layout_panel",
@@ -34,11 +36,7 @@ def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
         panel = getattr(app, attr)
         assert not isinstance(panel, PanelHostProxy)
 
-    migrating = (
-        "camera_panel",
-        "serial_panel",
-        "command_panel",
-    )
+    migrating = ("serial_panel",)
     for attr in migrating:
         panel = getattr(app, attr)
         assert isinstance(panel, PanelHostProxy)

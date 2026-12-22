@@ -10,7 +10,7 @@ pytest.importorskip("tkinter")
 
 from fakes import FakeCommand, FakeScheduler, FakeSer
 from pokecon.runtime.command_runner import CommandRunner
-from pokecon.ui.command_panel import CommandPanelMixin
+from pokecon.ui.command_panel import CommandPanel
 
 
 class _Button(dict[str, Any]):
@@ -38,10 +38,9 @@ class _PausingCommand(FakeCommand):
 
 
 def make_panel() -> Any:
-    """CommandPanelMixin を画面なしで組む（必要な属性だけ持たせる）。"""
+    """CommandPanel を画面なしで組む（必要な依存だけ渡す）。"""
     clock = FakeScheduler()
-    panel: Any = CommandPanelMixin.__new__(CommandPanelMixin)
-    panel.runner = CommandRunner(
+    runner = CommandRunner(
         stats={},
         schedule=clock.schedule,
         cancel=clock.cancel,
@@ -49,10 +48,15 @@ def make_panel() -> Any:
         on_state_changed=lambda: None,
         on_list_refresh=lambda: None,
     )
+    serial = _Serial()
+    panel: Any = CommandPanel(
+        serial_provider=lambda: serial,
+        runner_provider=lambda: runner,
+        on_update_title=lambda: setattr(panel, "titles", panel.titles + 1),
+    )
     panel.pauseButton = _Button(text="一時停止", state="normal")
     panel._paused = False
     panel.cur_command = None
-    panel.serial = _Serial()
     panel.built = []
     panel.snapshots = []
     panel.titles = 0
@@ -64,11 +68,6 @@ def make_panel() -> Any:
 
     panel._buildCommand = build
     panel._snapshotSerialConfig = panel.snapshots.append
-
-    def title() -> None:
-        panel.titles += 1
-
-    panel._update_title = title
     return panel
 
 
@@ -170,7 +169,7 @@ def test_start_inputs_prompt_and_cancel(monkeypatch: Any) -> None:
     from pokecon.ui import input_dialog
 
     panel = make_panel()
-    panel.root = None
+    panel._root_provider = lambda: None
 
     class _WithInputs(_PausingCommand):
         POKECON_INPUTS = [{"key": "n", "kind": "int", "min": 1, "max": 5}]

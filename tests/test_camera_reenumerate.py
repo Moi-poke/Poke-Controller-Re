@@ -15,7 +15,7 @@ import pokecon.ui.camera_panel as camera_panel
 import pytest
 from pokecon.domain.dshow_devices import VideoInputDevice
 from pokecon.ui.WindowUtils import deviceKey
-from pokecon.ui.camera_panel import CameraPanelMixin
+from pokecon.ui.camera_panel import CameraPanel
 
 
 class _Device:
@@ -68,10 +68,11 @@ class _Entry:
         self.binds.append(sequence)
 
 
-class _Panel(CameraPanelMixin):
+class _Panel(CameraPanel):
     os_name = "Windows"
 
     def __init__(self, *, camera_id: int = 0, key: str = "") -> None:
+        super().__init__(os_name="Windows")
         self.camera_id = _Var(camera_id)
         self.camera_key = _Var(key)
         self.camera_entry = _Entry()
@@ -218,9 +219,9 @@ def test_no_devices_keeps_the_saved_key_for_a_later_reconnect(
     assert panel.camera_key.get() == saved
 
 
-class _ReloadPanel(CameraPanelMixin):
+class _ReloadPanel(CameraPanel):
     def __init__(self, *, fail: bool = False) -> None:
-        self.os_name = "Windows"
+        super().__init__(os_name="Windows")
         self.fail = fail
         self.calls: list[str] = []
 

@@ -13,37 +13,38 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.ttk as ttk
 from collections.abc import Iterator
-from typing import Any
 
 import pytest
-from pokecon.ui.camera_panel import CameraPanelMixin
+from pokecon.ui.camera_panel import CameraPanel
 
 
-class _Host(CameraPanelMixin):
-    """組み立てに要る口だけを持つ偽物。処理の入口は何もしない関数で返す。"""
+class _Host(CameraPanel):
+    """組み立てに要る口だけを持つ偽物。"""
 
     def __init__(self, window: tk.Toplevel) -> None:
-        self.root = window
-        self.frame_1 = ttk.Frame(window)
-        self.frame_1.pack(fill="both", expand=True)
-        self.setting_nb = ttk.Notebook(self.frame_1)
-        self.tab_serial = ttk.Frame(self.setting_nb)
-        self.tab_controller = ttk.Frame(self.setting_nb)
-        self.tab_audio = ttk.Frame(self.setting_nb)
-        self.tab_command = ttk.Frame(self.setting_nb)
+        self._window = window
+        self._frame_1 = ttk.Frame(window)
+        self._frame_1.pack(fill="both", expand=True)
+        self._setting_nb = ttk.Notebook(self._frame_1)
+        self.tab_serial = ttk.Frame(self._setting_nb)
+        self.tab_controller = ttk.Frame(self._setting_nb)
+        self._tab_audio = ttk.Frame(self._setting_nb)
+        self.tab_command = ttk.Frame(self._setting_nb)
         for tab, text in (
             (self.tab_serial, "シリアル"),
             (self.tab_controller, "コントローラ"),
-            (self.tab_audio, "オーディオ"),
+            (self._tab_audio, "オーディオ"),
             (self.tab_command, "コマンド"),
         ):
-            self.setting_nb.add(tab, text=text)
+            self._setting_nb.add(tab, text=text)
         self.status_camera = tk.StringVar(master=window, value="")
-
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return lambda *args, **kwargs: None
+        super().__init__(
+            root_provider=lambda: self._window,
+            frame_provider=lambda: self._frame_1,
+            setting_nb_provider=lambda: self._setting_nb,
+            tab_audio_provider=lambda: self._tab_audio,
+            status_camera_setter=self.status_camera.set,
+        )
 
 
 @pytest.fixture

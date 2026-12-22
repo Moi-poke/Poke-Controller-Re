@@ -8,7 +8,7 @@ Both defects were found on the desktop (2026-10-03 layout probe) and are pinned
 here with a real ``tk.Tk`` root.
 
 The host builds the same grid that ``Window._build_ui`` and the panels build
-(rows, spans, weights), and borrows the real ``CameraPanelMixin`` preview
+(rows, spans, weights), and borrows the real ``CameraPanel`` preview
 layout method, so the stretch weights under test are the shipped ones.
 """
 
@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from pokecon.domain.connection_state import ConnectionSnapshot
-from pokecon.ui.camera_panel import CameraPanelMixin
+from pokecon.ui.camera_panel import CameraPanel
 from pokecon.ui.layout_panel import LayoutPanel
 from pokecon.ui.pane_layout import PaneArranger
 from pokecon.ui.scroll_host import ScrollHost
@@ -66,8 +66,8 @@ class _Runner:
 class _Host:
     """Window と同じ欄・仕切りで部品を並べた最小の宿主。"""
 
-    _current_preview_layout = CameraPanelMixin._current_preview_layout
-    _apply_preview_layout = CameraPanelMixin._apply_preview_layout
+    _current_preview_layout = CameraPanel._current_preview_layout
+    _apply_preview_layout = CameraPanel._apply_preview_layout
 
     def __init__(self, root: tk.Toplevel) -> None:
         self.root = root
@@ -77,6 +77,7 @@ class _Host:
         self._running_command = ""
         self._paused = False
         self.layout_mode = tk.StringVar(master=root, value="standard")
+        self._layout_mode_getter = self.layout_mode.get
         self.profile_color = tk.StringVar(master=root, value="")
         self.show_mode = tk.StringVar(master=root, value="fit")
         self.show_size = tk.StringVar(master=root, value="640x360")

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from pokecon.domain import CommandHistory
-from pokecon.ui.command_panel import CommandPanelMixin
+from pokecon.ui.command_panel import CommandPanel
 from pokecon.ui.history_panel import HistoryPanel
 
 
@@ -48,22 +48,32 @@ class _FakeRunner:
         return self._current
 
 
-class _Host(CommandPanelMixin):
-    """組み立てに要る口だけを持つ器。足りない口は何もしない関数で返す。"""
+class _Host(CommandPanel):
+    """組み立てに要る口だけを持つ器。"""
 
     def __init__(self, window: tk.Toplevel) -> None:
-        self.root: Any = window
+        self._window: Any = window
+        img = tk.PhotoImage(master=window, width=16, height=16)
+        self._runner: Any = _FakeRunner()
+        self.command_history: list[Any] = []
+        self.start_calls: list[str] = []
+        self.stop_calls: list[str] = []
+        self.history_panel: HistoryPanel
+        super().__init__(
+            root_provider=lambda: self._window,
+            runner_provider=lambda: self._runner,
+            open_folder_img_provider=lambda: img,
+            on_refresh_history=lambda: self.history_panel.refresh_history_view(),
+            on_update_history_buttons=lambda: (
+                self.history_panel.update_history_buttons()
+            ),
+        )
         self.tab_command = ttk.Frame(window)
         self.tab_history = ttk.Frame(window)
         self.setting_nb = ttk.Notebook(window)
         self.setting_nb.add(self.tab_command, text="コマンド")
         self.setting_nb.add(self.tab_history, text="履歴")
         self.setting_nb.pack(fill="both", expand=True)
-        self.open_folder_img = tk.PhotoImage(master=window, width=16, height=16)
-        self.runner: Any = _FakeRunner()
-        self.command_history: list[Any] = []
-        self.start_calls: list[str] = []
-        self.stop_calls: list[str] = []
         self.history_panel = HistoryPanel(
             runner_provider=lambda: self.runner,
             history_provider=lambda: self.command_history,
@@ -143,7 +153,6 @@ def host(tk_root: tk.Tk) -> Iterator[_Host]:
         # ダミー関数ではなく、空の実体を渡す。
         h.py_tags = {}
         h.mcu_tags = {}
-        h.command_stats = {}
         h._shown_names = {
             h.py_cb: {"PyCmd": "PyCmd", "PyCmd2": "PyCmd2"},
             h.mcu_cb: {"McuCmd": "McuCmd"},

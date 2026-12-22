@@ -1,6 +1,6 @@
 """RED: the GUI thread must never park forever on the camera-open lock.
 
-``CameraPanelMixin.openCamera()`` runs on the tkinter main thread (Reload
+``CameraPanel.openCamera()`` runs on the tkinter main thread (Reload
 button, camera-name combobox, Camera-ID entry Return/FocusOut -- the binds are
 installed at startup). The background ``CameraOpener`` holds
 ``_camera_open_lock`` across the whole ``cv2.VideoCapture()`` constructor,
@@ -18,7 +18,7 @@ from typing import Any
 
 import pokecon.ui.camera_panel as panel_module
 import pytest
-from pokecon.ui.camera_panel import CameraPanelMixin
+from pokecon.ui.camera_panel import CameraPanel
 
 # A lock held forever is indistinguishable from a driver that never returns,
 # which is exactly the production failure. The holder is a daemon so a RED run
@@ -52,8 +52,8 @@ class _StubCamera:
 
 
 def _bare_panel(camera: Any, cam_id: int = 0) -> Any:
-    """A CameraPanelMixin without Tk: only the attributes openCamera() reads."""
-    panel: Any = object.__new__(CameraPanelMixin)
+    """A CameraPanel without Tk: only the attributes openCamera() reads."""
+    panel: Any = CameraPanel()
     panel.camera = camera
     panel.camera_id = _StubCameraId(cam_id)
     panel.camera_dic = None

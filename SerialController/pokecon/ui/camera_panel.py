@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""camera_panel.py - カメラ枠の組み立てとカメラ操作を受け持つMixin.
-
-PokeControllerApp に混ぜて使う（多重継承）。状態は self 越しに
-触るため、触る属性は下に宣言しておく（mypy のため。値は Window 側が持つ）。
-"""
+"""camera_panel.py - カメラ枠の組み立てとカメラ操作を受け持つ独立パネル."""
 
 from __future__ import annotations
 
@@ -14,6 +10,7 @@ import re
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -23,6 +20,7 @@ from pokecon.domain.camera.device_service import (
     resolve_camera_selection,
 )
 from pokecon.domain.display_mode import (
+    DEFAULT_LAYOUT,
     DEFAULT_SHOW_MODE,
     DEFAULT_SHOW_SIZE,
     SHOW_MODES,
@@ -32,7 +30,6 @@ from pokecon.domain.display_mode import (
 from pokecon.domain.dshow_devices import list_video_input_devices
 from pokecon.ui import WindowUtils
 from pokecon.ui.GuiAssets import CaptureArea
-from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.preview.filter_dialog import open_filter_dialog
 from pokecon.ui.widgets.combo_fit import fit_combo_width
 from pokecon.ui.widgets.tab_fit import TabFit
@@ -74,61 +71,236 @@ def _camera_title(label: str) -> str:
     return re.sub(r"\s*\[[^\]]*\]$", "", label).strip()
 
 
-class CameraPanelMixin:
-    """カメラパネルMixin。単体では使わない。"""
+class CameraPanel:
+    """カメラ・プレビュー・フィルタの独立コンポジション用パネル。"""
 
-    frame_1: Any
-    root: Any
-    settings: Any
-    os_name: str
-    camera: Camera | None
-    camera_dic: dict[int, str] | None
-    camera_keys: dict[int, str]
-    camera_key: Any
-    _camera_labels: list[str]
-    _camera_name_tooltip: Any
-    preview: Any
-    serial: Any
-    camera_lf: Any
-    camera_id_label: Any
-    camera_entry: Any
-    camera_id: Any
-    reloadButton: Any
-    is_show_realtime: Any
-    cb_show_realtime: Any
-    capture_f: Any
-    camera_toolbar: Any
-    camera_notice: Any
-    camera_notice_label: Any
-    camera_notice_button: Any
-    tab_camera: Any
-    tab_audio: Any
-    setting_nb: Any
-    captureButton: Any
-    open_folder_img: Any
-    OpencaptureButton: Any
-    fps: Any
-    show_size: Any
-    show_mode: Any
-    filt_enabled: Any
-    filt_check: Any
-    filt_setting_button: Any
-    renderer: Any
-    _filt_params: dict[str, Any]
-    _camera_open_lock: Any
-    _camera_open_seq: int
-    camera_name_l: Any
-    camera_name_fromDLL: Any
-    Camera_Name: Any
-    Command_nb: Any
-    layout_mode: Any
-    applyProfileColor: Any
-    _on_setting_changed: Any
-    _apply_content_minsize: Any
-    _apply_layout: Any
+    def __init__(
+        self,
+        *,
+        root_provider: Callable[[], Any] = lambda: None,
+        frame_provider: Callable[[], Any] = lambda: None,
+        preview_area_provider: Callable[[], Any] = lambda: None,
+        settings_provider: Callable[[], Any] = lambda: None,
+        serial_provider: Callable[[], Any] = lambda: None,
+        inbox_provider: Callable[[], Any] = lambda: None,
+        setting_nb_provider: Callable[[], Any] = lambda: None,
+        tab_audio_provider: Callable[[], Any] = lambda: None,
+        tabs_scroll_provider: Callable[[], Any] = lambda: None,
+        layout_mode_getter: Callable[[], str] = lambda: DEFAULT_LAYOUT,
+        os_name: str = "Windows",
+        is_closing: Callable[[], bool] = lambda: False,
+        status_camera_setter: Callable[[str], Any] = lambda _text: None,
+        on_setting_changed: Callable[[], Any] = lambda: None,
+        on_apply_profile_color: Callable[[str], Any] = lambda _color: None,
+        on_apply_layout: Callable[[], Any] = lambda: None,
+        on_apply_content_minsize: Callable[[], Any] = lambda: None,
+    ) -> None:
+        self._root_provider = root_provider
+        self._frame_provider = frame_provider
+        self._preview_area_provider = preview_area_provider
+        self._settings_provider = settings_provider
+        self._serial_provider = serial_provider
+        self._inbox_provider = inbox_provider
+        self._setting_nb_provider = setting_nb_provider
+        self._tab_audio_provider = tab_audio_provider
+        self._tabs_scroll_provider = tabs_scroll_provider
+        self._layout_mode_getter = layout_mode_getter
+        self.os_name = os_name
+        self._is_closing_cb = is_closing
+        self._status_camera_setter = status_camera_setter
+        self._on_setting_changed_cb = on_setting_changed
+        self._on_apply_profile_color_cb = on_apply_profile_color
+        self._on_apply_layout_cb = on_apply_layout
+        self._on_apply_content_minsize_cb = on_apply_content_minsize
 
-    def _build_camera_frame(self) -> None:
-        parent = getattr(self, "preview_area", None)
+        self.camera: Camera | None = None
+        self.camera_dic: dict[int, str] | None = None
+        self.camera_keys: dict[int, str] = {}
+        self.camera_key: Any = None
+        self._camera_labels: list[str] = []
+        self._camera_name_tooltip: Any = None
+        self.preview: Any = None
+        self.camera_lf: Any = None
+        self.camera_id_label: Any = None
+        self.camera_entry: Any = None
+        self.camera_id: Any = None
+        self.reloadButton: Any = None
+        self.is_show_realtime: Any = None
+        self.is_show_realtime_view: Any = None
+        self.cb_show_realtime: Any = None
+        self.capture_f: Any = None
+        self.camera_toolbar: Any = None
+        self.camera_notice: Any = None
+        self.camera_notice_label: Any = None
+        self.camera_notice_button: Any = None
+        self.camera_empty: Any = None
+        self.camera_empty_title: Any = None
+        self.camera_empty_hint: Any = None
+        self.camera_empty_button: Any = None
+        self.tab_camera: Any = None
+        self.camera_tab_frame: Any = None
+        self.captureButton: Any = None
+        self.open_folder_img: Any = None
+        self.OpencaptureButton: Any = None
+        self.fps: Any = None
+        self.show_size: Any = None
+        self.show_mode: Any = None
+        self.filt_enabled: Any = None
+        self.filt_indicator: Any = None
+        self.filt_check: Any = None
+        self.filt_setting_button: Any = None
+        self.renderer: Any = None
+        self._filt_params: dict[str, Any] = {
+            "gamma": 1.0,
+            "contrast": 0.0,
+            "brightness": 0,
+            "saturation": 1.0,
+            "hue_shift": 0,
+            "lower": [0, 0, 0],
+            "upper": [179, 255, 255],
+            "mode": "gray_out",
+        }
+        self._camera_open_lock = threading.Lock()
+        self._camera_open_seq = 0
+        self._camera_disabled = False
+        self._camera_failed = False
+        self._camera_entry_bound = False
+        self.camera_name_l: Any = None
+        self.camera_name_fromDLL: Any = None
+        self.Camera_Name: Any = None
+        self._camera_tab_fit: Any = None
+        self._tooltips: list[Tooltip] = []
+
+    @property
+    def root(self) -> Any:
+        return self._root_provider()
+
+    @property
+    def frame_1(self) -> Any:
+        return self._frame_provider()
+
+    @property
+    def preview_area(self) -> Any:
+        return self._preview_area_provider()
+
+    @property
+    def settings(self) -> Any:
+        return self._settings_provider()
+
+    @property
+    def serial(self) -> Any:
+        return self._serial_provider()
+
+    @property
+    def inbox(self) -> Any:
+        return self._inbox_provider()
+
+    @property
+    def setting_nb(self) -> Any:
+        return self._setting_nb_provider()
+
+    @property
+    def tab_audio(self) -> Any:
+        return self._tab_audio_provider()
+
+    def _on_setting_changed(self, *event: Any) -> None:
+        self._on_setting_changed_cb()
+
+    def applyProfileColor(self, color: str) -> None:
+        self._on_apply_profile_color_cb(color)
+
+    def _apply_layout(self) -> None:
+        self._on_apply_layout_cb()
+
+    def _apply_content_minsize(self) -> None:
+        self._on_apply_content_minsize_cb()
+
+    def build_frame(self, parent: Any = None) -> None:
+        """カメラ枠を組み立ててツールチップを付与する。"""
+        self._build_camera_frame(parent)
+        self._attach_tooltips(
+            (
+                (
+                    self.cb_show_realtime,
+                    "切るとプレビューの更新を止める（カメラの取り込みは続く）",
+                ),
+                (self.captureButton, "今の画面を画像で保存する"),
+                (self.OpencaptureButton, "キャプチャの保存先を開く"),
+            )
+        )
+
+    def build_tab(
+        self, setting_nb: Any = None, before_tab: Any = None, *, viewport: Any = None
+    ) -> None:
+        """カメラタブを組み立ててツールチップを付与する。"""
+        self._build_camera_tab(setting_nb, before_tab, viewport=viewport)
+        self._attach_tooltips(
+            (
+                (self.reloadButton, "カメラの接続をやり直す"),
+                (self.filt_check, "プレビューの見た目にだけフィルタをかける"),
+                (self.filt_setting_button, "色補正・色抽出の設定を開く"),
+            )
+        )
+
+    def _attach_tooltips(self, items: tuple[tuple[Any, str], ...]) -> None:
+        for widget, text in items:
+            if widget is not None:
+                self._tooltips.append(Tooltip(widget, text))
+
+    def apply_settings(self, settings: Any) -> None:
+        """設定ファイルの値をカメラ・プレビュー・フィルタ各変数へ流し込む。"""
+        self.is_show_realtime.set(settings.is_show_realtime.get())
+        self.fps.set(str(settings.fps.get()))
+        self.show_size.set(settings.show_size.get())
+        self.show_mode.set(settings.show_mode.get())
+        self.renderer.set(settings.renderer.get())
+        self.camera_id.set(settings.camera_id.get())
+        self.camera_key.set(settings.camera_key.get())
+        self.camera_lf.is_use_left_stick_mouse.set(
+            settings.is_use_left_stick_mouse.get()
+        )
+        self.camera_lf.is_use_right_stick_mouse.set(
+            settings.is_use_right_stick_mouse.get()
+        )
+        self._applyFilterSettings()
+
+    def collect_settings(self, settings: Any) -> None:
+        """カメラ・プレビュー・フィルタ各変数を設定オブジェクトへ書き戻す。"""
+        settings.is_show_realtime.set(self.is_show_realtime.get())
+        settings.is_use_left_stick_mouse.set(
+            self.camera_lf.is_use_left_stick_mouse.get()
+        )
+        settings.is_use_right_stick_mouse.set(
+            self.camera_lf.is_use_right_stick_mouse.get()
+        )
+        settings.fps.set(self._current_fps())
+        settings.show_size.set(self.show_size.get())
+        settings.show_mode.set(self.show_mode.get())
+        settings.renderer.set(self.renderer.get())
+        settings.camera_id.set(self._cameraIdOrNone() or 0)
+        settings.camera_key.set(self.camera_key.get())
+        filt = self._filt_params
+        settings.filt_gamma.set(float(filt["gamma"]))
+        settings.filt_contrast.set(float(filt["contrast"]))
+        settings.filt_brightness.set(int(filt["brightness"]))
+        settings.filt_saturation.set(float(filt["saturation"]))
+        settings.filt_hue_shift.set(int(filt["hue_shift"]))
+        settings.filt_lower_h.set(int(filt["lower"][0]))
+        settings.filt_lower_s.set(int(filt["lower"][1]))
+        settings.filt_lower_v.set(int(filt["lower"][2]))
+        settings.filt_upper_h.set(int(filt["upper"][0]))
+        settings.filt_upper_s.set(int(filt["upper"][1]))
+        settings.filt_upper_v.set(int(filt["upper"][2]))
+        settings.filt_mode.set(str(filt["mode"]))
+
+    def close(self) -> None:
+        """開いているカメラを破棄する。"""
+        if self.camera is not None:
+            self.camera.destroy()
+
+    def _build_camera_frame(self, parent: Any = None) -> None:
+        if parent is None:
+            parent = self.preview_area
         if not isinstance(parent, tk.Misc):
             parent = self.frame_1
         self.camera_lf = CameraLabelframe(parent)
@@ -209,6 +381,7 @@ class CameraPanelMixin:
         # カメラの選択の値。選ぶ部品はカメラタブに置く（_build_camera_tab）。
         self.camera_name_fromDLL = tk.StringVar()
         self.camera_id = tk.IntVar()
+        self.camera_key = tk.StringVar()
 
         # FPS と描画方式の値。選ぶ画面は表示設定ダイアログ、反映は
         # applyDisplaySettings 経由の applyFps / applyRenderer。
@@ -236,14 +409,18 @@ class CameraPanelMixin:
         self.camera_lf.config(height=200, text="カメラ", width=200)
         # 置き場所は仕切り（ui/pane_layout.py）が決める。ここでは grid しない。
 
-    def _build_camera_tab(self) -> None:
+    def _build_camera_tab(
+        self, setting_nb: Any = None, before_tab: Any = None, *, viewport: Any = None
+    ) -> None:
         """カメラタブ。カメラの選択と表示フィルタを置く。
 
         取り込み機器の設定（カメラ・オーディオ）を隣に並べるため、
         オーディオタブの前へ入れる。setting_nb ができた後に呼ぶ。
         """
-        self.tab_camera = ttk.Frame(self.setting_nb)
-        self.setting_nb.insert(self.tab_audio, self.tab_camera, text="カメラ")
+        nb = setting_nb if setting_nb is not None else self.setting_nb
+        anchor = before_tab if before_tab is not None else self.tab_audio
+        self.tab_camera = ttk.Frame(nb)
+        nb.insert(anchor, self.tab_camera, text="カメラ")
         frame = ttk.Frame(self.tab_camera, padding=(6, 4))
         self.camera_tab_frame = frame
         frame.columnconfigure(0, weight=1)
@@ -294,7 +471,9 @@ class CameraPanelMixin:
         self.filt_setting_button.config(text="調整...", command=self.openFilterDialog)
         self.filt_setting_button.pack(side="left", padx=(8, 0))
         self._camera_tab_fit = TabFit(
-            self.tab_camera, frame, getattr(self, "tabs_scroll", None)
+            self.tab_camera,
+            frame,
+            viewport if viewport is not None else self._tabs_scroll_provider(),
         )
 
     def selectCameraTab(self) -> None:
@@ -452,6 +631,7 @@ class CameraPanelMixin:
                 )
                 notice.pack(side="left", padx=(12, 0))
             text = "カメラ: 開けません"
+        self._status_camera_setter(text)
         if status is not None:
             status.set(text)
 
@@ -622,7 +802,7 @@ class CameraPanelMixin:
 
     def _on_camera_opened(self, cam_id: int, seq: int, camera: Any, ok: bool) -> None:
         """裏開きの結果受け（GUI スレッド）。古ければ捨てる。"""
-        if getattr(self, "_closing", False):
+        if self._is_closing_cb():
             try:
                 camera.destroy()
             except Exception:
@@ -965,7 +1145,7 @@ class CameraPanelMixin:
         解釈し直すと、コンパクト時の要求と食い違う。
         """
         return layout_plan(
-            self.layout_mode.get(), self.show_mode.get(), self.show_size.get()
+            self._layout_mode_getter(), self.show_mode.get(), self.show_size.get()
         ).preview
 
     def _apply_preview_layout(self) -> None:
@@ -1060,14 +1240,3 @@ class CameraPanelMixin:
         WindowUtils.openDirectory(
             os.path.join(WindowUtils.APP_DIR, "Captures"), self.os_name
         )
-
-    def OpenCommandDir(self) -> None:
-        if self.Command_nb.index("current") == 0:
-            directory = os.path.join(WindowUtils.APP_DIR, "Commands", "PythonCommands")
-        else:
-            directory = os.path.join(WindowUtils.APP_DIR, "Commands", "McuCommands")
-        WindowUtils.openDirectory(directory, self.os_name)
-
-
-class CameraPanel(PanelHostProxy, CameraPanelMixin):
-    """カメラ・プレビュー・フィルタのコンポジション用パネル。"""

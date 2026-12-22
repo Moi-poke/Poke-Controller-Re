@@ -23,10 +23,10 @@ def test_menubar_view_menu_has_size_presets() -> None:
 
 def test_the_preview_size_combobox_is_gone_from_the_camera_panel() -> None:
     """表示サイズ欄はダイアログへ移し、コンボボックスと確認ダイアログは無い。"""
-    from pokecon.ui.camera_panel import CameraPanelMixin
+    from pokecon.ui.camera_panel import CameraPanel
 
-    assert hasattr(CameraPanelMixin, "applyDisplaySettings")
-    assert not hasattr(CameraPanelMixin, "applyWindowSize"), (
+    assert hasattr(CameraPanel, "applyDisplaySettings")
+    assert not hasattr(CameraPanel, "applyWindowSize"), (
         "コンボボックス前提の applyWindowSize が残っている"
     )
     src = Path("SerialController/pokecon/ui/camera_panel.py").read_text(
@@ -79,8 +79,13 @@ def test_the_display_settings_dialog_offers_two_modes_and_one_size_picker() -> N
 def test_window_moves_the_show_mode_between_the_setting_and_the_panel() -> None:
     """読込・保存の両方で show_mode を設定ファイルへ往復させる（片道だと残る）。"""
     window = Path("SerialController/pokecon/app/Window.py").read_text(encoding="utf-8")
-    assert "self.show_mode.set(self.settings.show_mode.get())" in window
-    assert "self.settings.show_mode.set(self.show_mode.get())" in window
+    camera_panel = Path("SerialController/pokecon/ui/camera_panel.py").read_text(
+        encoding="utf-8"
+    )
+    assert "self.camera_panel.apply_settings(self.settings)" in window
+    assert "self.camera_panel.collect_settings(self.settings)" in window
+    assert "self.show_mode.set(settings.show_mode.get())" in camera_panel
+    assert "settings.show_mode.set(self.show_mode.get())" in camera_panel
     # 消したコンボボックス経路は残さない
     assert "show_size_cb" not in window
     assert "show_size_tmp" not in window
@@ -138,7 +143,7 @@ def test_window_puts_the_three_areas_on_draggable_panes() -> None:
     for area in (
         '"preview": self.preview_area',
         '"tabs": self.tabs_scroll',
-        '"log": self.log_area',
+        '"log": log_area',
     ):
         assert area in src
     assert "self.frame_1.rowconfigure(1, weight=1)" not in src

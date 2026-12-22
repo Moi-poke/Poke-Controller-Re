@@ -2,16 +2,17 @@
 # -*- coding: utf-8 -*-
 """command_panel.py - コマンド枠の組み立てと選択・実行の画面側。
 
-PokeControllerApp に混ぜて使う（多重継承）。選ぶこと（一覧・
-絞り込み・生成）と見た目の反映だけを持ち、開始・停止の手順そのものは
-services.CommandRunner が持つ。
+選ぶこと（一覧・絞り込み・生成）と見た目の反映だけを持ち、開始・停止の
+手順そのものは services.CommandRunner が持つ。
 """
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 import tkinter.ttk as ttk
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 from Commands import McuCommandBase, PythonCommandBase
@@ -19,74 +20,225 @@ from loguru import logger
 from pokecon.domain import CommandHistory, CommandStats, CommandTags, Utility as util
 from pokecon.domain.CommandLoader import CommandLoader
 from pokecon.domain.CommandTags import TAG_ALL
-from pokecon.runtime.command_runner import CommandRunner
-from pokecon.runtime.serial_service import SerialService
 from pokecon.ui import CommandPalette, TagEditor, WindowUtils, input_dialog
 from pokecon.ui.GuiAssets import CaptureAreaProxy
-from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.widgets.tab_fit import TabFit
+from pokecon.ui.widgets.tooltip import Tooltip
 
 
-class CommandPanelMixin:
-    """コマンドパネルMixin。単体では使わない。"""
+class CommandPanel:
+    """コマンド一覧・実行制御の独立コンポジション用パネル。"""
 
-    frame_1: Any
-    tab_command: Any
-    root: Any
-    settings: Any
-    serial: SerialService
-    runner: CommandRunner
-    command_stats: dict[str, dict]
-    py_loader: Any
-    mcu_loader: Any
-    py_classes: list[type]
-    mcu_classes: list[type]
-    py_map: dict[str, type]
-    mcu_map: dict[str, type]
-    py_tags: dict[str, list[str]]
-    mcu_tags: dict[str, list[str]]
-    py_all_names: list[str]
-    mcu_all_names: list[str]
-    _shown_names: dict[Any, dict[str, str]]
-    _tag_editor: Any
-    _palette: Any
-    cur_command: Any
-    py_cur_command: Any
-    mcu_cur_command: Any
-    camera: Any
-    preview: Any
-    audio_service: Any
-    _running_command: str
-    _paused: bool
-    open_folder_img: Any
-    command_lf: Any
-    Commands_f: Any
-    Commands_2_f: Any
-    Command_nb: Any
-    py_name: Any
-    py_cb: Any
-    mcu_name: Any
-    mcu_cb: Any
-    filter_f: Any
-    search_name: Any
-    search_entry: Any
-    tag_name: Any
-    tag_cb: Any
-    tagEditButton: Any
-    OpenCommandDirButton: Any
-    reloadCommandButton: Any
-    startButton: Any
-    pauseButton: Any
-    com_port: Any
-    com_port_name: Any
-    OpenCommandDir: Any
-    refresh_history_view: Any
-    update_history_buttons: Any
-    _currentBaudRate: Any
-    _on_setting_changed: Any
-    _update_title: Any
+    def __init__(
+        self,
+        *,
+        root_provider: Callable[[], Any] = lambda: None,
+        serial_provider: Callable[[], Any] = lambda: None,
+        runner_provider: Callable[[], Any] = lambda: None,
+        settings_provider: Callable[[], Any] = lambda: None,
+        camera_provider: Callable[[], Any] = lambda: None,
+        preview_provider: Callable[[], Any] = lambda: None,
+        audio_service_provider: Callable[[], Any] = lambda: None,
+        inbox_provider: Callable[[], Any] = lambda: None,
+        command_stats_provider: Callable[[], dict[str, dict]] = dict,
+        open_folder_img_provider: Callable[[], Any] = lambda: None,
+        tabs_scroll_provider: Callable[[], Any] = lambda: None,
+        com_port_provider: Callable[[], Any] = lambda: None,
+        com_port_name_provider: Callable[[], Any] = lambda: None,
+        current_baud_rate: Callable[[], int] = lambda: 0,
+        os_name: str = "Windows",
+        on_setting_changed: Callable[[], Any] = lambda: None,
+        on_update_title: Callable[[], Any] = lambda: None,
+        on_refresh_history: Callable[[], Any] = lambda: None,
+        on_update_history_buttons: Callable[[], Any] = lambda: None,
+        on_refresh_connection_controls: Callable[[], Any] = lambda: None,
+        on_running_state_changed: Callable[[str, bool], Any] = lambda _c, _p: None,
+    ) -> None:
+        self._root_provider = root_provider
+        self._serial_provider = serial_provider
+        self._runner_provider = runner_provider
+        self._settings_provider = settings_provider
+        self._camera_provider = camera_provider
+        self._preview_provider = preview_provider
+        self._audio_service_provider = audio_service_provider
+        self._inbox_provider = inbox_provider
+        self._command_stats_provider = command_stats_provider
+        self._open_folder_img_provider = open_folder_img_provider
+        self._tabs_scroll_provider = tabs_scroll_provider
+        self._com_port_provider = com_port_provider
+        self._com_port_name_provider = com_port_name_provider
+        self._current_baud_rate_cb = current_baud_rate
+        self.os_name = os_name
+        self._on_setting_changed_cb = on_setting_changed
+        self._on_update_title_cb = on_update_title
+        self._on_refresh_history_cb = on_refresh_history
+        self._on_update_history_buttons_cb = on_update_history_buttons
+        self._on_refresh_connection_controls_cb = on_refresh_connection_controls
+        self._on_running_state_changed_cb = on_running_state_changed
 
-    def _build_command_frame(self) -> None:
+        self.py_loader: Any = None
+        self.mcu_loader: Any = None
+        self.py_classes: list[type] = []
+        self.mcu_classes: list[type] = []
+        self.py_map: dict[str, type] = {}
+        self.mcu_map: dict[str, type] = {}
+        self.py_tags: dict[str, list[str]] = {}
+        self.mcu_tags: dict[str, list[str]] = {}
+        self.py_all_names: list[str] = []
+        self.mcu_all_names: list[str] = []
+        self._shown_names: dict[Any, dict[str, str]] = {}
+        self._tag_editor: Any = None
+        self._palette: Any = None
+        self.cur_command: Any = None
+        self.py_cur_command: Any = None
+        self.mcu_cur_command: Any = None
+        self._running_command: str = ""
+        self._paused: bool = False
+
+        self.tab_command: Any = None
+        self.command_lf: Any = None
+        self.Commands_f: Any = None
+        self.Commands_2_f: Any = None
+        self.Command_nb: Any = None
+        self.py_name: Any = None
+        self.py_cb: Any = None
+        self.mcu_name: Any = None
+        self.mcu_cb: Any = None
+        self.filter_f: Any = None
+        self.filter_row: Any = None
+        self.search_name: Any = None
+        self.search_entry: Any = None
+        self.search_hint: Any = None
+        self.tag_name: Any = None
+        self.tag_cb: Any = None
+        self.tagEditButton: Any = None
+        self.OpenCommandDirButton: Any = None
+        self.reloadCommandButton: Any = None
+        self.startButton: Any = None
+        self.pauseButton: Any = None
+        self._command_tab_fit: Any = None
+        self._tooltips: list[Tooltip] = []
+
+    @property
+    def root(self) -> Any:
+        return self._root_provider()
+
+    @property
+    def serial(self) -> Any:
+        return self._serial_provider()
+
+    @property
+    def runner(self) -> Any:
+        return self._runner_provider()
+
+    @property
+    def settings(self) -> Any:
+        return self._settings_provider()
+
+    @property
+    def camera(self) -> Any:
+        return self._camera_provider()
+
+    @property
+    def preview(self) -> Any:
+        return self._preview_provider()
+
+    @property
+    def audio_service(self) -> Any:
+        return self._audio_service_provider()
+
+    @property
+    def inbox(self) -> Any:
+        return self._inbox_provider()
+
+    @property
+    def command_stats(self) -> dict[str, dict]:
+        return self._command_stats_provider()
+
+    @property
+    def open_folder_img(self) -> Any:
+        return self._open_folder_img_provider()
+
+    @property
+    def com_port(self) -> Any:
+        return self._com_port_provider()
+
+    @property
+    def com_port_name(self) -> Any:
+        return self._com_port_name_provider()
+
+    def _currentBaudRate(self) -> int:
+        return int(self._current_baud_rate_cb())
+
+    def _on_setting_changed(self, *event: Any) -> None:
+        self._on_setting_changed_cb()
+
+    def _update_title(self) -> None:
+        self._on_update_title_cb()
+
+    def refresh_history_view(self) -> None:
+        self._on_refresh_history_cb()
+
+    def update_history_buttons(self) -> None:
+        self._on_update_history_buttons_cb()
+
+    def build(self, tab_command: Any, *, viewport: Any = None) -> None:
+        """コマンドタブを組み立ててツールチップを付与する。"""
+        self._build_command_frame(tab_command, viewport=viewport)
+        self._tooltips = [
+            Tooltip(widget, text)
+            for widget, text in (
+                (self.startButton, "コマンドを開始 / 停止 (F6 / Esc)"),
+                (self.pauseButton, "コマンドを一時停止 / 再開 (F7)"),
+                (self.reloadCommandButton, "コマンド一覧を最新にする (F5)"),
+                (self.search_entry, "コマンド名で絞り込む (Esc で解除)"),
+                (self.tagEditButton, "選択中のコマンドにタグを付ける"),
+                (self.OpenCommandDirButton, "コマンドのフォルダを開く"),
+            )
+            if widget is not None
+        ]
+
+    def bind_keys(self) -> None:
+        """グローバルショートカットキーを束縛する。"""
+        self._bind_keys()
+
+    def selected_command_name(self) -> str:
+        """現在タブで選択中の素のコマンド名を返す。"""
+        try:
+            nb = self.Command_nb
+            if nb is None:
+                return ""
+            idx = int(nb.index(nb.select()))
+            combo = self.py_cb if idx == 0 else self.mcu_cb
+            return str(self._selectedName(combo) or "")
+        except (AttributeError, tk.TclError, TypeError, ValueError):
+            return ""
+
+    def OpenCommandDir(self) -> None:
+        """現在のコマンドタブに対応するフォルダを開く。"""
+        if self.Command_nb is not None and self.Command_nb.index("current") == 0:
+            directory = os.path.join(WindowUtils.APP_DIR, "Commands", "PythonCommands")
+        else:
+            directory = os.path.join(WindowUtils.APP_DIR, "Commands", "McuCommands")
+        WindowUtils.openDirectory(directory, self.os_name)
+
+    def close(self) -> None:
+        """開いている補助窓（パレット・タグ編集）を片付ける。"""
+        for attr in ("_palette", "_tag_editor"):
+            win = getattr(self, attr, None)
+            if win is None:
+                continue
+            try:
+                win.destroy()
+            except Exception:
+                pass
+            setattr(self, attr, None)
+
+    def _build_command_frame(
+        self, tab_command: Any = None, *, viewport: Any = None
+    ) -> None:
+        if tab_command is not None:
+            self.tab_command = tab_command
         self.command_lf = ttk.Frame(self.tab_command, padding=(6, 4))
         self.Commands_f = ttk.Frame(self.command_lf)
         self.Commands_2_f = ttk.Frame(self.command_lf)
@@ -207,7 +359,9 @@ class CommandPanelMixin:
         self.Commands_f.pack(fill="x", padx="2", pady=(5, 0), side="top")
         self.Commands_2_f.pack(padx=2, pady=(0, 5), anchor=tk.E, side="top")
         self._command_tab_fit = TabFit(
-            self.tab_command, self.command_lf, getattr(self, "tabs_scroll", None)
+            self.tab_command,
+            self.command_lf,
+            viewport if viewport is not None else self._tabs_scroll_provider(),
         )
 
     def _bind_keys(self) -> None:
@@ -604,8 +758,7 @@ class CommandPanelMixin:
                 # 回す（CaptureAreaProxy）。
                 gui = self.preview
                 if gui is not None:
-                    # inbox は Window が作る（mixin の宿主なので mypy からは見えない）。
-                    gui = CaptureAreaProxy(self.root, gui, getattr(self, "inbox", None))
+                    gui = CaptureAreaProxy(self.root, gui, self.inbox)
                 if WindowUtils.acceptsGuiArg(cmd_class):
                     command = cmd_class(self.camera, gui)
                 else:
@@ -736,13 +889,9 @@ class CommandPanelMixin:
             self.pauseButton["state"] = "disabled"
             self._paused = False
             self._running_command = ""
-        # 履歴タブの実行・停止も同じ状態に合わせる。running→stopping は
-        # 一覧の作り直しの合図が来ないため、ここで見直さないと停止が
-        # 押せたまま残る。
+        self._on_running_state_changed_cb(self._running_command, self._paused)
         self.update_history_buttons()
-        refresh_connection = getattr(self, "_refresh_connection_controls", None)
-        if callable(refresh_connection):
-            refresh_connection()
+        self._on_refresh_connection_controls_cb()
         self._update_title()
 
     def _refresh_after_run(self) -> None:
@@ -889,6 +1038,7 @@ class CommandPanelMixin:
         """一時停止ボタンの表示と題名を、命令の状態へ揃える。"""
         self.pauseButton["text"] = "再開" if paused else "一時停止"
         self._paused = paused
+        self._on_running_state_changed_cb(self._running_command, self._paused)
         self._update_title()
 
     def set_running_paused(self, paused: bool) -> None:
@@ -945,7 +1095,3 @@ class CommandPanelMixin:
     def PauseCommandWithF7(self, *event: Any) -> None:
         if self.runner.state == "running":
             self.togglePause()
-
-
-class CommandPanel(PanelHostProxy, CommandPanelMixin):
-    """コマンド一覧・実行制御のコンポジション用パネル。"""

@@ -10,25 +10,22 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.ttk as ttk
 from collections.abc import Iterator
-from typing import Any
 
 import pytest
-from pokecon.ui.command_panel import CommandPanelMixin
+from pokecon.ui.command_panel import CommandPanel
 
 
-class _Host(CommandPanelMixin):
-    """組み立てに要る口だけを持つ偽物。処理の入口は何もしない関数で返す。"""
+class _Host(CommandPanel):
+    """組み立てに要る口だけを持つ偽物。"""
 
     def __init__(self, window: tk.Toplevel) -> None:
-        self.root = window
+        img = tk.PhotoImage(master=window, width=16, height=16)
+        super().__init__(
+            root_provider=lambda: window,
+            open_folder_img_provider=lambda: img,
+        )
         self.tab_command = ttk.Frame(window)
         self.tab_command.pack(fill="both", expand=True)
-        self.open_folder_img = tk.PhotoImage(master=window, width=16, height=16)
-
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return lambda *args, **kwargs: None
 
 
 @pytest.fixture

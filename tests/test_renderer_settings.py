@@ -36,7 +36,7 @@ from gdi_source_readers import (
     module_tree,
 )
 from pokecon.app import Settings
-from pokecon.ui.camera_panel import CameraPanelMixin
+from pokecon.ui.camera_panel import CameraPanel
 from pytest import CaptureFixture, MonkeyPatch
 
 SETTINGS_SOURCE = SERIAL_CONTROLLER / "pokecon" / "app" / "Settings.py"
@@ -222,26 +222,27 @@ def test_show_mode_mirror_is_seeded_from_the_general_setting_section() -> None:
 
 
 def test_init_state_declares_the_renderer_stringvar() -> None:
-    # Given / When
-    state = class_method(
-        class_node(module_tree(WINDOW_SOURCE), "PokeControllerApp"), "_init_state"
+    # Given / When: renderer の画面変数は CameraPanel._build_camera_frame が 1 つだけ用意する
+    build = class_method(
+        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanel"),
+        "_build_camera_frame",
     )
-    mirrors = _self_attr_assignments(state, "renderer")
+    mirrors = _self_attr_assignments(build, "renderer")
 
-    # Then: 画面側の変数は _init_state が 1 つだけ用意する
+    # Then
     assert len(mirrors) == 1, f"renderer 変数の定義が {len(mirrors)} 個（1 個だけ）"
     value = mirrors[0].value
     assert isinstance(value, ast.Call) and dotted_name(value.func) == "tk.StringVar"
 
 
 def test_apply_settings_shows_the_loaded_renderer_before_settings_are_ready() -> None:
-    # Given / When
+    # Given / When: Window._apply_settings_to_widgets が camera_panel.apply_settings を呼んだ後に _settings_ready を立てる
     app = class_node(module_tree(WINDOW_SOURCE), "PokeControllerApp")
     apply_settings = class_method(app, "_apply_settings_to_widgets")
     seeds = [
         call
         for call in _calls(apply_settings)
-        if dotted_name(call.func) == "self.renderer.set"
+        if dotted_name(call.func) == "self.camera_panel.apply_settings"
     ]
     readies = [
         child
@@ -252,17 +253,29 @@ def test_apply_settings_shows_the_loaded_renderer_before_settings_are_ready() ->
         )
     ]
 
-    # Then: 変数を流し込んでから保存可能にする。選ぶ画面は表示設定ダイアログで、
-    #       開くたびにこの変数を読む（tests/test_display_settings_contract.py）。
-    assert len(seeds) == 1, f"renderer の流し込みが {len(seeds)} 箇所（1 箇所）"
+    # Then
+    assert len(seeds) == 1, (
+        f"camera_panel.apply_settings の呼び出しが {len(seeds)} 箇所"
+    )
     assert len(readies) == 1, "_settings_ready の代入が 1 箇所"
     assert seeds[0].lineno < readies[0].lineno
+    panel_apply = class_method(
+        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanel"), "apply_settings"
+    )
+    renderer_sets = [
+        call
+        for call in _calls(panel_apply)
+        if dotted_name(call.func) == "self.renderer.set"
+    ]
+    assert len(renderer_sets) == 1, (
+        "CameraPanel.apply_settings 内の renderer.set が 1 箇所"
+    )
 
 
 def test_the_camera_row_no_longer_carries_fps_or_renderer_comboboxes() -> None:
     # Given / When
     build = class_method(
-        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanelMixin"),
+        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanel"),
         "_build_camera_frame",
     )
 
@@ -274,31 +287,39 @@ def test_the_camera_row_no_longer_carries_fps_or_renderer_comboboxes() -> None:
 
 
 def test_the_save_funnel_is_the_only_writer_of_the_renderer_mirror() -> None:
-    # Given / When
+    # Given / When: Window._save_settings が camera_panel.collect_settings を呼び、
+    # renderer への書き込みは CameraPanel.collect_settings の 1 箇所に集約される。
     app = class_node(module_tree(WINDOW_SOURCE), "PokeControllerApp")
+    save_fn = class_method(app, "_save_settings")
+    collect_calls = [
+        call
+        for call in _calls(save_fn)
+        if dotted_name(call.func) == "self.camera_panel.collect_settings"
+    ]
+    saves = [
+        call
+        for call in _calls(save_fn)
+        if dotted_name(call.func) == "self.settings.save"
+    ]
+    assert len(collect_calls) == 1
+    assert saves and collect_calls[0].lineno < saves[0].lineno
+    panel = class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanel")
     writers = [
         call
-        for call in _calls(app)
-        if dotted_name(call.func) == "self.settings.renderer.set"
+        for call in _calls(panel)
+        if dotted_name(call.func) == "settings.renderer.set"
     ]
-
-    # Then: 保存の入口は _save_settings 1 箇所だけで、そこが save() を呼ぶ
     assert len(writers) == 1, (
         f"renderer への書き込みが {len(writers)} 箇所（1 箇所に集約）"
     )
-    owner = enclosing_function(app, writers[0])
-    assert owner is not None and owner.name == "_save_settings"
-    saves = [
-        call for call in _calls(owner) if dotted_name(call.func) == "self.settings.save"
-    ]
-    assert saves, "_save_settings が settings.save() を呼んでいない"
-    assert writers[0].lineno < saves[0].lineno
+    owner = enclosing_function(panel, writers[0])
+    assert owner is not None and owner.name == "collect_settings"
 
 
 def test_build_preview_forwards_the_sanitized_renderer_from_settings() -> None:
     # Given / When
     preview = class_method(
-        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanelMixin"),
+        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanel"),
         "_build_preview",
     )
     areas = [
@@ -325,18 +346,20 @@ def test_build_preview_forwards_the_sanitized_renderer_from_settings() -> None:
 
 def _apply_target(renderer_value: str) -> tuple[Any, _Var, list[None]]:
     """Tk を持たない適用先。画面の変数、設定のミラー、変更通知の記録だけ。"""
-    panel: Any = object.__new__(CameraPanelMixin)
-    panel.renderer = _Var(renderer_value)
     mirror = _Var()
-    panel.settings = SimpleNamespace(renderer=mirror)
+    settings = SimpleNamespace(renderer=mirror)
     changes: list[None] = []
-    panel._on_setting_changed = lambda *event: changes.append(None)
+    panel: Any = CameraPanel(
+        settings_provider=lambda: settings,
+        on_setting_changed=lambda: changes.append(None),
+    )
+    panel.renderer = _Var(renderer_value)
     return panel, mirror, changes
 
 
 def _mixin_method(name: str) -> ast.FunctionDef:
     return class_method(
-        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanelMixin"), name
+        class_node(module_tree(CAMERA_PANEL_SOURCE), "CameraPanel"), name
     )
 
 

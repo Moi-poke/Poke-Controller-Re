@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from pokecon.ui import WindowUtils
-from pokecon.ui.camera_panel import CameraPanelMixin
+from pokecon.ui.camera_panel import CameraPanel
 from pokecon.ui.display_settings import DisplaySettingsDialog
 
 
@@ -96,7 +96,7 @@ class _Var:
 class _Panel:
     """applyDisplaySettings が触る口だけを持つ偽物。"""
 
-    applyDisplaySettings = CameraPanelMixin.applyDisplaySettings
+    applyDisplaySettings = CameraPanel.applyDisplaySettings
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -158,8 +158,8 @@ class _Widget:
 
 
 class _NamePanel:
-    _setup_camera_name = CameraPanelMixin._setup_camera_name
-    _bindCameraEntry = CameraPanelMixin._bindCameraEntry
+    _setup_camera_name = CameraPanel._setup_camera_name
+    _bindCameraEntry = CameraPanel._bindCameraEntry
 
     def __init__(self, os_name: str, names_ok: bool) -> None:
         self.os_name = os_name
