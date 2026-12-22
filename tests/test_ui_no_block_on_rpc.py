@@ -165,7 +165,7 @@ def test_update_title_returns_fast_with_stalled_transport(tmp_path: Any) -> None
 def test_connect_button_only_submits_plain_values() -> None:
     """接続ハンドラが transport や同期 connect を呼ばず即座に戻る。"""
     from pokecon.domain.connection_state import ConnectionSnapshot
-    from pokecon.ui.serial_panel import SerialPanelMixin
+    from pokecon.ui.serial_panel import SerialPanel
 
     class Service:
         def __init__(self) -> None:
@@ -185,17 +185,19 @@ def test_connect_button_only_submits_plain_values() -> None:
             raise AssertionError("GUI が同期接続を呼びました")
 
     service = Service()
-    host = SerialPanelMixin.__new__(SerialPanelMixin)
-    host.serial = service
+    settings = type("S", (), {"setting_path": "settings.profile.ini"})()
+    host: Any = SerialPanel(
+        serial_provider=lambda: service,
+        settings_provider=lambda: settings,
+        transport_name_var=_FakeVar("switch-bcon-proc"),
+        keyboard_enabled_getter=lambda: True,
+    )
     host._connection_change_allowed = lambda: True
     host._refresh_connection_controls = lambda: None
     host._com_port_map = {"device": "COM9"}
     host.com_port_name = _FakeVar("COM9")
     host.com_port = _FakeVar(9)
-    host.transport_name = _FakeVar("switch-bcon-proc")
     host.baud_rate = _FakeVar("4800")
-    host.is_use_keyboard = _FakeVar(True)
-    host.settings = type("S", (), {"setting_path": "settings.profile.ini"})()
     host._currentBaudRate = lambda: 2000000
     began = time.perf_counter()
     host.activateSerial()
@@ -213,11 +215,10 @@ def test_connect_button_only_submits_plain_values() -> None:
 
 def test_worker_snapshot_callback_only_enqueues() -> None:
     from pokecon.domain.connection_state import ConnectionSnapshot
-    from pokecon.ui.serial_panel import SerialPanelMixin
+    from pokecon.ui.serial_panel import SerialPanel
 
-    host = SerialPanelMixin.__new__(SerialPanelMixin)
-    host.inbox = _make_inbox()
-    host.root = _FakeRoot()
+    inbox = _make_inbox()
+    root = _FakeRoot()
     snapshot = ConnectionSnapshot(generation=3, phase="hello", opened=True)
     snapshot_reads: list[int] = []
 
@@ -226,7 +227,11 @@ def test_worker_snapshot_callback_only_enqueues() -> None:
             snapshot_reads.append(threading.get_ident())
             return snapshot
 
-    host.serial = Service()
+    host: Any = SerialPanel(
+        serial_provider=lambda: Service(),
+        inbox_provider=lambda: inbox,
+        root_provider=lambda: root,
+    )
     seen: list[tuple[int, Any]] = []
     host._apply_connection_snapshot = lambda snapshot: seen.append(
         (threading.get_ident(), snapshot)
@@ -335,16 +340,19 @@ def test_late_status_notification_renders_failed_service_truth(
 
 def test_connection_logs_discard_stale_delivery_and_preserve_history(monkeypatch):
     from pokecon.runtime.serial_service import SerialService
-    from pokecon.ui.serial_panel import SerialPanelMixin
+    from pokecon.ui.serial_panel import SerialPanel
 
     raw = []
     rendered = []
     detail = []
     service = SerialService(notify_user=raw.append, base_dir=".", input_log_emit=None)
-    host = SerialPanelMixin.__new__(SerialPanelMixin)
-    host.serial = service
-    host._closing = False
-    host.inbox = _make_inbox()
+    inbox = _make_inbox()
+    closing = [False]
+    host: Any = SerialPanel(
+        serial_provider=lambda: service,
+        inbox_provider=lambda: inbox,
+        is_closing=lambda: closing[0],
+    )
     host._apply_connection_snapshot = lambda snapshot: None
     host._subscribe_connection_state()
     service.subscribe_connection_log(lambda generation, message: detail.append(message))
@@ -367,7 +375,7 @@ def test_connection_logs_discard_stale_delivery_and_preserve_history(monkeypatch
         assert rendered == ["history", "current-one", "current-two"]
         assert detail == ["history", "queued-old", "current-one", "current-two"]
         assert raw == []
-        host._closing = True
+        closing[0] = True
         host._dispose_connection_subscription()
         service._connection_log(generation, "after-disposal")
         host.inbox.drain()

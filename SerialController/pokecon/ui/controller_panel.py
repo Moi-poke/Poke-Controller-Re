@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""controller_panel.py - 操作タブ（手動入力・操作盤・パッド追従）の UI Mixin."""
+"""controller_panel.py - 操作タブ（手動入力・操作盤・パッド追従）の独立パネル."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import threading
 import time
 import tkinter as tk
 import tkinter.ttk as ttk
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 from loguru import logger
 from pokecon.domain.gamepad_map import DEADZONE_MAX
@@ -45,27 +46,271 @@ def _is_text_input(widget: Any) -> bool:
     return state not in ("disabled", "readonly")
 
 
-class ControllerPanelMixin:
-    """SerialPanelMixin から分離したコントローラ・手動入力枠の UI 制御。"""
+def _set_label_text(label: Any, text: str) -> None:
+    """同じ文を入れ直さない（ラベルの折り返し再計算を積まない）。"""
+    if label is None:
+        return
+    try:
+        if str(label.cget("text")) == text:
+            return
+    except (tk.TclError, AttributeError, KeyError):
+        pass
+    try:
+        label.config(text=text)
+    except (tk.TclError, AttributeError):
+        pass
 
-    if TYPE_CHECKING:
-        root: Any
-        tab_controller: Any
-        settings: Any
-        serial: Any
-        preview: Any
-        camera_lf: Any
-        status_input: Any
-        runner: Any
-        tabs_scroll: Any
-        _closing: bool
-        _kb_window_active: Any
-        _gamepad_active: Any
 
-        def _on_setting_changed(self) -> None: ...
-        def applyArbitration(self, event: Any = None) -> None: ...
+def _walk_widgets(widget: Any) -> list[Any]:
+    found: list[Any] = []
+    try:
+        children = widget.winfo_children()
+    except Exception:
+        return found
+    for child in children:
+        found.append(child)
+        found.extend(_walk_widgets(child))
+    return found
 
-    def _build_control_frame(self) -> None:
+
+def _bind_release_focus(root: Any, container: Any, target: Any) -> None:
+    """操作部品をクリックした後、フォーカスをタブへ戻すよう結線する。"""
+
+    def release(*_args: Any) -> None:
+        try:
+            target.focus_set()
+        except Exception:
+            pass
+
+    def schedule(_event: Any = None) -> None:
+        try:
+            root.after_idle(release)
+        except Exception:
+            pass
+
+    for widget in _walk_widgets(container):
+        try:
+            cls = widget.winfo_class()
+        except Exception:
+            continue
+        if cls in (
+            "TButton",
+            "TCheckbutton",
+            "TRadiobutton",
+            "Button",
+            "Checkbutton",
+            "Radiobutton",
+        ):
+            widget.bind("<ButtonRelease-1>", schedule, add="+")
+        elif cls in ("TCombobox", "Combobox"):
+            widget.bind("<<ComboboxSelected>>", schedule, add="+")
+
+
+class ControllerPanel:
+    """コントローラ・手動入力枠の独立コンポジション用パネル。"""
+
+    def __init__(
+        self,
+        *,
+        root_provider: Callable[[], Any] = lambda: None,
+        settings_provider: Callable[[], Any] = lambda: None,
+        serial_provider: Callable[[], Any] = lambda: None,
+        preview_provider: Callable[[], Any] = lambda: None,
+        camera_lf_provider: Callable[[], Any] = lambda: None,
+        runner_provider: Callable[[], Any] = lambda: None,
+        tabs_scroll_provider: Callable[[], Any] = lambda: None,
+        inbox_provider: Callable[[], Any] = lambda: None,
+        status_input_provider: Callable[[], Any] = lambda: None,
+        kb_window_active: Any = None,
+        gamepad_active: Any = None,
+        is_closing: Callable[[], bool] = lambda: False,
+        on_setting_changed: Callable[[], Any] = lambda: None,
+        on_apply_arbitration: Callable[[], Any] = lambda: None,
+        on_open_key_config: Callable[[], Any] | None = None,
+    ) -> None:
+        self._root_provider = root_provider
+        self._settings_provider = settings_provider
+        self._serial_provider = serial_provider
+        self._preview_provider = preview_provider
+        self._camera_lf_provider = camera_lf_provider
+        self._runner_provider = runner_provider
+        self._tabs_scroll_provider = tabs_scroll_provider
+        self._inbox_provider = inbox_provider
+        self._status_input_provider = status_input_provider
+        self._kb_window_active = (
+            kb_window_active if kb_window_active is not None else threading.Event()
+        )
+        self._gamepad_active = (
+            gamepad_active if gamepad_active is not None else threading.Event()
+        )
+        self._is_closing_cb = is_closing
+        self._on_setting_changed_cb = on_setting_changed
+        self._on_apply_arbitration_cb = on_apply_arbitration
+        self._on_open_key_config_cb = on_open_key_config
+
+        self.tab_controller: Any = None
+        self.control_lf: Any = None
+        self.is_use_keyboard: Any = None
+        self.cb_use_keyboard: Any = None
+        self.key_config_button: Any = None
+        self.is_use_gamepad: Any = None
+        self.cb_use_gamepad: Any = None
+        self._hidhide_gamepad_ok = False
+        self.gamepad_row: Any = None
+        self.gamepad_label: Any = None
+        self.gamepad_choice: Any = None
+        self.gamepad_cb: Any = None
+        self.gamepad_reconnect_btn: Any = None
+        self.gamepad_status: Any = None
+        self.gamepad_status_label: Any = None
+        self.hidhide_reason: Any = None
+        self.gamepad_dz_label: Any = None
+        self.gamepad_dz: Any = None
+        self.gamepad_dz_spin: Any = None
+        self.gamepad_dz_pct: Any = None
+        self.arbitration_section: Any = None
+        self.arbitration_label: Any = None
+        self.arbitration_cb: Any = None
+        self.arbitration_hint: Any = None
+        self.gyro_row: Any = None
+        self.gyro_state: Any = None
+        self.gyro_button: Any = None
+        self.layout_label: Any = None
+        self.controller_layout_choice: Any = None
+        self._controller_layout_labels: dict[str, str] = {}
+        self.layout_cb: Any = None
+        self._dock_area: Any = None
+        self.controller_dock: Any = None
+        self.simpleConButton: Any = None
+        self.cb_left_stick_mouse: Any = None
+        self.cb_right_stick_mouse: Any = None
+        self._imu_panel: Any = None
+        self._gamepad_after: Any = None
+        self._gamepad_ids: dict[int, str] = {}
+        self._gamepad_names: dict[int, str] = {}
+        self._gamepad_identity = ""
+        self._gamepad_name = ""
+        self._gamepad_refresh_busy = False
+        self._gamepad_refresh_thread: threading.Thread | None = None
+        self._gamepad_restart_busy = False
+        self._gamepad_restart_thread: threading.Thread | None = None
+        self._gamepad_restart_pending: int | None = None
+        self._gamepad_reconnect_busy = False
+        self._gamepad_reconnect_thread: threading.Thread | None = None
+        self._gamepad_skip_auto_restart = False
+        self._tooltips: list[Tooltip] = []
+
+    @property
+    def root(self) -> Any:
+        return self._root_provider()
+
+    @property
+    def settings(self) -> Any:
+        return self._settings_provider()
+
+    @property
+    def serial(self) -> Any:
+        return self._serial_provider()
+
+    @property
+    def preview(self) -> Any:
+        return self._preview_provider()
+
+    @property
+    def camera_lf(self) -> Any:
+        return self._camera_lf_provider()
+
+    @property
+    def runner(self) -> Any:
+        return self._runner_provider()
+
+    @property
+    def tabs_scroll(self) -> Any:
+        return self._tabs_scroll_provider()
+
+    @property
+    def inbox(self) -> Any:
+        return self._inbox_provider()
+
+    @property
+    def status_input(self) -> Any:
+        return self._status_input_provider()
+
+    @property
+    def _closing(self) -> bool:
+        return bool(self._is_closing_cb())
+
+    def _on_setting_changed(self) -> None:
+        self._on_setting_changed_cb()
+
+    def applyArbitration(self, event: Any = None) -> None:
+        self._on_apply_arbitration_cb()
+
+    def build(self, tab_controller: Any, *, viewport: Any = None) -> None:
+        """コントローラタブを組み立ててツールチップを付与する。"""
+        if viewport is not None:
+
+            def _vp() -> Any:
+                return viewport
+
+            self._tabs_scroll_provider = _vp
+        self._build_control_frame(tab_controller)
+        if self.simpleConButton is not None:
+            self._tooltips.append(
+                Tooltip(
+                    self.simpleConButton,
+                    "仮想コントローラを別ウィンドウへ出す／タブに戻す",
+                )
+            )
+
+    def apply_settings(self, settings: Any) -> None:
+        """設定ファイルの値を手動入力関連の変数へ流し込む。"""
+        self.is_use_keyboard.set(settings.is_use_keyboard.get())
+        self.is_use_gamepad.set(settings.is_use_gamepad.get())
+        self._load_controller_layout_setting()
+        self._apply_hidhide_gamepad_gate()
+        self.gamepad_dz.set(str(settings.gamepad_deadzone.get()))
+
+    def collect_settings(self, settings: Any) -> None:
+        """手動入力関連の変数を設定オブジェクトへ書き戻す。"""
+        settings.is_use_keyboard.set(self.is_use_keyboard.get())
+        settings.is_use_gamepad.set(self.is_use_gamepad.get())
+        self._save_controller_layout_setting()
+        try:
+            settings.gamepad_deadzone.set(int(str(self.gamepad_dz.get())))
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        """コントローラ欄のタイマー・ドックを終了する。"""
+        self.closingController()
+
+    def set_manual_controls_pending(self, pending: bool) -> None:
+        """接続切替中に手動入力のチェックを一時無効化する。"""
+        if self.cb_use_keyboard is not None:
+            self.cb_use_keyboard.config(state="disabled" if pending else "normal")
+        if self.cb_use_gamepad is not None and bool(
+            getattr(self, "_hidhide_gamepad_ok", False)
+        ):
+            self.cb_use_gamepad.config(state="disabled" if pending else "normal")
+
+    def clear_gamepad(self) -> None:
+        """ゲームパッドの受付フラグと表示ミラーを下ろす。"""
+        self._gamepad_active.clear()
+        self._clearGamepadMirror()
+
+    def disable_manual_inputs(self) -> None:
+        """切断時にキーボード・パッドの操作をまとめてオフにする。"""
+        self._unbindKeyboardFocus()
+        if self.is_use_keyboard is not None:
+            self.is_use_keyboard.set(False)
+        if self.is_use_gamepad is not None:
+            self.is_use_gamepad.set(False)
+        self.clear_gamepad()
+
+    def _build_control_frame(self, tab_controller: Any = None) -> None:
+        if tab_controller is not None:
+            self.tab_controller = tab_controller
         self.control_lf = ttk.Frame(
             self.tab_controller,
             padding=(px(self.root, TAB_PAD_X), px(self.root, TAB_PAD_Y)),
@@ -254,18 +499,18 @@ class ControllerPanelMixin:
         self.gyro_button.grid(row=0, column=2, sticky="e")
         Tooltip(self.gyro_button, "ジャイロ送出の開始/停止（操作盤の下と同じ）")
 
-        self._gamepad_after: Any = None
-        self._gamepad_ids: dict[int, str] = {}
-        self._gamepad_names: dict[int, str] = {}
+        self._gamepad_after = None
+        self._gamepad_ids = {}
+        self._gamepad_names = {}
         self._gamepad_identity = ""
         self._gamepad_name = ""
         self._gamepad_refresh_busy = False
-        self._gamepad_refresh_thread: threading.Thread | None = None
+        self._gamepad_refresh_thread = None
         self._gamepad_restart_busy = False
-        self._gamepad_restart_thread: threading.Thread | None = None
-        self._gamepad_restart_pending: int | None = None
+        self._gamepad_restart_thread = None
+        self._gamepad_restart_pending = None
         self._gamepad_reconnect_busy = False
-        self._gamepad_reconnect_thread: threading.Thread | None = None
+        self._gamepad_reconnect_thread = None
         self._gamepad_skip_auto_restart = False
         self._update_controller_status()
         self.refreshGamepads()
@@ -515,7 +760,7 @@ class ControllerPanelMixin:
 
     def _open_key_config(self) -> None:
         """既存のキー割当画面を開く（割り当ての確認・変更への導線）。"""
-        opener = getattr(getattr(self, "menu", None), "OpenKeyConfig", None)
+        opener = self._on_open_key_config_cb
         if not callable(opener):
             print("メニューの『ツール > キーコンフィグ』から確認できます。")
             return
@@ -525,30 +770,11 @@ class ControllerPanelMixin:
             logger.warning(f"キー割当を開けませんでした: {e}")
 
     def _set_label_text(self, label: Any, text: str) -> None:
-        """同じ文を入れ直さない（ラベルの折り返し再計算を積まない）。"""
-        if label is None:
-            return
-        try:
-            if str(label.cget("text")) == text:
-                return
-        except (tk.TclError, AttributeError, KeyError):
-            pass
-        try:
-            label.config(text=text)
-        except (tk.TclError, AttributeError):
-            pass
+        _set_label_text(label, text)
 
     @classmethod
     def _walk_widgets(cls, widget: Any) -> list[Any]:
-        found: list[Any] = []
-        try:
-            children = widget.winfo_children()
-        except Exception:
-            return found
-        for child in children:
-            found.append(child)
-            found.extend(cls._walk_widgets(child))
-        return found
+        return _walk_widgets(widget)
 
     def _release_focus_later(self, target: Any) -> None:
         """クリックした操作部品からフォーカスを外し、タブへ戻す。"""
@@ -566,30 +792,7 @@ class ControllerPanelMixin:
 
     def _bind_release_focus(self, container: Any, target: Any) -> None:
         """操作部品をクリックした後、フォーカスをタブへ戻すよう結線する。"""
-        for widget in self._walk_widgets(container):
-            try:
-                cls = widget.winfo_class()
-            except Exception:
-                continue
-            if cls in (
-                "TButton",
-                "TCheckbutton",
-                "TRadiobutton",
-                "Button",
-                "Checkbutton",
-                "Radiobutton",
-            ):
-                widget.bind(
-                    "<ButtonRelease-1>",
-                    lambda _e, t=target: self._release_focus_later(t),
-                    add="+",
-                )
-            elif cls in ("TCombobox", "Combobox"):
-                widget.bind(
-                    "<<ComboboxSelected>>",
-                    lambda _e, t=target: self._release_focus_later(t),
-                    add="+",
-                )
+        _bind_release_focus(self.root, container, target)
 
     def _update_controller_status(self) -> None:
         """手動入力の受付状態を、取得できる情報だけで更新する。"""

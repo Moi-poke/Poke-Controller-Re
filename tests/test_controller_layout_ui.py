@@ -18,7 +18,7 @@ from pokecon.domain.pad_layout import (
 )
 from pokecon.ui.BconSetup import BconSetup
 from pokecon.ui.bcon_panel import BconPanel
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.controller_panel import ControllerPanel
 
 
 class _Var:
@@ -46,19 +46,20 @@ class _Dock:
         self.layouts.append(layout)
 
 
-class _Panel(SerialPanelMixin):
+class _Panel(ControllerPanel):
     def __init__(self, *, layout: str = AUTO, pad_name: str = "") -> None:
-        self.settings = _Settings(layout)
+        settings = _Settings(layout)
+        self.saved = 0
+        super().__init__(
+            settings_provider=lambda: settings,
+            on_setting_changed=lambda: setattr(self, "saved", self.saved + 1),
+        )
         self.controller_layout_choice = _Var(
             LAYOUT_LABELS.get(layout, LAYOUT_LABELS[AUTO])
         )
         self._controller_layout_labels = {LAYOUT_LABELS[key]: key for key in LAYOUTS}
         self._gamepad_names = {0: pad_name}
         self.controller_dock = _Dock()
-        self.saved = 0
-
-    def _on_setting_changed(self) -> None:
-        self.saved += 1
 
 
 def test_auto_uses_the_connected_pad_name() -> None:

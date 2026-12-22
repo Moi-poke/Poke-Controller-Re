@@ -16,33 +16,24 @@ from typing import Any
 import pytest
 from bcon_ui_support import Service
 from pokecon.ui.audio_panel import AudioPanel
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.serial_panel import SerialPanel
 
 # ログを右に置いた窓や 4 つ並べた小さな窓でも横スクロールにならないよう、
 # コマンドタブ（一番細い欄）と同じ程度まで詰める。
 MAX_TAB_WIDTH = 340
 
 
-class _Host(SerialPanelMixin):
-    """組み立てに要る口だけを持つ偽物。処理の入口は何もしない関数で返す。"""
+class _Host(SerialPanel):
+    """組み立てに要る口だけを持つ偽物。"""
 
     def __init__(
         self, window: tk.Toplevel, *, tab_master: tk.Misc | None = None
     ) -> None:
-        self.root = window
-        self.tab_serial = ttk.Frame(tab_master if tab_master is not None else window)
-        self.tab_audio = ttk.Frame(window)
-        if tab_master is None:
-            self.tab_serial.pack(side="left", anchor="nw")
-            self.tab_audio.pack(side="left", anchor="nw")
-        self.baud_rate_state = "readonly"
-        self.transport_name = tk.StringVar(master=window, value="legacy_text")
-        self.arbitration_mode = tk.StringVar(master=window, value="off")
-        self.serial = Service()
         from types import SimpleNamespace
 
-        self.runner = SimpleNamespace(is_busy=lambda: False)
-        self.settings = SimpleNamespace(
+        serial = Service()
+        runner = SimpleNamespace(is_busy=lambda: False)
+        settings = SimpleNamespace(
             bcon_baud_index=tk.IntVar(master=window, value=3),
             com_port_name=tk.StringVar(master=window, value=""),
             baud_rate=tk.StringVar(master=window, value="9600"),
@@ -51,14 +42,23 @@ class _Host(SerialPanelMixin):
             arbitration_mode=tk.StringVar(master=window, value="off"),
             arbitration_cooldown=tk.StringVar(master=window, value="2.0"),
         )
-        self._closing = False
-        self.cb_use_keyboard = None
-        self.cb_use_gamepad = None
-
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return lambda *args, **kwargs: None
+        super().__init__(
+            root_provider=lambda: window,
+            settings_provider=lambda: settings,
+            serial_provider=lambda: serial,
+            runner_provider=lambda: runner,
+            transport_name_var=tk.StringVar(master=window, value="legacy_text"),
+            arbitration_mode_var=tk.StringVar(master=window, value="off"),
+            is_closing=lambda: False,
+        )
+        self.tab_serial = ttk.Frame(tab_master if tab_master is not None else window)
+        self.tab_audio = ttk.Frame(window)
+        if tab_master is None:
+            self.tab_serial.pack(side="left", anchor="nw")
+            self.tab_audio.pack(side="left", anchor="nw")
+        self.baud_rate_state = "readonly"
+        self.audio_service: Any = None
+        self.audio_panel: Any = None
 
 
 @pytest.fixture

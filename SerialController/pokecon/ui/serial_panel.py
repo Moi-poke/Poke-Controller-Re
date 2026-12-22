@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""serial_panel.py - シリアル枠・操作枠の組み立てと接続手順の画面側。
+"""serial_panel.py - シリアル枠の組み立てと接続手順を受け持つ独立パネル。
 
-PokeControllerApp に混ぜて使う（多重継承）。開く手順そのものは
-services.SerialService が持ち、ここでは確認ダイアログ・tk 変数の
-読み書き・見た目の反映だけを行う。
+開く手順そのものは services.SerialService が持ち、ここでは確認ダイアログ・
+tk 変数の読み書き・見た目の反映だけを行う。
 """
 
 from __future__ import annotations
 
-import threading
 import time as time
 import tkinter as tk
 import tkinter.messagebox as tkmsg
 import tkinter.ttk as ttk
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -33,12 +32,12 @@ from pokecon.domain.transport.registry import (
     describe_transports,
 )
 from pokecon.domain.ui_inbox import post_latest_to_gui, post_to_gui
-from pokecon.runtime.serial_service import SenderSpec, SerialService
+from pokecon.runtime.serial_service import SenderSpec
 from pokecon.ui import WindowUtils
-from pokecon.ui.app_context import PanelHostProxy
 from pokecon.ui.controller_panel import (
-    ControllerPanelMixin,
+    _bind_release_focus,
     _is_text_input as _is_text_input,
+    _set_label_text,
 )
 from pokecon.ui.transport_names import display_name as transport_display_name
 from pokecon.ui.widgets.collapsible import CollapsibleSection
@@ -65,94 +64,205 @@ _ARBITRATION_LABELS = {
 _ARBITRATION_KEYS = {label: key for key, label in _ARBITRATION_LABELS.items()}
 
 
-class SerialPanelMixin(ControllerPanelMixin):
-    """シリアルパネルMixin。単体では使わない。"""
+class SerialPanel:
+    """シリアル接続タブの独立コンポジション用パネル。"""
 
-    frame_1: Any
-    tab_serial: Any
-    tab_controller: Any
-    root: Any
-    settings: Any
-    os_name: str
-    serial: SerialService
-    transport_name: Any
-    arbitration_mode: Any
-    serial_lf: Any
-    com_port_label: Any
-    com_port: Any
-    com_port_name: Any
-    com_port_text: Any
-    _com_port_map: dict[str, str]
-    com_port_cb: Any
-    baud_rate_label: Any
-    baud_rate: Any
-    bcon_baud: Any
-    baud_rate_cb: Any
-    baud_rate_state: str
-    reloadComPort: Any
-    disconnectComPort: Any
-    is_show_serial: Any
-    cb_show_serial: Any
-    transport_label: Any
-    transport_cb: Any
-    arbitration_label: Any
-    arbitration_cb: Any
-    player_lamp_label: Any
-    player_lamp_canvas: Any
-    rumble_label: Any
-    _player_lamp_items: list
-    _player_lamp_after: Any
-    bcon_row: Any
-    control_lf: Any
-    is_use_keyboard: Any
-    _kb_window_active: Any
-    cb_use_keyboard: Any
-    is_use_gamepad: Any
-    _gamepad_active: Any
-    cb_use_gamepad: Any
-    _hidhide_gamepad_ok: bool
-    gamepad_label: Any
-    gamepad_choice: Any
-    gamepad_cb: Any
-    gamepad_reconnect_btn: Any
-    gamepad_dz_label: Any
-    gamepad_dz: Any
-    _gamepad_after: Any
-    _gamepad_ids: dict[int, str]
-    _gamepad_names: dict[int, str]
-    _gamepad_identity: str
-    _gamepad_name: str
-    _gamepad_reconnect_busy: bool
-    _gamepad_reconnect_thread: threading.Thread | None
-    _gamepad_skip_auto_restart: bool
-    gamepad_dz_spin: Any
-    layout_label: Any
-    layout_cb: Any
-    controller_layout_choice: Any
-    _controller_layout_labels: dict[str, str]
-    cb_left_stick_mouse: Any
-    cb_right_stick_mouse: Any
-    simpleConButton: Any
-    controller_dock: Any
-    preview: Any
-    camera_lf: Any
-    _on_setting_changed: Any
-    _update_title: Any
-    _refresh_bcon_tab: Any
-    select_bcon_tab: Any
-    com_port_notice: Any
-    runner: Any
-    _connection_view: ConnectionSnapshot
-    connection_details: Any
-    transport_description: Any
-    refreshComPort: Any
-    bcon_hunt_button: Any
+    def __init__(
+        self,
+        *,
+        root_provider: Callable[[], Any] = lambda: None,
+        settings_provider: Callable[[], Any] = lambda: None,
+        serial_provider: Callable[[], Any] = lambda: None,
+        runner_provider: Callable[[], Any] = lambda: None,
+        inbox_provider: Callable[[], Any] = lambda: None,
+        transport_name_var: Any = None,
+        arbitration_mode_var: Any = None,
+        arbitration_cb_provider: Callable[[], Any] = lambda: None,
+        arbitration_hint_provider: Callable[[], Any] = lambda: None,
+        os_name: str = "Windows",
+        is_closing: Callable[[], bool] = lambda: False,
+        keyboard_enabled_getter: Callable[[], bool] = lambda: False,
+        gamepad_enabled_getter: Callable[[], bool] = lambda: False,
+        on_setting_changed: Callable[[], Any] = lambda: None,
+        on_update_title: Callable[[], Any] = lambda: None,
+        on_refresh_bcon_tab: Callable[[], Any] = lambda: None,
+        on_select_bcon_tab: Callable[[], Any] = lambda: False,
+        on_refresh_bcon_controls: Callable[[], Any] = lambda: None,
+        on_set_manual_controls_pending: Callable[[bool], Any] = lambda _p: None,
+        on_update_controller_status: Callable[[], Any] = lambda: None,
+        on_bind_keyboard_focus: Callable[[], Any] = lambda: None,
+        on_unbind_keyboard_focus: Callable[[], Any] = lambda: None,
+        on_activate_gamepad: Callable[[], Any] = lambda: None,
+        on_clear_gamepad: Callable[[], Any] = lambda: None,
+        on_disable_manual_inputs: Callable[[], Any] = lambda: None,
+    ) -> None:
+        self._root_provider = root_provider
+        self._settings_provider = settings_provider
+        self._serial_provider = serial_provider
+        self._runner_provider = runner_provider
+        self._inbox_provider = inbox_provider
+        self._arbitration_cb_provider = arbitration_cb_provider
+        self._arbitration_hint_provider = arbitration_hint_provider
+        self.os_name = os_name
+        self._is_closing_cb = is_closing
+        self._keyboard_enabled_getter = keyboard_enabled_getter
+        self._gamepad_enabled_getter = gamepad_enabled_getter
+        self._on_setting_changed_cb = on_setting_changed
+        self._on_update_title_cb = on_update_title
+        self._on_refresh_bcon_tab_cb = on_refresh_bcon_tab
+        self._on_select_bcon_tab_cb = on_select_bcon_tab
+        self._on_refresh_bcon_controls_cb = on_refresh_bcon_controls
+        self._on_set_manual_controls_pending_cb = on_set_manual_controls_pending
+        self._on_update_controller_status_cb = on_update_controller_status
+        self._on_bind_keyboard_focus_cb = on_bind_keyboard_focus
+        self._on_unbind_keyboard_focus_cb = on_unbind_keyboard_focus
+        self._on_activate_gamepad_cb = on_activate_gamepad
+        self._on_clear_gamepad_cb = on_clear_gamepad
+        self._on_disable_manual_inputs_cb = on_disable_manual_inputs
 
-    def _build_serial_frame(self) -> None:
+        self.transport_name: Any = transport_name_var
+        self.arbitration_mode: Any = arbitration_mode_var
+        self.baud_rate_state = "disabled"
+        self.tab_serial: Any = None
+        self.serial_lf: Any = None
+        self.com_port_label: Any = None
+        self.com_port: Any = None
+        self.com_port_name: Any = None
+        self.com_port_text: Any = None
+        self._com_port_map: dict[str, str] = {}
+        self.com_port_cb: Any = None
+        self.baud_rate_label: Any = None
+        self.baud_rate: Any = None
+        self.bcon_baud: Any = None
+        self.baud_rate_cb: Any = None
+        self.reloadComPort: Any = None
+        self.refreshComPort: Any = None
+        self.disconnectComPort: Any = None
+        self.is_show_serial: Any = None
+        self.cb_show_serial: Any = None
+        self.transport_label: Any = None
+        self.transport_cb: Any = None
+        self.transport_description: Any = None
+        self.com_port_notice: Any = None
+        self.connection_details: Any = None
+        self.bcon_hunt_button: Any = None
+        self.recovery_button: Any = None
+        self.connect_hint: Any = None
+        self._player_lamp_after: Any = None
         self._connection_view = ConnectionSnapshot()
         self._connection_unsubscribe: Any = None
         self._connection_log_unsubscribe: Any = None
         self._pending_transport_switch: tuple[int, str, bool, str] | None = None
+        self._serial_started = False
+        self._tooltips: list[Tooltip] = []
+
+    @property
+    def root(self) -> Any:
+        return self._root_provider()
+
+    @property
+    def settings(self) -> Any:
+        return self._settings_provider()
+
+    @property
+    def serial(self) -> Any:
+        return self._serial_provider()
+
+    @property
+    def runner(self) -> Any:
+        return self._runner_provider()
+
+    @property
+    def inbox(self) -> Any:
+        return self._inbox_provider()
+
+    @property
+    def _closing(self) -> bool:
+        return bool(self._is_closing_cb())
+
+    @property
+    def arbitration_cb(self) -> Any:
+        return self._arbitration_cb_provider()
+
+    @property
+    def arbitration_hint(self) -> Any:
+        return self._arbitration_hint_provider()
+
+    def _on_setting_changed(self) -> None:
+        self._on_setting_changed_cb()
+
+    def _update_title(self) -> None:
+        self._on_update_title_cb()
+
+    def _refresh_bcon_tab(self) -> None:
+        self._on_refresh_bcon_tab_cb()
+
+    def select_bcon_tab(self) -> Any:
+        return self._on_select_bcon_tab_cb()
+
+    def _set_label_text(self, label: Any, text: str) -> None:
+        _set_label_text(label, text)
+
+    def _bind_release_focus(self, container: Any, target: Any) -> None:
+        _bind_release_focus(self.root, container, target)
+
+    def build(self, tab_serial: Any) -> None:
+        """シリアルタブを組み立ててツールチップを付与する。"""
+        self._build_serial_frame(tab_serial)
+        self._tooltips = [
+            Tooltip(widget, text)
+            for widget, text in (
+                (
+                    self.reloadComPort,
+                    "選択した COM ポートへ接続する／接続済みなら接続し直す",
+                ),
+                (self.refreshComPort, "COM ポートの一覧だけを更新する"),
+                (self.disconnectComPort, "シリアルポートを閉じる"),
+                (self.cb_show_serial, "送信したデータをログに残す（確認用）"),
+            )
+            if widget is not None
+        ]
+
+    def apply_settings(self, settings: Any) -> None:
+        """設定ファイルの値をシリアル接続関連の変数・候補へ流し込む。"""
+        self.is_show_serial.set(settings.is_show_serial.get())
+        self.com_port.set(settings.com_port.get())
+        self.com_port_name.set(settings.com_port_name.get())
+        self._loadTransportPlugins()
+        self._refreshTransportChoices()
+        self._refreshArbitrationChoices()
+        self.baud_rate.set(str(settings.baud_rate.get()))
+        self._refreshBaudUi()
+        if not self.com_port_name.get() and self.com_port.get():
+            self.com_port_name.set(f"COM{self.com_port.get()}")
+        self.refreshComPorts()
+
+    def collect_settings(self, settings: Any) -> None:
+        """シリアル接続関連の変数を設定オブジェクトへ書き戻す。"""
+        settings.is_show_serial.set(self.is_show_serial.get())
+        if self.com_port_name.get():
+            settings.com_port.set(self.com_port.get())
+            settings.com_port_name.set(self.com_port_name.get())
+        if not self.serial.uses_bcon(self.transport_name.get()):
+            settings.baud_rate.set(self._currentBaudRate())
+        settings.transport_name.set(self.transport_name.get())
+
+    def close(self) -> None:
+        """購読とランプ巡回タイマーを止める。"""
+        self._dispose_connection_subscription()
+        self._cancel_player_lamp_patrol()
+
+    def _build_serial_frame(self, tab_serial: Any = None) -> None:
+        if tab_serial is not None:
+            self.tab_serial = tab_serial
+        if self.transport_name is None:
+            self.transport_name = tk.StringVar(master=self.root)
+        if self.arbitration_mode is None:
+            self.arbitration_mode = tk.StringVar(master=self.root)
+        self._connection_view = ConnectionSnapshot()
+        self._connection_unsubscribe = None
+        self._connection_log_unsubscribe = None
+        self._pending_transport_switch = None
         # 1 列で「状態 → 主要操作 → 詳細」の順に並べる。項目名は入力欄の
         # 上へ置く（左に並べると視線移動が長く、狭い幅で入力欄が痩せる。
         # Penzo 2006 の視線計測 / デジタル庁デザインシステム）。
@@ -190,7 +300,7 @@ class SerialPanelMixin(ControllerPanelMixin):
         # Combobox に出す表示名（'COM3: USB シリアル デバイス'）を持つ。
         # 実際に開くデバイス名は com_port_name、末尾の番号は com_port。
         self.com_port_text = tk.StringVar()
-        self._com_port_map: dict[str, str] = {}
+        self._com_port_map = {}
         self._port_block = ttk.Frame(self._setup_row)
         self._port_block.columnconfigure(0, weight=1)
         self.com_port_label = ttk.Label(self._port_block, text="ポート")
@@ -316,7 +426,7 @@ class SerialPanelMixin(ControllerPanelMixin):
         )
         self.cb_show_serial.pack(anchor="w")
 
-        self._player_lamp_after: Any = None
+        self._player_lamp_after = None
 
         # Notebook は他タブの要求幅まで広がるため、fill では可視範囲を超える。
         # この枠だけを可視 Canvas の幅へ合わせ、タブには要求高さを返して縦スクロールを保つ。
@@ -936,12 +1046,7 @@ class SerialPanelMixin(ControllerPanelMixin):
             except (tk.TclError, AttributeError):
                 pass
         self.refreshComPort.config(state="normal")
-        keyboard = getattr(self, "cb_use_keyboard", None)
-        if keyboard is not None:
-            keyboard.config(state="disabled" if pending else "normal")
-        gamepad = getattr(self, "cb_use_gamepad", None)
-        if gamepad is not None and hidhide_ok:
-            gamepad.config(state="disabled" if pending else "normal")
+        self._on_set_manual_controls_pending_cb(pending)
         self.baud_rate_cb.config(
             state="readonly" if uses_bcon and not blocked else "disabled"
         )
@@ -965,10 +1070,8 @@ class SerialPanelMixin(ControllerPanelMixin):
                 pass
         self._render_connection_notice(snapshot, has_ports)
         self._render_baud_summary()
-        self._update_controller_status()
-        refresh = getattr(self, "_refresh_bcon_controls", None)
-        if callable(refresh):
-            refresh()
+        self._on_update_controller_status_cb()
+        self._on_refresh_bcon_controls_cb()
 
     def _render_connection_notice(
         self, snapshot: ConnectionSnapshot, has_ports: bool
@@ -1067,10 +1170,10 @@ class SerialPanelMixin(ControllerPanelMixin):
                     self._on_setting_changed()
                 self.bcon_baud.set(baud_label_for_index(index))
             if previous.generation != snapshot.generation or previous.phase != "ready":
-                if self.is_use_keyboard.get():
-                    self._bindKeyboardFocus()
-                if self.is_use_gamepad.get():
-                    self.activateGamepad()
+                if self._keyboard_enabled_getter():
+                    self._on_bind_keyboard_focus_cb()
+                if self._gamepad_enabled_getter():
+                    self._on_activate_gamepad_cb()
         elif snapshot.phase in {
             "opening",
             "hello",
@@ -1080,9 +1183,8 @@ class SerialPanelMixin(ControllerPanelMixin):
             "restarting",
             "bootloader",
         }:
-            self._unbindKeyboardFocus()
-            self._gamepad_active.clear()
-            self._clearGamepadMirror()
+            self._on_unbind_keyboard_focus_cb()
+            self._on_clear_gamepad_cb()
         if snapshot.phase == "failed" and snapshot.opened and snapshot.baud is None:
             self.bcon_baud.set(baud_label_for_index(self._bconBaudIndex()))
         self._render_connection_summary()
@@ -1193,7 +1295,7 @@ class SerialPanelMixin(ControllerPanelMixin):
             port_num=int(self.com_port.get()),
             port_name=port_name,
             baud=self._currentBaudRate(),
-            keyboard_enabled=bool(self.is_use_keyboard.get()),
+            keyboard_enabled=bool(self._keyboard_enabled_getter()),
             setting_path=str(self.settings.setting_path),
         )
         self._refresh_connection_controls()
@@ -1203,15 +1305,7 @@ class SerialPanelMixin(ControllerPanelMixin):
         if runner is not None and runner.is_busy():
             runner.request_stop()
         self.serial.disconnect()
-        self._unbindKeyboardFocus()
-        self.is_use_keyboard.set(False)
-        self.is_use_gamepad.set(False)
-        self._gamepad_active.clear()
-        self._clearGamepadMirror()
+        self._on_disable_manual_inputs_cb()
         self._on_setting_changed()
         self._refresh_connection_controls()
         self._update_title()
-
-
-class SerialPanel(PanelHostProxy, SerialPanelMixin):
-    """シリアル接続・コントローラ操作タブのコンポジション用パネル。"""

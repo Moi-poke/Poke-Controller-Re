@@ -13,7 +13,7 @@ from pokecon.domain.connection_state import ConnectionSnapshot
 from pokecon.domain.transport.bcon_baud import baud_label_for_index
 from pokecon.domain.ui_inbox import UiInbox
 from pokecon.ui.BconSetup import BconSetup
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.serial_panel import SerialPanel
 
 
 class Value:
@@ -88,20 +88,26 @@ class SnapshotService:
 
 
 def serial_view(service: Any) -> Any:
-    host: Any = SerialPanelMixin.__new__(SerialPanelMixin)
-    host.serial = service
-    host._connection_view = replace(service.connection_snapshot(), phase="disconnected")
-    host._closing = False
-    host._pending_transport_switch = None
-    host.runner = Runner()
-    host.inbox = UiInbox()
-    host.settings = SimpleNamespace(
+    runner = Runner()
+    inbox = UiInbox()
+    settings = SimpleNamespace(
         bcon_baud_index=Value(3),
         setting_path="unused",
         baud_rate=Value("9600"),
         com_port_name=Value("test-port"),
     )
-    host.transport_name = Value("switch-bcon")
+    host: Any = SerialPanel(
+        serial_provider=lambda: service,
+        runner_provider=lambda: runner,
+        inbox_provider=lambda: inbox,
+        settings_provider=lambda: settings,
+        transport_name_var=Value("switch-bcon"),
+        is_closing=lambda: False,
+        keyboard_enabled_getter=lambda: bool(host.is_use_keyboard.get()),
+        gamepad_enabled_getter=lambda: bool(host.is_use_gamepad.get()),
+    )
+    host._connection_view = replace(service.connection_snapshot(), phase="disconnected")
+    host._pending_transport_switch = None
     host.bcon_baud = Value(baud_label_for_index(3))
     host.baud_rate = Value("9600")
     host.com_port_name = Value("test-port")

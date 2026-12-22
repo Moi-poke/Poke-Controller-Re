@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.controller_panel import ControllerPanel
 
 
 class _Var:
@@ -28,7 +28,7 @@ class _Button:
 
 
 def _host(panel: Any) -> Any:
-    obj: Any = SerialPanelMixin.__new__(SerialPanelMixin)
+    obj: Any = ControllerPanel()
     obj._imu_panel = panel
     obj.gyro_state = _Var("")
     obj.gyro_button = _Button()

@@ -26,6 +26,8 @@ def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
     independent = (
         "camera_panel",
         "audio_panel",
+        "serial_panel",
+        "controller_panel",
         "bcon_panel",
         "command_panel",
         "history_panel",
@@ -35,11 +37,6 @@ def test_panels_delegate_and_missing_attr_does_not_recurse() -> None:
     for attr in independent:
         panel = getattr(app, attr)
         assert not isinstance(panel, PanelHostProxy)
-
-    migrating = ("serial_panel",)
-    for attr in migrating:
-        panel = getattr(app, attr)
-        assert isinstance(panel, PanelHostProxy)
 
     # Panel method lookup routes to the owning composed panel.
     assert callable(app.select_bcon_tab)

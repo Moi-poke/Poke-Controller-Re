@@ -14,7 +14,7 @@ from pokecon.domain.serial import bcon_keyboard
 from pokecon.domain.transport.bcon import BconTransport
 from pokecon.domain.transport.bcon_protocol import T_KEYBOARD, BconParser
 from pokecon.ui.BconSetup import BconSetup
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.controller_panel import ControllerPanel
 from test_bcon_layout_contract import _group, _title
 
 
@@ -224,11 +224,11 @@ def test_keyboard_focus_gate_and_warnings(keyboard_ui: Any) -> None:
             keyboard=object(), connection_snapshot=service.connection_snapshot
         ),
     )
-    SerialPanelMixin.onFocusInController(
+    ControllerPanel.onFocusInController(
         host, SimpleNamespace(widget=setup._btn_kb_send)
     )
     assert host._kb_window_active.is_set()
-    SerialPanelMixin.onFocusInController(host, SimpleNamespace(widget=setup._kb_text))
+    ControllerPanel.onFocusInController(host, SimpleNamespace(widget=setup._kb_text))
     assert not host._kb_window_active.is_set()
     assert "入力欄の外" in setup._kb_focus_note.cget("text")
     service.publish(status=(0, 0, 0, 0, 0))

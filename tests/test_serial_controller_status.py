@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 from pokecon.domain.connection_state import ConnectionSnapshot
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.controller_panel import ControllerPanel
+from pokecon.ui.serial_panel import SerialPanel
 
 
 class _Var:
@@ -32,23 +33,38 @@ class _Var:
 def host(tk_root: tk.Tk) -> Iterator[Any]:
     window = tk.Toplevel(tk_root)
     window.withdraw()
-    obj: Any = SerialPanelMixin.__new__(SerialPanelMixin)
-    obj.serial = SimpleNamespace(
-        connection_snapshot=lambda: obj.snapshot,
+    holder: dict[str, Any] = {
+        "snapshot": ConnectionSnapshot(),
+        "busy": False,
+    }
+    serial = SimpleNamespace(
+        connection_snapshot=lambda: holder["snapshot"],
     )
-    obj.snapshot = ConnectionSnapshot()
-    obj.runner = SimpleNamespace(is_busy=lambda: getattr(obj, "_busy", False))
-    obj._busy = False
-    obj.status_input = tk.StringVar(window, value="")
-    obj.arbitration_hint = tk.Label(window)
-    obj.is_use_keyboard = _Var(False)
-    obj.is_use_gamepad = _Var(False)
-    obj.camera_lf = SimpleNamespace(
+    runner = SimpleNamespace(is_busy=lambda: holder["busy"])
+    status_input = tk.StringVar(window, value="")
+    camera_lf = SimpleNamespace(
         is_use_left_stick_mouse=_Var(False),
         is_use_right_stick_mouse=_Var(False),
     )
+    arbitration_hint = tk.Label(window)
+    obj: Any = ControllerPanel(
+        serial_provider=lambda: serial,
+        runner_provider=lambda: runner,
+        camera_lf_provider=lambda: camera_lf,
+        status_input_provider=lambda: status_input,
+    )
+    obj._serial_panel = SerialPanel(
+        arbitration_hint_provider=lambda: arbitration_hint,
+    )
+    obj._holder = holder
+    obj.camera_lf_obj = camera_lf
+    obj.status_input_var = status_input
+    obj.arbitration_hint = arbitration_hint
+    obj.is_use_keyboard = _Var(False)
+    obj.is_use_gamepad = _Var(False)
     obj.cb_left_stick_mouse = tk.Checkbutton(window)
     obj.cb_right_stick_mouse = tk.Checkbutton(window)
+    obj._render_arbitration_hint = obj._serial_panel._render_arbitration_hint
     try:
         yield obj
     finally:
@@ -60,14 +76,16 @@ def _state(host: Any) -> str:
 
 
 def test_disconnected_says_it_waits_for_a_connection(host: Any) -> None:
-    host.snapshot = ConnectionSnapshot()
+    host._holder["snapshot"] = ConnectionSnapshot()
     host._update_controller_status()
 
     assert _state(host) == "手動入力: 接続待ち"
 
 
 def test_ready_with_keyboard_says_which_inputs_are_accepted(host: Any) -> None:
-    host.snapshot = ConnectionSnapshot(phase="ready", opened=True, port_name="COM3")
+    host._holder["snapshot"] = ConnectionSnapshot(
+        phase="ready", opened=True, port_name="COM3"
+    )
     host.is_use_keyboard.set(True)
     host._update_controller_status()
 
@@ -77,7 +95,9 @@ def test_ready_with_keyboard_says_which_inputs_are_accepted(host: Any) -> None:
 def test_mouse_and_gamepad_are_listed_without_becoming_exclusive_choices(
     host: Any,
 ) -> None:
-    host.snapshot = ConnectionSnapshot(phase="ready", opened=True, port_name="COM3")
+    host._holder["snapshot"] = ConnectionSnapshot(
+        phase="ready", opened=True, port_name="COM3"
+    )
     host.is_use_keyboard.set(True)
     host.is_use_gamepad.set(True)
     host.camera_lf.is_use_right_stick_mouse.set(True)
@@ -89,23 +109,27 @@ def test_mouse_and_gamepad_are_listed_without_becoming_exclusive_choices(
 
 
 def test_running_command_is_named_as_the_reason_for_stopping_input(host: Any) -> None:
-    host.snapshot = ConnectionSnapshot(phase="ready", opened=True, port_name="COM3")
+    host._holder["snapshot"] = ConnectionSnapshot(
+        phase="ready", opened=True, port_name="COM3"
+    )
     host.is_use_keyboard.set(True)
-    host._busy = True
+    host._holder["busy"] = True
     host._update_controller_status()
 
     assert _state(host) == "手動入力: 停止（コマンド実行中）"
 
 
 def test_ready_without_any_enabled_input_says_so(host: Any) -> None:
-    host.snapshot = ConnectionSnapshot(phase="ready", opened=True, port_name="COM3")
+    host._holder["snapshot"] = ConnectionSnapshot(
+        phase="ready", opened=True, port_name="COM3"
+    )
     host._update_controller_status()
 
     assert _state(host) == "手動入力: 停止（入力なし）"
 
 
 def test_failed_connection_is_not_shown_as_ready(host: Any) -> None:
-    host.snapshot = ConnectionSnapshot(
+    host._holder["snapshot"] = ConnectionSnapshot(
         phase="failed", opened=True, port_name="COM3", message="応答なし"
     )
     host._update_controller_status()

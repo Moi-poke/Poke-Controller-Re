@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from pokecon.domain.ui_inbox import UiInbox
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.controller_panel import ControllerPanel
 
 
 class _Var:
@@ -119,7 +119,7 @@ class _Source:
         self.invalidate_calls += 1
 
 
-class _Panel(SerialPanelMixin):
+class _Panel(ControllerPanel):
     def __init__(
         self,
         *,
@@ -129,7 +129,14 @@ class _Panel(SerialPanelMixin):
         focused: bool = False,
         enabled: bool = False,
     ) -> None:
-        self.settings = _Settings(index, deadzone)
+        settings = _Settings(index, deadzone)
+        serial = _Serial()
+        inbox = UiInbox()
+        super().__init__(
+            settings_provider=lambda: settings,
+            serial_provider=lambda: serial,
+            inbox_provider=lambda: inbox,
+        )
         self.gamepad_cb = _Combo()
         self.gamepad_choice = _Var("")
         self.gamepad_reconnect_btn = _Button()
@@ -137,14 +144,11 @@ class _Panel(SerialPanelMixin):
         self.gamepad_dz = _Var(field)
         self.gamepad_dz_spin = _Spin(focused)
         self.is_use_gamepad = _Var(enabled)
-        self.serial = _Serial()
         self._gamepad_ids: dict[int, str] = {}
         self._gamepad_names: dict[int, str] = {}
         self._gamepad_identity = ""
         self._gamepad_name = ""
         self.calls: list[str] = []
-        # 列挙と掴み直しはワーカー。結果は inbox 経由で GUI へ戻す。
-        self.inbox = UiInbox()
         self._gamepad_refresh_busy = False
         self._gamepad_refresh_thread: threading.Thread | None = None
         self._gamepad_restart_busy = False
@@ -153,6 +157,7 @@ class _Panel(SerialPanelMixin):
         self._gamepad_reconnect_busy = False
         self._gamepad_reconnect_thread: threading.Thread | None = None
         self._gamepad_skip_auto_restart = False
+        self._hidhide_gamepad_ok = True
 
     def refreshGamepads(self) -> None:
         """ワーカーを回し、テストでは完了まで待ってから返す。"""
@@ -292,7 +297,7 @@ def test_refresh_enumerates_off_the_tk_thread(monkeypatch: pytest.MonkeyPatch) -
     _install_source(monkeypatch, source)
 
     started = time.monotonic()
-    SerialPanelMixin.refreshGamepads(panel)
+    ControllerPanel.refreshGamepads(panel)
     assert time.monotonic() - started < 0.2
     # 列挙が終わるまでは前回の表示を保つ。
     assert panel.gamepad_choice.get() == "0: previous"
@@ -311,8 +316,8 @@ def test_refresh_does_not_stack_workers(monkeypatch: pytest.MonkeyPatch) -> None
     panel = _Panel()
     _install_source(monkeypatch, source)
 
-    SerialPanelMixin.refreshGamepads(panel)
-    SerialPanelMixin.refreshGamepads(panel)
+    ControllerPanel.refreshGamepads(panel)
+    ControllerPanel.refreshGamepads(panel)
     source.gate.set()
     _settle(panel)
     assert source.names_calls == 1

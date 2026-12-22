@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 from pokecon.domain.hidhide import HidHideStatus
-from pokecon.ui.serial_panel import SerialPanelMixin
+from pokecon.ui.controller_panel import ControllerPanel
 
 
 class _Serial:
@@ -36,15 +36,16 @@ class _Serial:
         pass
 
 
-class _Panel(SerialPanelMixin):
+class _Panel(ControllerPanel):
     """ゲームパッド欄だけを持つ最小のパネル。"""
 
     def __init__(self, root: tk.Tk, *, enabled: bool) -> None:
+        serial = _Serial()
+        super().__init__(serial_provider=lambda: serial)
         self.is_use_gamepad = tk.BooleanVar(master=root, value=enabled)
         self.cb_use_gamepad = ttk.Checkbutton(
             root, text="ゲームパッドで操作", variable=self.is_use_gamepad
         )
-        self.serial = _Serial()
         self.started = 0
 
     def activateGamepad(self) -> None:

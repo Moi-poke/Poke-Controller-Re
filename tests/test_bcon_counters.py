@@ -44,7 +44,7 @@ def test_latest_snapshot_is_coalesced_before_gui_drain() -> None:
 def test_serial_summary_renders_memory_without_transport_access() -> None:
     from bcon_ui_support import Widget
     from pokecon.domain.connection_state import ConnectionSnapshot
-    from pokecon.ui.serial_panel import SerialPanelMixin
+    from pokecon.ui.serial_panel import SerialPanel
 
     class Serial:
         @property
@@ -55,8 +55,15 @@ def test_serial_summary_renders_memory_without_transport_access() -> None:
         def uses_bcon(_name: str) -> bool:
             return True
 
-    obj: Any = SerialPanelMixin.__new__(SerialPanelMixin)
-    obj.serial = Serial()
+    settings = SimpleNamespace(
+        bcon_baud_index=SimpleNamespace(get=lambda: 3),
+        baud_rate=SimpleNamespace(get=lambda: "9600"),
+    )
+    obj: Any = SerialPanel(
+        serial_provider=lambda: Serial(),
+        settings_provider=lambda: settings,
+        transport_name_var=SimpleNamespace(get=lambda: "switch-bcon"),
+    )
     obj._connection_view = ConnectionSnapshot(
         opened=True,
         phase="ready",
@@ -68,11 +75,6 @@ def test_serial_summary_renders_memory_without_transport_access() -> None:
         rumble=b"\x0a\x05",
     )
     obj.com_port_name = SimpleNamespace(get=lambda: "COM3")
-    obj.transport_name = SimpleNamespace(get=lambda: "switch-bcon")
-    obj.settings = SimpleNamespace(
-        bcon_baud_index=SimpleNamespace(get=lambda: 3),
-        baud_rate=SimpleNamespace(get=lambda: "9600"),
-    )
     for name in (
         "connection_details",
         "connection_result",

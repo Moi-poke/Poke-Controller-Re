@@ -42,6 +42,7 @@ from pokecon.ui.audio_panel import AudioPanel
 from pokecon.ui.bcon_panel import BconPanel
 from pokecon.ui.camera_panel import CameraPanel
 from pokecon.ui.command_panel import CommandPanel
+from pokecon.ui.controller_panel import ControllerPanel
 from pokecon.ui.history_panel import HistoryPanel
 from pokecon.ui.layout_panel import LayoutPanel
 from pokecon.ui.live_resize import ResizeFreeze
@@ -64,11 +65,6 @@ TITLE_COMMAND_MAX = 20
 # ボタン等の説明（ツールチップ）。キーは部品の属性名。ショートカットのある
 # 操作はキーも書く（キーの束縛は ui/command_panel.py の _bind_keys が正）。
 TOOLTIPS: dict[str, str] = {
-    "reloadComPort": "選択した COM ポートへ接続する／接続済みなら接続し直す",
-    "refreshComPort": "COM ポートの一覧だけを更新する",
-    "disconnectComPort": "シリアルポートを閉じる",
-    "cb_show_serial": "送信したデータをログに残す（確認用）",
-    "simpleConButton": "仮想コントローラを別ウィンドウへ出す／タブに戻す",
     "compact_start": "コマンドを開始 / 停止 (F6 / Esc)",
     "compact_pause": "コマンドを一時停止 / 再開 (F7)",
 }
@@ -162,8 +158,76 @@ class PokeControllerApp:
             on_setting_changed=self._on_setting_changed,
             is_closing=lambda: self._closing,
         )
-        self.serial_panel = SerialPanel(self)
+        self.controller_panel: ControllerPanel
+        self.serial_panel: SerialPanel
+        self.bcon_panel: BconPanel
         self.history_panel: HistoryPanel
+        self.layout_panel: LayoutPanel
+        self.serial_panel = SerialPanel(
+            root_provider=lambda: self.__dict__.get("root"),
+            settings_provider=lambda: self.__dict__.get("settings"),
+            serial_provider=lambda: self.serial,
+            runner_provider=lambda: self.runner,
+            inbox_provider=lambda: self.__dict__.get("inbox"),
+            transport_name_var=self.__dict__.get("transport_name"),
+            arbitration_mode_var=self.__dict__.get("arbitration_mode"),
+            arbitration_cb_provider=lambda: self.controller_panel.arbitration_cb,
+            arbitration_hint_provider=lambda: self.controller_panel.arbitration_hint,
+            os_name=self.__dict__.get("os_name") or platform.system(),
+            is_closing=lambda: self._closing,
+            keyboard_enabled_getter=lambda: bool(
+                self.controller_panel.is_use_keyboard is not None
+                and self.controller_panel.is_use_keyboard.get()
+            ),
+            gamepad_enabled_getter=lambda: bool(
+                self.controller_panel.is_use_gamepad is not None
+                and self.controller_panel.is_use_gamepad.get()
+            ),
+            on_setting_changed=self._on_setting_changed,
+            on_update_title=self._update_title,
+            on_refresh_bcon_tab=lambda: self.bcon_panel._refresh_bcon_tab(),
+            on_select_bcon_tab=lambda: self.bcon_panel.select_bcon_tab(),
+            on_refresh_bcon_controls=lambda: self.bcon_panel._refresh_bcon_controls(),
+            on_set_manual_controls_pending=lambda pending: (
+                self.controller_panel.set_manual_controls_pending(pending)
+            ),
+            on_update_controller_status=lambda: (
+                self.controller_panel._update_controller_status()
+            ),
+            on_bind_keyboard_focus=lambda: (self.controller_panel._bindKeyboardFocus()),
+            on_unbind_keyboard_focus=lambda: (
+                self.controller_panel._unbindKeyboardFocus()
+            ),
+            on_activate_gamepad=lambda: self.controller_panel.activateGamepad(),
+            on_clear_gamepad=lambda: self.controller_panel.clear_gamepad(),
+            on_disable_manual_inputs=lambda: (
+                self.controller_panel.disable_manual_inputs()
+            ),
+        )
+        self.controller_panel = ControllerPanel(
+            root_provider=lambda: self.__dict__.get("root"),
+            settings_provider=lambda: self.__dict__.get("settings"),
+            serial_provider=lambda: self.serial,
+            preview_provider=lambda: self.camera_panel.preview,
+            camera_lf_provider=lambda: self.camera_panel.camera_lf,
+            runner_provider=lambda: self.runner,
+            tabs_scroll_provider=lambda: self.__dict__.get("tabs_scroll"),
+            inbox_provider=lambda: self.__dict__.get("inbox"),
+            status_input_provider=lambda: getattr(
+                self.layout_panel, "status_input", None
+            ),
+            kb_window_active=self.__dict__.get("_kb_window_active"),
+            gamepad_active=self.__dict__.get("_gamepad_active"),
+            is_closing=lambda: self._closing,
+            on_setting_changed=self._on_setting_changed,
+            on_apply_arbitration=lambda: self.serial_panel.applyArbitration(),
+            on_open_key_config=lambda: (
+                self.__dict__["menu"].OpenKeyConfig()
+                if self.__dict__.get("menu") is not None
+                and callable(getattr(self.__dict__["menu"], "OpenKeyConfig", None))
+                else None
+            ),
+        )
         self.command_panel = CommandPanel(
             root_provider=lambda: self.__dict__.get("root"),
             serial_provider=lambda: self.serial,
@@ -176,8 +240,8 @@ class PokeControllerApp:
             command_stats_provider=lambda: self.command_stats,
             open_folder_img_provider=lambda: self.camera_panel.open_folder_img,
             tabs_scroll_provider=lambda: self.__dict__.get("tabs_scroll"),
-            com_port_provider=lambda: self.__dict__.get("com_port"),
-            com_port_name_provider=lambda: self.__dict__.get("com_port_name"),
+            com_port_provider=lambda: self.serial_panel.com_port,
+            com_port_name_provider=lambda: self.serial_panel.com_port_name,
             current_baud_rate=lambda: int(self.serial_panel._currentBaudRate()),
             os_name=self.__dict__.get("os_name") or platform.system(),
             on_setting_changed=self._on_setting_changed,
@@ -194,10 +258,13 @@ class PokeControllerApp:
         self.bcon_panel = BconPanel(
             serial_provider=lambda: self.serial,
             runner_busy=lambda: bool(self.runner.is_busy()),
-            keyboard_enabled=lambda: bool(self.is_use_keyboard.get()),
+            keyboard_enabled=lambda: bool(
+                self.controller_panel.is_use_keyboard is not None
+                and self.controller_panel.is_use_keyboard.get()
+            ),
             transport_name_getter=lambda: str(self.transport_name.get()),
             inbox_provider=lambda: getattr(self, "inbox", None),
-            on_emulate_role=self.serial_panel._set_controller_layout_choice,
+            on_emulate_role=self.controller_panel._set_controller_layout_choice,
             on_refresh_com_ports=self.serial_panel.refreshComPorts,
             viewport_provider=lambda: getattr(self, "tabs_scroll", None),
         )
@@ -213,7 +280,6 @@ class PokeControllerApp:
             notebook_provider=lambda: getattr(self, "setting_nb", None),
             command_tab_provider=lambda: getattr(self, "tab_command", None),
         )
-        self.layout_panel: LayoutPanel
         self.log_panel = LogPanel(
             root_provider=lambda: self.__dict__.get("root"),
             serial_provider=lambda: self.serial,
@@ -268,6 +334,7 @@ class PokeControllerApp:
             self.camera_panel,
             self.audio_panel,
             self.serial_panel,
+            self.controller_panel,
             self.bcon_panel,
             self.command_panel,
             self.history_panel,
@@ -568,8 +635,8 @@ class PokeControllerApp:
             self.setting_nb, self.tab_audio, viewport=self.tabs_scroll
         )
         self.audio_panel.build(self.tab_audio, viewport=self.tabs_scroll)
-        self._build_serial_frame()
-        self._build_control_frame()
+        self.serial_panel.build(self.tab_serial)
+        self.controller_panel.build(self.tab_controller, viewport=self.tabs_scroll)
         self.command_panel.build(self.tab_command, viewport=self.tabs_scroll)
         self.history_panel.build(self.tab_history, viewport=self.tabs_scroll)
         log_area = self.log_panel.build(self.frame_1)
@@ -672,16 +739,7 @@ class PokeControllerApp:
     def _apply_settings_to_widgets(self) -> None:
         """設定ファイルの値を各 tk 変数へ流し込む。"""
         self.camera_panel.apply_settings(self.settings)
-        self.is_show_serial.set(self.settings.is_show_serial.get())
-        self.is_use_keyboard.set(self.settings.is_use_keyboard.get())
-        self.is_use_gamepad.set(self.settings.is_use_gamepad.get())
-        # 操作盤の種類（自動 / プロコン / Joy-Con L/R）。パッド一覧の
-        # 列挙より先に読むが、auto は名前が分かった時点で切り替わる。
-        self._load_controller_layout_setting()
-        # HidHide 未設定なら、設定に True が残っていても選べない状態へ戻す
-        # （判定は _build_control_frame の起動時1回）。
-        self._apply_hidhide_gamepad_gate()
-        self.gamepad_dz.set(str(self.settings.gamepad_deadzone.get()))
+        self.controller_panel.apply_settings(self.settings)
         # ウィンドウレイアウトとプロファイルの色。設定値が正（不正値は
         # Settings の補完で既定へ戻っている前提）。
         self.layout_mode.set(self.settings.layout.get())
@@ -693,34 +751,11 @@ class PokeControllerApp:
         self._pane_arranger.sash_ratios = parse_sash_ratios(
             str(self.settings.pane_sashes.get())
         )
-        self.com_port.set(self.settings.com_port.get())
-        self.com_port_name.set(self.settings.com_port_name.get())
-
         # 入力ログの表示。settings.ini の [Input Log] enabled と対にする
         self.show_input_log.set(self.settings.input_log_enabled.get())
         # ログ欄の表示（時刻・折り返し・まとめ・集約）。[Log View] と対にする
         self.log_panel.apply_settings(self.settings)
-
-        # 通信方式の候補と現在値。利用者定義のプラグインは
-        #   候補を組む前に読み込む（読み込み後でないと一覧に出ない）。
-        self._loadTransportPlugins()
-        self._refreshTransportChoices()
-        self._refreshArbitrationChoices()
-
-        # Baud Rate は候補で縛らない。GameCube の自動化や独自マイコンで
-        # 9600 / 4800 以外を使う人がいる。設定にある値が候補に無ければ
-        # 候補そのものへ足して選ぶ。矯正すると設定ファイルへ書き戻る
-        # 経路があるため、利用者の値が起動のたびに消える。
-        # 候補の組み直しと可否は _refreshBaudUi が受け持つ（bcon は別枠）。
-        self.baud_rate.set(str(self.settings.baud_rate.get()))
-        self._refreshBaudUi()
-
-        # 旧 settings.ini は com_port(番号) しか持たないことがある。
-        # 名前が空なら番号から COM<n> を組み立てて選び直せるようにする。
-        if not self.com_port_name.get() and self.com_port.get():
-            self.com_port_name.set(f"COM{self.com_port.get()}")
-        # 一覧を取り込み、前回のポートがあればそれを選ぶ
-        self.refreshComPorts()
+        self.serial_panel.apply_settings(self.settings)
 
         # 前回のウィンドウ位置とサイズを戻す
         self._restore_geometry()
@@ -736,7 +771,9 @@ class PokeControllerApp:
 
     def _update_title(self) -> None:
         """ウィンドウ名を今の状態に合わせて組み立て直す。"""
-        port_var = getattr(self, "com_port_name", None)
+        port_var = self.__dict__.get("com_port_name")
+        if port_var is None and self.__dict__.get("serial_panel") is not None:
+            port_var = self.serial_panel.com_port_name
         selected = port_var.get() if port_var is not None else ""
         title = build_window_title(
             NAME,
@@ -793,11 +830,7 @@ class PokeControllerApp:
         # after の ID は登録したウィジェットに紐づくため、同じ所有者へ
         # after_cancel する。停止の見張りとランプ巡回もここで片付ける。
         self.runner.cancel_watch()
-        self._dispose_connection_subscription()
-        try:
-            self._cancel_player_lamp_patrol()
-        except Exception as exc:
-            logger.warning(f"ランプ巡回の停止で例外: {exc}")
+        self.serial_panel.close()
         for widget, after_id in (
             (self.root, self._sash_after_id),
             (self.root, getattr(self, "_inbox_after_id", None)),
@@ -962,14 +995,7 @@ class PokeControllerApp:
         読んだ古い値で書き戻される。保存の入口は必ずここに集約する。
         """
         self.camera_panel.collect_settings(self.settings)
-        self.settings.is_show_serial.set(self.is_show_serial.get())
-        self.settings.is_use_keyboard.set(self.is_use_keyboard.get())
-        self.settings.is_use_gamepad.set(self.is_use_gamepad.get())
-        self._save_controller_layout_setting()
-        try:
-            self.settings.gamepad_deadzone.set(int(str(self.gamepad_dz.get())))
-        except Exception:
-            pass
+        self.controller_panel.collect_settings(self.settings)
         self.settings.layout.set(self.layout_mode.get())
         self.settings.profile_color.set(self.profile_color.get())
         self.settings.arrangement.set(self.arrangement.get())
@@ -980,21 +1006,12 @@ class PokeControllerApp:
         self.settings.pane_sashes.set(
             format_sash_ratios(self._pane_arranger.sash_ratios)
         )
-        # 列挙更新で選択が消えても、次回探す保存済みポートは消さない。
-        if self.com_port_name.get():
-            self.settings.com_port.set(self.com_port.get())
-            self.settings.com_port_name.set(self.com_port_name.get())
-        # BCON の index と既存のレガシー baud を混ぜない。
-        if not self.serial.uses_bcon(self.transport_name.get()):
-            self.settings.baud_rate.set(self._currentBaudRate())
+        self.serial_panel.collect_settings(self.settings)
         # 音声は表示名（"番号: 名前"）ではなく番号で保存する。
         # 表示のまま書くと次回開けない（同名重複の曖昧さ・est suffix）。
         self.audio_panel.collect_settings(self.settings)
         self.settings.input_log_enabled.set(self.show_input_log.get())
         self.log_panel.collect_settings(self.settings)
-        # 通信方式。起動引数で一時的に替えている場合も、
-        #   画面に出ている値＝実際に使っている値なのでそのまま保存する。
-        self.settings.transport_name.set(self.transport_name.get())
         self.settings.save()
 
     def _remember_geometry(self) -> None:
