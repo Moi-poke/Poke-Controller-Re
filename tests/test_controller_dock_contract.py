@@ -17,7 +17,7 @@ from Commands.Keys import Button, Hat
 from pokecon.domain.pad_layout import JOYCON_L, JOYCON_R, SHAPES, layout_shapes
 from pokecon.ui.controller_dock import ControllerDock
 from pokecon.ui.controller_pad import ControllerGUI
-from pokecon.ui.scroll_host import ScrollHost
+from pokecon.ui.shell import ScrollableFrame, palette_for
 
 
 class _Sender:
@@ -252,13 +252,13 @@ def test_the_docked_pad_is_scrolled_into_view_instead_of_squeezed(
     # Given: タブ欄はスクロールする入れ物の中にあり、一番高いタブ（Bcon）に
     #        合わせて中身が見える高さより高い。
     area.geometry("1000x280")
-    host = ScrollHost(area)
+    host = ScrollableFrame(area, palette_for("light"))
     host.pack(fill="both", expand=True)
-    host.inner.rowconfigure(0, weight=1)
-    host.inner.columnconfigure(0, weight=1)
-    tab = tk.Frame(host.inner)
+    host.body.rowconfigure(0, weight=1)
+    host.body.columnconfigure(0, weight=1)
+    tab = tk.Frame(host.body)
     tab.grid(row=0, column=0, sticky="nsew")
-    tk.Frame(host.inner, width=10, height=900).grid(row=0, column=1)
+    tk.Frame(host.body, width=10, height=900).grid(row=0, column=1)
     tk.Label(tab, text="上の設定").pack(fill="x")
     holder = tk.Frame(tab)
     holder.pack(fill="both", expand=True)
@@ -270,7 +270,7 @@ def test_the_docked_pad_is_scrolled_into_view_instead_of_squeezed(
     # Then: 見えている高さに押し込めず、自然な大きさで描く。はみ出た分は
     #       スクロールする欄の範囲に入る（切れたまま押せない、にしない）。
     assert pad.canvas.winfo_height() > 280
-    assert host.inner.winfo_reqheight() > host.canvas.winfo_height()
+    assert host.body.winfo_reqheight() > host.canvas.winfo_height()
 
     # When: the area is scrolled to the bottom.
     host.canvas.yview_moveto(1)

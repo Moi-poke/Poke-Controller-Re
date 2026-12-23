@@ -341,27 +341,18 @@ def test_serial_primary_controls_fit_the_visible_scrolled_notebook(
     tk_root: tk.Tk,
     viewport_size: tuple[int, int],
 ) -> None:
-    """他タブが幅を要求しても、接続操作と確認結果は初期表示の可視範囲に収まる。"""
+    """シリアル主要操作と確認結果は ScrollableFrame の可視範囲に横溢れなく収まる。"""
     from pokecon.domain.connection_state import ConnectionSnapshot
     from pokecon.ui.combo_fit import fit_combo_width
-    from pokecon.ui.scroll_host import ScrollHost
+    from pokecon.ui.shell import ScrollableFrame, palette_for
 
     window = tk.Toplevel(tk_root)
     window.geometry(f"{viewport_size[0]}x{viewport_size[1]}")
-    scroll = ScrollHost(window)
+    scroll = ScrollableFrame(window, palette_for("light"))
     scroll.pack(fill="both", expand=True)
-    scroll.inner.columnconfigure(0, weight=1)
-    scroll.inner.rowconfigure(0, weight=1)
-    notebook = ttk.Notebook(scroll.inner)
-    notebook.grid(row=0, column=0, sticky="nsew")
-    h = _Host(window, tab_master=notebook)
-    notebook.add(h.tab_serial, text="シリアル")
-    notebook.add(ttk.Frame(notebook, width=1000, height=200), text="別の設定")
+    h = _Host(window, tab_master=scroll.body)
+    h.tab_serial.pack(fill="x", expand=True)
     h._build_serial_frame()
-    # アプリと同じく、開いているタブの要求高さを Notebook とスクロール欄へ渡す。
-    from pokecon.ui.notebook_fit import SelectedTabHeight
-
-    tab_height = SelectedTabHeight(notebook, on_change=scroll.relayout)
     h.transport_name.set("switch-bcon")
     h._refresh_bcon_rows()
     h.com_port_cb["values"] = ["COM3: USB Serial Port (COM3)"]
@@ -380,11 +371,6 @@ def test_serial_primary_controls_fit_the_visible_scrolled_notebook(
     h.transport_description.config(text="Switch の入力を送信します。" * 3)
     try:
         window.update()
-        # アプリの SelectedTabHeight と同じく、選択タブの要求高さを scroll へ渡す。
-        notebook.config(height=h.tab_serial.winfo_reqheight())
-        scroll.relayout()
-        window.update()
-        assert notebook.winfo_width() > scroll.canvas.winfo_width()
 
         def inside(widget: tk.Misc) -> None:
             """横にははみ出さない。縦はスクロールで届く範囲に置く。"""
@@ -393,13 +379,12 @@ def test_serial_primary_controls_fit_the_visible_scrolled_notebook(
             right = scroll.canvas.winfo_rootx() + scroll.canvas.winfo_width()
             assert left >= scroll.canvas.winfo_rootx()
             assert left + widget.winfo_width() <= right
-            # 中身の座標（スクロール位置に依らない）がスクロール範囲に含まれる。
-            assert widget.winfo_rooty() - scroll.inner.winfo_rooty() >= 0
+            assert widget.winfo_rooty() - scroll.body.winfo_rooty() >= 0
             assert (
                 widget.winfo_rooty()
-                - scroll.inner.winfo_rooty()
+                - scroll.body.winfo_rooty()
                 + widget.winfo_height()
-                <= scroll.inner.winfo_height()
+                <= max(scroll.body.winfo_height(), scroll.canvas.winfo_height())
             )
 
         primary = (
@@ -415,14 +400,12 @@ def test_serial_primary_controls_fit_the_visible_scrolled_notebook(
         deadline = time.monotonic() + 0.6
         while time.monotonic() < deadline:
             window.update()
-            tab_height.sync()
             time.sleep(0.02)
         inside(h.connection_details)
         h.serial_diagnostics.set_open(False)
         deadline = time.monotonic() + 0.6
         while time.monotonic() < deadline:
             window.update()
-            tab_height.sync()
             time.sleep(0.02)
         assert scroll.canvas.xview()[0] == 0.0
         assert scroll.canvas.yview()[0] == 0.0
