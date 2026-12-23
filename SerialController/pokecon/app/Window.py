@@ -205,7 +205,7 @@ class PokeControllerApp:
             on_apply_profile_color=lambda color: self.layout_panel.applyProfileColor(
                 color
             ),
-            on_apply_layout=lambda: self.layout_panel.applyLayout(),
+            on_apply_layout=lambda: self.layout_panel.apply_layout(),
             on_apply_content_minsize=self._apply_content_minsize,
             on_select_device_tab=lambda: self.select_tab("device"),
         )
@@ -451,7 +451,7 @@ class PokeControllerApp:
             reload_audio=self.audio_panel.reloadAudio,
             select_bcon_tab=self.bcon_panel.select_bcon_tab,
             apply_input_log_settings=self.serial_panel._apply_input_log_settings,
-            apply_display_settings=self.camera_panel.applyDisplaySettings,
+            apply_display_settings=self._apply_display_settings,
             reload_commands=self.command_panel.reloadCommands,
             exit_app=self.exit,
         )
@@ -537,20 +537,12 @@ class PokeControllerApp:
             theme_var=self.theme_var,
             on_set_theme=self.set_theme,
             on_open_filter=self.camera_panel.openFilterDialog,
-            on_open_serial_monitor=self.menu.OpenSerialMonitor,
         )
         self.root.bind("<Control-Shift-M>", lambda _e: self.toggle_compact_mode())
         self.root.bind("<Control-Shift-m>", lambda _e: self.toggle_compact_mode())
         self.root.bind("<Configure>", self._on_shell_configure, add="+")
         # プレビュー初期モードを実設定へ同期（既定は fit = 自動 (16:9)）
-        cur_mode = str(self.camera_panel.show_mode.get() or "fit")
-        if cur_mode == "fixed":
-            cur_sz = str(self.camera_panel.show_size.get() or "640x360").replace(
-                "x", "×"
-            )
-            self.preview_card.size_var.set(cur_sz)
-        else:
-            self.preview_card.size_var.set("自動 (16:9)")
+        self._sync_preview_size_var()
         self.layout_panel._apply_layout()
         self._apply_content_minsize()
         self.root.geometry("1280x760")
@@ -908,6 +900,34 @@ class PokeControllerApp:
             self.log_panel._clear_pins()
         else:
             self.log_panel.clearLog()
+
+    def _sync_preview_size_var(self) -> None:
+        """camera_panel の表示モード・サイズをプレビュー上バーの表示へ揃える。"""
+        preview_card = getattr(self, "preview_card", None)
+        if preview_card is None:
+            return
+        show_mode = getattr(self.camera_panel, "show_mode", None)
+        show_size = getattr(self.camera_panel, "show_size", None)
+        cur_mode = str(show_mode.get() if show_mode is not None else "fit") or "fit"
+        if cur_mode == "fixed":
+            cur_sz = str(show_size.get() if show_size is not None else "640x360")
+            preview_card.size_var.set((cur_sz or "640x360").replace("x", "×"))
+        else:
+            preview_card.size_var.set("自動 (16:9)")
+
+    def _apply_display_settings(
+        self,
+        mode: str,
+        size: str,
+        color: str | None = None,
+        fps: str | None = None,
+        renderer: str | None = None,
+    ) -> None:
+        """表示設定ダイアログの適用後にプレビュー上バーの表示も同期する。"""
+        self.camera_panel.applyDisplaySettings(
+            mode, size, color=color, fps=fps, renderer=renderer
+        )
+        self._sync_preview_size_var()
 
     def _toggle_preview_render(self) -> None:
         view = self.camera_panel.is_show_realtime_view

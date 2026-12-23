@@ -698,20 +698,14 @@ def populate_tools_menu_from_menubar(
     theme_var: tk.StringVar,
     on_set_theme: Callable[[str], Any],
     on_open_filter: Callable[[], Any],
-    on_open_serial_monitor: Callable[[], Any],
 ) -> None:
     """ヘッドレス保持した PokeController_Menubar の全項目をツールメニューへ載せる。"""
     target_menu.delete(0, "end")
 
-    # よく使うショートカットを先頭に
+    # よく使うショートカットを先頭に（シリアルモニタ等は下のカスケードに一本化）
     target_menu.add_command(
         label="🎨 表示専用フィルタ調整...",
         command=on_open_filter,
-        font=FONT_UI,
-    )
-    target_menu.add_command(
-        label="📡 シリアルモニター起動...",
-        command=on_open_serial_monitor,
         font=FONT_UI,
     )
     theme_menu = tk.Menu(target_menu, tearoff=False, font=FONT_UI)
@@ -734,7 +728,7 @@ def populate_tools_menu_from_menubar(
     for attr, label in (
         ("menu_file", "ファイル"),
         ("menu_command", "コマンド"),
-        ("menu_view", "表示・レイアウト"),
+        ("menu_view", "表示"),
         ("menu_connect", "接続"),
         ("menu_tools", "ツール"),
         ("menu_help", "ヘルプ"),

@@ -71,3 +71,67 @@ def test_command_state_snapshot_defaults() -> None:
     assert snap.is_paused is False
     assert snap.command_name == ""
     assert snap.stop_waited == 0
+
+
+def test_camera_panel_on_apply_layout_calls_layout_panel_apply_layout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: Window._init_panels() で組み立てたカメラパネルとレイアウトパネル
+    app: Any = PokeControllerApp.__new__(PokeControllerApp)
+    app._init_panels()
+    called: list[str] = []
+    monkeypatch.setattr(
+        app.layout_panel, "apply_layout", lambda: called.append("apply_layout")
+    )
+
+    # When: カメラパネルの _apply_layout()（プレビューサイズ変更時など）を呼ぶ
+    app.camera_panel._apply_layout()
+
+    # Then: 引数不足の TypeError にならず layout_panel.apply_layout() が呼ばれる
+    assert called == ["apply_layout"]
+
+
+def test_apply_display_settings_syncs_preview_card_size_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: 表示設定変更後に preview_card.size_var が同期されるべきアプリ構成
+    app: Any = PokeControllerApp.__new__(PokeControllerApp)
+    app._init_panels()
+
+    class _Var:
+        def __init__(self, value: str) -> None:
+            self._v = value
+
+        def get(self) -> str:
+            return self._v
+
+        def set(self, value: str) -> None:
+            self._v = value
+
+    app.camera_panel.show_mode = _Var("fit")
+    app.camera_panel.show_size = _Var("640x360")
+    preview_var = _Var("自動 (16:9)")
+    app.preview_card = type("_Card", (), {"size_var": preview_var})()
+
+    def _fake_apply(
+        mode: str,
+        size: str,
+        color: str | None = None,
+        fps: str | None = None,
+        renderer: str | None = None,
+    ) -> None:
+        _ = (color, fps, renderer)
+        app.camera_panel.show_mode.set(mode)
+        app.camera_panel.show_size.set(size)
+
+    monkeypatch.setattr(app.camera_panel, "applyDisplaySettings", _fake_apply)
+
+    # When: 固定サイズ 960x540 を適用し、続いて fit に戻す
+    app._apply_display_settings("fixed", "960x540")
+    fixed_label = preview_var.get()
+    app._apply_display_settings("fit", "960x540")
+    fit_label = preview_var.get()
+
+    # Then: プレビュー上バーの表記も追従する
+    assert fixed_label == "960×540"
+    assert fit_label == "自動 (16:9)"

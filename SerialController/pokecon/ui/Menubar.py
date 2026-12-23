@@ -6,13 +6,11 @@ from typing import Any
 
 from loguru import logger
 from pokecon.app import DiscordNotify
-from pokecon.domain.pane_arrangement import ARRANGEMENTS
 from pokecon.ui import WindowUtils
 from pokecon.ui.InputLogConfig import InputLogConfig
 from pokecon.ui.KeyConfig import PokeKeycon
 from pokecon.ui.SerialMonitor import SerialMonitor
 from pokecon.ui.app_context import AppActions
-from pokecon.ui.layout_panel import STATUS_ITEMS
 from pokecon.ui.window_aspect import WindowAspectLock
 
 # 使い方の置き場所（ヘルプ > ドキュメント / バージョン情報）。
@@ -26,6 +24,7 @@ SHORTCUTS: tuple[tuple[str, str], ...] = (
     ("F7", "一時停止 / 再開"),
     ("Esc", "コマンドを停止"),
     ("Ctrl+K", "コマンドを選択"),
+    ("Ctrl+Shift+M", "コンパクト表示を切り替え"),
 )
 
 
@@ -139,55 +138,6 @@ class PokeController_Menubar(tk.Menu):
         # サイズとは別の概念なので、頭に置いて区切る。
         m.add_command(label="表示設定...", command=self.OpenDisplaySettings)
         m.add_separator()
-        # ウィンドウのレイアウト。複数台を 1 画面に並べるときに使う。
-        # variable を共有して 1 組のラジオにする。
-        for value, text in (
-            ("standard", "標準"),
-            ("compact", "コンパクト（複数台向け）"),
-            ("preview", "プレビューのみ"),
-        ):
-            m.add_radiobutton(
-                command=self._layout_command(value),
-                label=text,
-                value=value,
-                variable=self.app.layout_mode,
-            )
-        m.add_separator()
-        # 欄の並べ方（標準レイアウトのとき効く）。仕切りはドラッグで動かせる。
-        for value, text in ARRANGEMENTS:
-            m.add_radiobutton(
-                command=self._arrangement_command(value),
-                label=text,
-                value=value,
-                variable=self.app.arrangement,
-            )
-        # 設定タブとログの出し入れ（折りたたみ）。プレビューは常に出す。
-        for name, text, var in (
-            ("tabs", "設定タブ", self.app.show_tabs_pane),
-            ("log", "ログ", self.app.show_log_pane),
-        ):
-            m.add_checkbutton(
-                label=text,
-                variable=var,
-                command=self._pane_command(name, var),
-            )
-        # 下端の状態バーに何を常時表示するか。状態はタブ内ではなく、
-        # どのタブでも見える 1 行に出す方針なので、項目を選べるようにする。
-        status_vars = getattr(self.app, "status_item_vars", None)
-        if isinstance(status_vars, dict) and status_vars:
-            status_menu = tk.Menu(m, tearoff=False)
-            for key, text in STATUS_ITEMS:
-                if key not in status_vars:
-                    continue
-                status_menu.add_checkbutton(
-                    label=text,
-                    variable=status_vars[key],
-                    command=self._status_item_command(key),
-                )
-            m.add_cascade(label="常時表示する項目", menu=status_menu)
-        # ドラッグの代わりの手段（ドラッグできない／動かしすぎたときの戻り道）。
-        m.add_command(label="仕切りを既定の位置に戻す", command=act.reset_pane_sashes)
-        m.add_separator()
         m.add_command(
             label="ウィンドウ 1280x720",
             command=lambda: self.applyWindowSize(1280, 720),
@@ -231,22 +181,6 @@ class PokeController_Menubar(tk.Menu):
         m.add_command(label="エラー報告をコピー...", command=self.OpenErrorReport)
         m.add_separator()
         m.add_command(label="バージョン情報", command=self.ShowAbout)
-
-    def _arrangement_command(self, value: str) -> Any:
-        """並べ方 1 つ分の command（ループ変数を閉じ込める）。"""
-        return lambda: self.actions.apply_arrangement(value)
-
-    def _status_item_command(self, key: str) -> Any:
-        """状態バーの項目 1 つ分の command（ループ変数を閉じ込める）。"""
-        return lambda: self.actions.apply_status_item(key)
-
-    def _pane_command(self, name: str, var: Any) -> Any:
-        """欄の出し入れ 1 つ分の command。チェックの状態をそのまま渡す。"""
-        return lambda: self.actions.set_pane_visible(name, bool(var.get()))
-
-    def _layout_command(self, value: str) -> Any:
-        """レイアウト 1 つ分の command。ループ変数を取り違えないよう閉じ込める。"""
-        return lambda: self.actions.apply_layout(value)
 
     def _os_name(self) -> str:
         import platform
@@ -335,7 +269,11 @@ class PokeController_Menubar(tk.Menu):
         """メインウィンドウ全体を指定サイズにする。保存は終了時に行う。
 
         16:9 固定中は、大きさを変えた後に外形が 16:9 になるよう掛け直す。
+        コンパクト表示中は専用寸法を維持するため変更しない。
         """
+        if bool(getattr(self.app, "_compact_active", False)):
+            logger.info("コンパクト表示中はウィンドウサイズを変更できません。")
+            return
         root: Any = self.root
         try:
             root.geometry(f"{int(width)}x{int(height)}")
@@ -351,7 +289,12 @@ class PokeController_Menubar(tk.Menu):
 
         wm_aspect だけでは Windows で効かないため、ui.window_aspect に任せる。
         入れられなかったときはチェックを外し、今の状態と食い違わせない。
+        コンパクト表示中は有効化できないためチェックを戻す。
         """
+        if lock and bool(getattr(self.app, "_compact_active", False)):
+            self.aspect_locked.set(False)
+            logger.info("コンパクト表示中は 16:9 固定を有効にできません。")
+            return
         if self._aspect_lock is None:
             self._aspect_lock = WindowAspectLock(self.root)
         effective = self._aspect_lock.set_enabled(lock)
@@ -361,10 +304,9 @@ class PokeController_Menubar(tk.Menu):
         logger.info(f"縦横比の固定を{'有効' if lock else '解除'}にしました。")
 
     def OpenBconSetup(self) -> None:
-        """Bcon設定タブを前面にする。別窓は開かない。
+        """BCON 設定（接続タブ内埋め込み）を前面にする。別窓は開かない。
 
-        タブは Transport が bcon 系のときだけ出る。出ていないときは、
-        メニューが無反応に見えないよう理由を画面へ出す。
+        switch-bcon 系以外では表示されないため、接続タブへ移って理由を案内する。
         """
         logger.debug("Select Bcon tab")
         if self.actions.select_bcon_tab():
@@ -373,7 +315,7 @@ class PokeController_Menubar(tk.Menu):
         self.app.transport_cb.focus_set()
         messagebox.showinfo(
             "BCON 設定",
-            "通信方式で「Pico 中継（USB）」(switch-bcon) を選択してください。",
+            "「接続」タブの通信方式で「Pico 中継（USB）」(switch-bcon) を選択してください。",
         )
 
     def OpenSerialMonitor(self) -> None:

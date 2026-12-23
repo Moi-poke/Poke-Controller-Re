@@ -30,6 +30,7 @@ class _App:
         self.arrangement = tk.StringVar(master=root, value="log_right")
         self.show_tabs_pane = tk.BooleanVar(master=root, value=True)
         self.show_log_pane = tk.BooleanVar(master=root, value=True)
+        self._compact_active = False
         self.args: list[tuple[str, tuple[Any, ...]]] = []
 
     def __getattr__(self, name: str) -> Any:
@@ -152,30 +153,37 @@ def test_settings_and_help_items_live_under_tools_and_help(
         ]
 
 
-def test_the_view_menu_picks_the_arrangement_and_collapses_panes(
+def test_the_view_menu_keeps_display_and_window_size_items_only(
     bar: tuple[PokeController_Menubar, _App],
 ) -> None:
     # Given: the view menu.
-    menubar, app = bar
+    menubar, _app = bar
     view = _submenu(menubar, "表示(V)")
     labels = [t for _k, t in _entries(view)]
 
-    # Then: 並べ方は 3 択のラジオ（今の値に印が付く）、欄はチェックで出し入れ。
-    for label in ("タブを右（全高）", "ログを右", "ログを下"):
-        assert view.type(_index(view, label)) == "radiobutton"
-    assert "右にタブとログ" not in labels
-    assert "縦一列" not in labels
-    for label in ("設定タブ", "ログ"):
-        assert view.type(_index(view, label)) == "checkbutton"
-    assert labels.index("ログを下") < labels.index("設定タブ")
+    # Then: 新シェルで機能しない旧レイアウト系項目は出さない。
+    for removed in (
+        "標準",
+        "コンパクト（複数台向け）",
+        "プレビューのみ",
+        "タブを右（全高）",
+        "ログを右",
+        "ログを下",
+        "設定タブ",
+        "ログ",
+        "常時表示する項目",
+        "仕切りを既定の位置に戻す",
+    ):
+        assert removed not in labels
 
-    # When: an arrangement and a collapse are chosen.
-    view.invoke(_index(view, "ログを下"))
-    view.invoke(_index(view, "ログ"))
-
-    # Then: アプリ側の入口に、選んだ値がそのまま渡る。
-    assert ("applyArrangement", ("log_bottom",)) in app.args
-    assert ("setPaneVisible", ("log", False)) in app.args
+    # And: 表示設定とウィンドウサイズ／16:9 固定は残す。
+    for kept in (
+        "表示設定...",
+        "ウィンドウ 1280x720",
+        "ウィンドウ 1920x1080",
+        "16:9 に固定",
+    ):
+        assert kept in labels
 
 
 def test_open_key_config_reuses_existing_window_instead_of_duplicating(
@@ -191,3 +199,27 @@ def test_open_key_config_reuses_existing_window_instead_of_duplicating(
         assert menubar.key_config is first
     finally:
         menubar.closingKeyConfig()
+
+
+def test_window_size_and_aspect_lock_are_guarded_in_compact_mode(
+    bar: tuple[PokeController_Menubar, _App],
+) -> None:
+    # Given: コンパクト表示中のアプリ
+    menubar, app = bar
+    app._compact_active = True
+    before_geo = app.root.geometry()
+
+    # When: サイズ変更と 16:9 固定を試す
+    menubar.applyWindowSize(1920, 1080)
+    menubar.aspect_locked.set(True)
+    menubar.lockAspect(True)
+
+    # Then: コンパクト寸法を保ち、16:9 固定チェックも戻される
+    assert app.root.geometry() == before_geo
+    assert menubar.aspect_locked.get() is False
+
+
+def test_shortcuts_include_compact_mode_toggle() -> None:
+    from pokecon.ui.Menubar import SHORTCUTS
+
+    assert ("Ctrl+Shift+M", "コンパクト表示を切り替え") in SHORTCUTS
