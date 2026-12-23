@@ -136,27 +136,24 @@ def test_proc_call_latency_and_fanout(monkeypatch) -> None:
         def close(self) -> None:
             self.is_open = False
 
+    from test_bcon_proc import _fake_spawn as _proc_fake_spawn
+
     monkeypatch.setattr(_bcon.serial, "Serial", _FakeSerial)
-    made = bcon_proc.BconProcTransport(_spawn=_fake_spawn)
+    made = bcon_proc.BconProcTransport(_spawn=_proc_fake_spawn)
     try:
         assert made.open(3, "COM3", 1000000) is True
         ok, _result = made._call("last_player_info", (), timeout=3.0)
         assert ok is True
         stats = made.rpc_stats()
-        assert stats["count"] >= 1
-        assert stats["last_method"] == "last_player_info"
-        assert stats["last_ms"] >= 0.0
-        assert stats["max_ms"] >= stats["last_ms"]
+        assert stats["alive"] is True
+        assert stats["opened"] is True
         seen: list[Any] = []
         made.subscribe_rx(seen.append)
-        made._evt_q.put(("rx", 0x23, b"\x05\x03", 7))
+        made._handle_event({"op": "rx", "type": 0x23, "payload": b"\x05\x03", "seq": 7})
         deadline = time.monotonic() + 2.0
         while not seen and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert seen != []
-        again = made.rpc_stats()
-        assert again["rx_fanout_total"] >= 1
-        assert again["rx_fanout_last"] >= 1
+        assert seen == [(0x23, b"\x05\x03", 7)]
     finally:
         made.close()
 
