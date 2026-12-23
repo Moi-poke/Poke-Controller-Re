@@ -230,10 +230,15 @@ class CameraPanel:
         )
 
     def build_tab(
-        self, setting_nb: Any = None, before_tab: Any = None, *, viewport: Any = None
+        self,
+        setting_nb: Any = None,
+        before_tab: Any = None,
+        *,
+        viewport: Any = None,
+        parent: Any = None,
     ) -> None:
         """カメラタブを組み立ててツールチップを付与する。"""
-        self._build_camera_tab(setting_nb, before_tab, viewport=viewport)
+        self._build_camera_tab(setting_nb, before_tab, viewport=viewport, parent=parent)
         self._attach_tooltips(
             (
                 (self.reloadButton, "カメラの接続をやり直す"),
@@ -410,17 +415,22 @@ class CameraPanel:
         # 置き場所は仕切り（ui/pane_layout.py）が決める。ここでは grid しない。
 
     def _build_camera_tab(
-        self, setting_nb: Any = None, before_tab: Any = None, *, viewport: Any = None
+        self,
+        setting_nb: Any = None,
+        before_tab: Any = None,
+        *,
+        viewport: Any = None,
+        parent: Any = None,
     ) -> None:
-        """カメラタブ。カメラの選択と表示フィルタを置く。
-
-        取り込み機器の設定（カメラ・オーディオ）を隣に並べるため、
-        オーディオタブの前へ入れる。setting_nb ができた後に呼ぶ。
-        """
+        """カメラ設定欄。parent を渡すと既存タブ（機器）内へ埋め込む。"""
         nb = setting_nb if setting_nb is not None else self.setting_nb
         anchor = before_tab if before_tab is not None else self.tab_audio
-        self.tab_camera = ttk.Frame(nb)
-        nb.insert(anchor, self.tab_camera, text="カメラ")
+        if parent is not None:
+            self.tab_camera = ttk.Frame(parent)
+            self.tab_camera.pack(side="top", fill="x")
+        else:
+            self.tab_camera = ttk.Frame(nb)
+            nb.insert(anchor, self.tab_camera, text="カメラ")
         frame = ttk.Frame(self.tab_camera, padding=(6, 4))
         self.camera_tab_frame = frame
         frame.columnconfigure(0, weight=1)

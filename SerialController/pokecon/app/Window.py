@@ -26,7 +26,7 @@ from pokecon import __version__ as _POKECON_VERSION, paths
 from pokecon.app import Settings
 from pokecon.app.app_controller import AppController, build_window_title
 from pokecon.domain import CommandHistory, CommandStats, PokeConLogger
-from pokecon.domain.display_mode import DEFAULT_LAYOUT
+from pokecon.domain.display_mode import DEFAULT_LAYOUT, PROFILE_COLORS
 from pokecon.domain.pane_arrangement import (
     DEFAULT_ARRANGEMENT,
     format_sash_ratios,
@@ -49,6 +49,8 @@ from pokecon.ui.log_panel import LogPanel
 from pokecon.ui.panel_protocol import ClosablePanel, SettingsAwarePanel
 from pokecon.ui.preview_clock import StopResult
 from pokecon.ui.serial_panel import SerialPanel
+from pokecon.ui.theme import DEFAULT_THEME, ThemeManager, normalize_theme
+from pokecon.ui.widgets.command_header import CommandHeader
 from pokecon.ui.widgets.notebook_fit import SelectedTabHeight
 from pokecon.ui.widgets.pane_layout import PaneArranger
 from pokecon.ui.widgets.scroll_host import ScrollHost
@@ -106,6 +108,15 @@ class PokeControllerApp:
     runner: CommandRunner
     _closing: bool
     layout_mode: tk.StringVar
+    command_header: CommandHeader
+    frame_1: ttk.Frame
+    tabs_scroll: ScrollHost
+    setting_nb: ttk.Notebook
+    tab_command: ttk.Frame
+    tab_controller: ttk.Frame
+    tab_serial: ttk.Frame
+    tab_device: ttk.Frame
+    setting_tab_height: SelectedTabHeight
 
     def _init_panels(self) -> None:
         """各 UI パネルをコンポジションとして組み立てる。"""
@@ -317,6 +328,8 @@ class PokeControllerApp:
             on_apply_content_minsize=self._apply_content_minsize,
             on_set_log_pin_tab_mode=self.log_panel.setLogPinTabMode,
             on_setting_changed=self._on_setting_changed,
+            header_provider=lambda: self.__dict__.get("command_header"),
+            theme_manager_provider=lambda: self.__dict__.get("theme_manager"),
         )
         self._panels: tuple[Any, ...] = (
             self.camera_panel,
@@ -400,6 +413,11 @@ class PokeControllerApp:
 
         self._init_panels()
         self._init_state()
+        self.theme_manager = ThemeManager(self.root, DEFAULT_THEME)
+        self.theme_manager.apply(DEFAULT_THEME)
+        self.theme_manager.subscribe(
+            lambda _p, _m: self.layout_panel.apply_theme_colors()
+        )
         # 裏スレッドからの受け渡し箱。ワーカーは積むだけにし、取り出しは
         # GUI スレッドが行う。_build_ui が起動するパッド列挙などの
         # ワーカーも使うため、UI 構築より先に作る。
@@ -442,6 +460,14 @@ class PokeControllerApp:
         self.actions = self._build_app_actions()
         self.menu = PokeController_Menubar(self, actions=self.actions)
         self.root.config(menu=self.menu)
+        self.command_header.populate_tools_menu(
+            menu=self.menu,
+            theme_var=self.theme_var,
+            on_set_theme=self.set_theme,
+            on_select_device_tab=lambda: self.select_tab("device"),
+        )
+        self.root.bind("<Control-Shift-M>", lambda _e: self.toggle_compact_mode())
+        self.root.bind("<Control-Shift-m>", lambda _e: self.toggle_compact_mode())
         # プレビュー確定後に設定どおりのレイアウトを適用する。ここで入れ替えないと、
         # 隠す部品があるのに標準のまま見せる、またはプレビューが標準用の要求
         # サイズのままになる（起動が 1 回ぶんずれる）。
@@ -557,6 +583,7 @@ class PokeControllerApp:
         # どちらの変数もそれより前に存在している必要がある。
         self.layout_mode = tk.StringVar(value=DEFAULT_LAYOUT)
         self.profile_color = tk.StringVar(value="")
+        self.theme_var = tk.StringVar(value=DEFAULT_THEME)
         # 欄の並べ方と、設定タブ・ログの表示/非表示（折りたたみ）。
         self.arrangement = tk.StringVar(value=DEFAULT_ARRANGEMENT)
         self.show_tabs_pane = tk.BooleanVar(value=True)
@@ -628,10 +655,30 @@ class PokeControllerApp:
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
+        # 上端の常設コマンドヘッダ（プロファイル色帯 + 40px コマンド行）
+        self.command_header = CommandHeader(
+            self.root,
+            profile_name=self.profile,
+            profile_color=self.profile_color.get(),
+            on_open_command_palette=self.command_panel.openCommandPalette,
+            on_start_stop=self._header_start_stop,
+            on_pause=self.command_panel.PauseCommandWithF7,
+            on_open_blockly=lambda: (
+                self.menu.OpenBlocklyEditor()
+                if getattr(self, "menu", None) is not None
+                else None
+            ),
+            on_toggle_compact=self.toggle_compact_mode,
+            on_toggle_theme=self.toggle_theme,
+            on_select_device_tab=lambda: self.select_tab("device"),
+        )
+        self.theme_manager.subscribe(self.command_header.apply_theme)
+        self.command_header.pack(side="top", fill="x")
+
         # 本体は窓いっぱいの枠。窓全体はスクロールさせず、欄ごとに窓の大きさへ
         # 合わせる（ログは折り返し、プレビューは縮む）。収まらない設定タブだけ
         # 欄の中でスクロールする（_build_setting_tabs）。
-        self.frame_1 = ttk.Frame(self.root)
+        self.frame_1 = ttk.Frame(self.root, style="Root.TFrame")
         # カメラ枠と実行バーを縦に並べる入れ物。実行バーをカメラの
         # Labelframe の外へ出し、カメラの操作に見えないようにする。
         self.preview_area = ttk.Frame(self.frame_1)
@@ -639,15 +686,19 @@ class PokeControllerApp:
         self.preview_area.columnconfigure(0, weight=1)
         self.camera_panel.build_frame(self.preview_area)
         self._build_setting_tabs()
-        # カメラの選択と表示フィルタはカメラタブ（タブ枠ができてから組む）。
-        self.camera_panel.build_tab(
-            self.setting_nb, self.tab_audio, viewport=self.tabs_scroll
-        )
-        self.audio_panel.build(self.tab_audio, viewport=self.tabs_scroll)
-        self.serial_panel.build(self.tab_serial)
+        # --- 実行タブ: スクリプト一覧 / 実行履歴 ---
+        self._build_run_tab_contents()
+        # --- 操作タブ ---
         self.controller_panel.build(self.tab_controller, viewport=self.tabs_scroll)
-        self.command_panel.build(self.tab_command, viewport=self.tabs_scroll)
-        self.history_panel.build(self.tab_history, viewport=self.tabs_scroll)
+        # --- 接続タブ: シリアル + BCON（bcon 系選択時） ---
+        self.serial_panel.build(self.tab_serial)
+        self.bcon_embedded_host = ttk.Frame(self.tab_serial)
+        self.bcon_embedded_host.pack(side="top", fill="x")
+        self.bcon_panel.build(
+            self.setting_nb, self.tab_serial, embedded_parent=self.bcon_embedded_host
+        )
+        # --- 機器タブ: カメラ / 音声 / プロファイル・外観テーマ ---
+        self._build_device_tab_contents()
         log_area = self.log_panel.build(self.frame_1)
         # 3 つの欄を仕切りに載せる道具。並べ方は _apply_layout が決める。
         self._pane_arranger = PaneArranger(
@@ -666,6 +717,159 @@ class PokeControllerApp:
         self.frame_1.pack(expand=True, fill="both", side="top")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
+    def _build_run_tab_contents(self) -> None:
+        """実行タブ内に『スクリプト一覧 / 実行履歴』切替を組む。"""
+        bar = ttk.Frame(self.tab_command, padding=(6, 6, 6, 2))
+        bar.pack(side="top", fill="x")
+        self._run_subview = "list"
+        self.run_list_btn = ttk.Button(
+            bar,
+            text="スクリプト一覧",
+            style="ChipActive.TButton",
+            command=lambda: self.set_run_subview("list"),
+        )
+        self.run_list_btn.pack(side="left", padx=(0, 4))
+        self.run_history_btn = ttk.Button(
+            bar,
+            text="実行履歴",
+            style="Chip.TButton",
+            command=lambda: self.set_run_subview("history"),
+        )
+        self.run_history_btn.pack(side="left")
+
+        self.run_list_host = ttk.Frame(self.tab_command)
+        self.run_history_host = ttk.Frame(self.tab_command)
+        self.tab_history = self.run_history_host
+        self.run_list_host.pack(side="top", fill="both", expand=True)
+
+        self.command_panel.build(self.run_list_host, viewport=self.tabs_scroll)
+        self.history_panel.build(self.run_history_host, viewport=self.tabs_scroll)
+
+    def set_run_subview(self, view: str) -> None:
+        """実行タブ内の表示（list / history）を切り替える。"""
+        target = "history" if view == "history" else "list"
+        self._run_subview = target
+        if target == "history":
+            self.run_list_host.pack_forget()
+            self.run_history_host.pack(side="top", fill="both", expand=True)
+            self.run_list_btn.configure(style="Chip.TButton")
+            self.run_history_btn.configure(style="ChipActive.TButton")
+            self.history_panel.refresh_history_view()
+        else:
+            self.run_history_host.pack_forget()
+            self.run_list_host.pack(side="top", fill="both", expand=True)
+            self.run_list_btn.configure(style="ChipActive.TButton")
+            self.run_history_btn.configure(style="Chip.TButton")
+        if getattr(self, "setting_tab_height", None) is not None:
+            self.setting_tab_height.sync()
+
+    def _build_device_tab_contents(self) -> None:
+        """機器タブ内にカメラ・音声・プロファイル／外観テーマを並べる。"""
+        cam_lf = ttk.Labelframe(self.tab_device, text="カメラ", padding=(4, 4))
+        cam_lf.pack(side="top", fill="x", padx=6, pady=(6, 4))
+        self.camera_panel.build_tab(
+            self.setting_nb, self.tab_device, viewport=self.tabs_scroll, parent=cam_lf
+        )
+
+        audio_lf = ttk.Labelframe(self.tab_device, text="オーディオ", padding=(4, 4))
+        audio_lf.pack(side="top", fill="x", padx=6, pady=(0, 4))
+        self.tab_audio = ttk.Frame(audio_lf)
+        self.tab_audio.pack(side="top", fill="x")
+        self.audio_panel.build(self.tab_audio, viewport=self.tabs_scroll)
+
+        prof_lf = ttk.Labelframe(
+            self.tab_device, text="プロファイル・外観", padding=(8, 6)
+        )
+        prof_lf.pack(side="top", fill="x", padx=6, pady=(0, 6))
+        prof_lf.columnconfigure(1, weight=1)
+
+        ttk.Label(prof_lf, text="プロファイル").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 4)
+        )
+        prof_name = self.profile if self.profile else "既定 (settings.ini)"
+        ttk.Label(prof_lf, text=prof_name, style="Title.TLabel").grid(
+            row=0, column=1, sticky="w", pady=(0, 4)
+        )
+
+        ttk.Label(prof_lf, text="識別色").grid(
+            row=1, column=0, sticky="nw", padx=(0, 8), pady=(2, 4)
+        )
+        swatch_row = ttk.Frame(prof_lf)
+        swatch_row.grid(row=1, column=1, sticky="w", pady=(2, 4))
+        for idx, (_label, hex_color) in enumerate(PROFILE_COLORS):
+            r, c = divmod(idx, 5)
+            btn_text = "なし" if not hex_color else "  "
+            sw = tk.Button(
+                swatch_row,
+                text=btn_text,
+                width=4 if not hex_color else 2,
+                relief="groove",
+                bd=1,
+                bg=hex_color or "#E5E7EB",
+                activebackground=hex_color or "#D1D5DB",
+                command=self._make_profile_color_cmd(hex_color),
+            )
+            sw.grid(row=r, column=c, padx=2, pady=2)
+
+        ttk.Label(prof_lf, text="外観テーマ").grid(
+            row=2, column=0, sticky="w", padx=(0, 8), pady=(4, 0)
+        )
+        theme_row = ttk.Frame(prof_lf)
+        theme_row.grid(row=2, column=1, sticky="w", pady=(4, 0))
+        ttk.Radiobutton(
+            theme_row,
+            text="ライト",
+            value="light",
+            variable=self.theme_var,
+            command=lambda: self.set_theme("light"),
+        ).pack(side="left", padx=(0, 10))
+        ttk.Radiobutton(
+            theme_row,
+            text="ダーク",
+            value="dark",
+            variable=self.theme_var,
+            command=lambda: self.set_theme("dark"),
+        ).pack(side="left")
+
+    def _make_profile_color_cmd(self, color: str) -> Any:
+        return lambda: self.layout_panel.applyProfileColor(color)
+
+    def _header_start_stop(self) -> None:
+        if self.runner.is_busy():
+            self.command_panel.StopCommandWithEsc()
+        else:
+            self.command_panel.StartCommandWithF6()
+
+    def set_theme(self, mode: str) -> None:
+        """外観テーマ（light / dark）を適用し保存する。"""
+        normalized = normalize_theme(mode)
+        self.theme_var.set(normalized)
+        self.theme_manager.apply(normalized)
+        self._on_setting_changed()
+
+    def toggle_theme(self) -> None:
+        """light <-> dark を切り替える。"""
+        next_mode = "dark" if self.theme_manager.mode == "light" else "light"
+        self.set_theme(next_mode)
+
+    def toggle_compact_mode(self) -> None:
+        """標準 <-> コンパクトレイアウトを切り替える（Ctrl+Shift+M）。"""
+        cur = str(self.layout_mode.get())
+        next_layout = "standard" if cur == "compact" else "compact"
+        self.layout_panel.applyLayout(next_layout)
+
+    def select_tab(self, key: str) -> None:
+        """右ドックの 4 タブをキーで選択する（run/control/connect/device）。"""
+        mapping = {
+            "run": self.tab_command,
+            "control": self.tab_controller,
+            "connect": self.tab_serial,
+            "device": self.tab_device,
+        }
+        tab = mapping.get(key)
+        if tab is not None:
+            self.setting_nb.select(tab)
+
     def _apply_content_minsize(self) -> None:
         """レイアウトに合わせて最小サイズを決める。
 
@@ -679,38 +883,27 @@ class PokeControllerApp:
             self.root.minsize(MIN_COMPACT_WIDTH, MIN_COMPACT_HEIGHT)
 
     def _build_setting_tabs(self) -> None:
-        """シリアル/コントローラ/オーディオ/コマンド/履歴のタブ枠を作る。
-        カメラタブはオーディオの前へ _build_camera_tab が足す。
-        Bcon タブは bcon 系の Transport を選んだときだけ、シリアルの隣へ出る。
+        """承認済みの 4 シーンタブ（実行 / 操作 / 接続 / 機器）を作る。
 
-        各パネルは自分のタブへ Labelframe を載せる。カメラとログは
-        タブの外に残し、常時見えるようにする。
+        各タブの低頻度・詳細設定はダイアログ（Toplevel）へ分離する。
         """
-        # 背の高いタブ（コマンド等）が欄に収まらないときは、欄の中でスクロール
-        # させる。窓全体をスクロールさせると、ログやプレビューまで一緒に動く。
         self.tabs_scroll = ScrollHost(self.frame_1)
         self.tabs_scroll.inner.rowconfigure(0, weight=1)
         self.tabs_scroll.inner.columnconfigure(0, weight=1)
         self.setting_nb = ttk.Notebook(self.tabs_scroll.inner)
         self.setting_nb.grid(row=0, column=0, sticky="nsew")
-        self.tab_serial = ttk.Frame(self.setting_nb)
-        self.tab_controller = ttk.Frame(self.setting_nb)
-        self.tab_audio = ttk.Frame(self.setting_nb)
         self.tab_command = ttk.Frame(self.setting_nb)
-        self.tab_history = ttk.Frame(self.setting_nb)
-        self.setting_nb.add(self.tab_serial, text="シリアル")
-        self.setting_nb.add(self.tab_controller, text="コントローラ")
-        self.setting_nb.add(self.tab_audio, text="オーディオ")
-        self.setting_nb.add(self.tab_command, text="コマンド")
-        self.setting_nb.add(self.tab_history, text="履歴")
-        # Bcon タブは Transport が bcon 系のときだけ「シリアル」の隣へ足す
-        # （枠だけここで作る。出し入れは _refresh_bcon_tab）。
-        self.bcon_panel.build(self.setting_nb, self.tab_serial)
+        self.tab_controller = ttk.Frame(self.setting_nb)
+        self.tab_serial = ttk.Frame(self.setting_nb)
+        self.tab_device = ttk.Frame(self.setting_nb)
+        self.setting_nb.add(self.tab_command, text="実行")
+        self.setting_nb.add(self.tab_controller, text="操作")
+        self.setting_nb.add(self.tab_serial, text="接続")
+        self.setting_nb.add(self.tab_device, text="機器")
+        self.setting_nb.select(self.tab_command)
         self.setting_nb.bind(
             "<<NotebookTabChanged>>", self._unfocus_setting_tab, add="+"
         )
-        # 欄の高さは開いているタブで決める（一番高い Bcon タブに合わせると、
-        # 低いタブでも縦にスクロールする）。幅は全タブの最大のまま。
         self.setting_tab_height = SelectedTabHeight(
             self.setting_nb, on_change=self.tabs_scroll.relayout
         )
@@ -743,6 +936,9 @@ class PokeControllerApp:
         # Settings の補完で既定へ戻っている前提）。
         self.layout_mode.set(self.settings.layout.get())
         self.profile_color.set(self.settings.profile_color.get())
+        saved_theme = normalize_theme(self.settings.theme.get())
+        self.theme_var.set(saved_theme)
+        self.theme_manager.apply(saved_theme)
         self.arrangement.set(self.settings.arrangement.get())
         self.show_tabs_pane.set(bool(self.settings.show_tabs.get()))
         self.show_log_pane.set(bool(self.settings.show_log.get()))
@@ -997,6 +1193,7 @@ class PokeControllerApp:
         self.controller_panel.collect_settings(self.settings)
         self.settings.layout.set(self.layout_mode.get())
         self.settings.profile_color.set(self.profile_color.get())
+        self.settings.theme.set(self.theme_manager.mode)
         self.settings.arrangement.set(self.arrangement.get())
         self.settings.show_tabs.set(bool(self.show_tabs_pane.get()))
         self.settings.show_log.set(bool(self.show_log_pane.get()))

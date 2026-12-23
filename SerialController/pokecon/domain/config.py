@@ -114,6 +114,8 @@ def default_sections() -> dict[str, dict[str, Any]]:
             # 下端の状態バーに常時表示する項目（カンマ区切り）。
             # state/target/input/bcon/camera/fps。表示(V)メニューで選ぶ。
             "status_items": "state,target,input,bcon,camera,fps",
+            # 外観テーマ（light / dark）。既定は落ち着いたライトテーマ。
+            "theme": "light",
         },
         "Input Log": {
             # プリセット名（simple / detail / compact / csv / command / raw）

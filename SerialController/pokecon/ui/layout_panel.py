@@ -68,6 +68,8 @@ class LayoutPanel:
         on_apply_content_minsize: Callable[[], Any] = lambda: None,
         on_set_log_pin_tab_mode: Callable[[bool], Any] = lambda _enabled: None,
         on_setting_changed: Callable[[], Any] = lambda: None,
+        header_provider: Callable[[], Any] = lambda: None,
+        theme_manager_provider: Callable[[], Any] = lambda: None,
     ) -> None:
         self._root_provider = root_provider
         self._frame_provider = frame_provider
@@ -95,6 +97,8 @@ class LayoutPanel:
         self._on_apply_content_minsize = on_apply_content_minsize
         self._on_set_log_pin_tab_mode = on_set_log_pin_tab_mode
         self._on_setting_changed = on_setting_changed
+        self._header_provider = header_provider
+        self._theme_manager_provider = theme_manager_provider
 
         self.layout_mode: Any = None
         self.profile_color: Any = None
@@ -210,7 +214,8 @@ class LayoutPanel:
             self.compact_bar, text="選択...", command=self._on_open_command_palette
         ).pack(side="right", padx=2)
 
-        self.status_bar = ttk.Frame(root, padding=(6, 1))
+        self.status_bar = ttk.Frame(root, style="Status.TFrame", padding=(8, 2))
+        self.status_divider = tk.Frame(root, height=1, bd=0, highlightthickness=0)
         self.status_state = tk.StringVar(value="")
         self.status_device = tk.StringVar(value="送信先: 未接続")
         self.status_input = tk.StringVar(value="手動入力: 停止（入力なし）")
@@ -235,11 +240,14 @@ class LayoutPanel:
         self._status_hidden = set()
         for key, _label in STATUS_ITEMS:
             self._status_labels[key] = ttk.Label(
-                self.status_bar, textvariable=self._status_vars[key]
+                self.status_bar,
+                textvariable=self._status_vars[key],
+                style="Status.TLabel",
             )
             self._status_seps[key] = ttk.Separator(self.status_bar, orient="vertical")
         self._status_items_loaded = False
         self._repack_status_items()
+        self.apply_theme_colors()
 
         try:
             root.bind("<Configure>", self._on_root_configure, add="+")
@@ -393,9 +401,20 @@ class LayoutPanel:
             camera_lf.config(text="カメラ" if plan.show_camera_controls else "")
 
         if plan.show_status_bar:
-            self.status_bar.pack(side="bottom", fill="x", before=frame_1)
+            self.status_divider.pack(side="bottom", fill="x", before=frame_1)
+            self.status_bar.pack(side="bottom", fill="x", before=self.status_divider)
         else:
             self.status_bar.pack_forget()
+            self.status_divider.pack_forget()
+
+        header = self._header_provider()
+        if header is not None:
+            layout_val = str(self.layout_mode.get()) if self.layout_mode else "standard"
+            header.set_compact(layout_val == "compact")
+            if layout_val == "standard":
+                header.pack(side="top", fill="x", before=frame_1)
+            else:
+                header.pack_forget()
 
         arrangement_val = str(self.arrangement.get()) if self.arrangement else ""
         show_exec_bar = bool(plan.show_compact_bar) or (
@@ -563,6 +582,21 @@ class LayoutPanel:
         self._update_status_bar(serial, connection, bar_view.text)
         self._update_compact_bar(bar_view, profile)
         self._update_preview_badge(view)
+        header = self._header_provider()
+        if header is not None:
+            start_btn = self._start_button_provider()
+            cmd_state = self._command_state_snapshot()
+            raw_start_state = (
+                str(start_btn["state"]) if start_btn is not None else "normal"
+            )
+            start_enabled = raw_start_state != "disabled"
+            header.update_status(
+                kind=bar_view.kind,
+                text=bar_view.text,
+                is_busy=cmd_state.is_busy,
+                is_paused=cmd_state.is_paused,
+                start_enabled=start_enabled,
+            )
 
     def _publish_status(self) -> None:
         """既存呼び出し互換。"""
@@ -735,11 +769,28 @@ class LayoutPanel:
         self._apply_profile_color_widgets(value)
         self._on_setting_changed()
 
+    def apply_theme_colors(self) -> None:
+        """非 ttk 部品（区切り線など）へ現在テーマの色を反映する。"""
+        tm = self._theme_manager_provider()
+        if tm is None:
+            return
+        p = tm.palette
+        divider = getattr(self, "status_divider", None)
+        if divider is not None:
+            try:
+                divider.configure(background=p["border"])
+            except tk.TclError:
+                pass
+
     def _apply_profile_color_widgets(self, color: str) -> None:
         frame_1 = self._frame_provider()
+        header = self._header_provider()
+        if header is not None:
+            header.set_profile(str(self._profile_getter()), color)
+        layout_val = str(self.layout_mode.get()) if self.layout_mode else "standard"
         band = self.profile_band
         if band is not None:
-            if color:
+            if color and not (header is not None and layout_val == "standard"):
                 band.config(background=color)
                 band.pack(side="top", fill="x", before=frame_1)
             else:

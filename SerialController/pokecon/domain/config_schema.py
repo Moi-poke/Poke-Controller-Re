@@ -294,6 +294,11 @@ def validate_window_section(
         window["status_items"] = "state,target,input,bcon,camera,fps"
         changed.append("Window.status_items")
 
+    theme = window.get("theme", "light").strip().lower()
+    if theme not in ("light", "dark"):
+        window["theme"] = "light"
+        changed.append("Window.theme")
+
 
 def validate_imu_section(
     imu: Any,

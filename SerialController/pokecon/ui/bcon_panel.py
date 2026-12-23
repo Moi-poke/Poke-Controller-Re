@@ -51,17 +51,28 @@ class BconPanel:
         self.setting_nb: Any = None
         self.tab_serial: Any = None
         self.tab_bcon: Any = None
+        self._embedded_parent: Any = None
         self._bcon_setup: BconSetup | None = None
 
-    def build(self, setting_nb: Any, tab_serial: Any) -> ttk.Frame:
-        """タブ枠だけ作る。Notebook へは足さない（bcon 選択時に足す）。"""
+    def build(
+        self,
+        setting_nb: Any,
+        tab_serial: Any,
+        *,
+        embedded_parent: Any = None,
+    ) -> ttk.Frame:
+        """タブ枠（または接続タブ内の埋め込み枠）だけ作る。"""
         self.setting_nb = setting_nb
         self.tab_serial = tab_serial
-        self.tab_bcon = ttk.Frame(setting_nb)
+        self._embedded_parent = embedded_parent
+        parent = embedded_parent if embedded_parent is not None else setting_nb
+        self.tab_bcon = ttk.Frame(parent)
         self._bcon_setup = None
         return self.tab_bcon
 
     def _bcon_tab_shown(self) -> bool:
+        if self._embedded_parent is not None:
+            return self.tab_bcon is not None and bool(self.tab_bcon.winfo_manager())
         return (
             self.setting_nb is not None
             and self.tab_bcon is not None
@@ -92,11 +103,14 @@ class BconPanel:
     def _show_bcon_tab(self) -> None:
         if self._bcon_setup is not None and self._bcon_tab_shown():
             return
-        # 「シリアル」の直後。位置は都度引く（他のタブの増減に依らない）
-        position = list(self.setting_nb.tabs()).index(str(self.tab_serial)) + 1
         try:
-            # 作る前に Notebook へ足す。未表示の枠へ組むと寸法が定まらない
-            self.setting_nb.insert(position, self.tab_bcon, text=BCON_TAB_TEXT)
+            if self._embedded_parent is not None:
+                self.tab_bcon.pack(side="top", fill="x", pady=(8, 0))
+            else:
+                # 「シリアル」の直後。位置は都度引く（他のタブの増減に依らない）
+                position = list(self.setting_nb.tabs()).index(str(self.tab_serial)) + 1
+                # 作る前に Notebook へ足す。未表示の枠へ組むと寸法が定まらない
+                self.setting_nb.insert(position, self.tab_bcon, text=BCON_TAB_TEXT)
             if self._bcon_setup is None:
                 self._bcon_setup = BconSetup(
                     self.tab_bcon,
@@ -121,7 +135,10 @@ class BconPanel:
                 except Exception:
                     pass
             try:
-                self.setting_nb.forget(self.tab_bcon)
+                if self._embedded_parent is not None:
+                    self.tab_bcon.pack_forget()
+                else:
+                    self.setting_nb.forget(self.tab_bcon)
             except Exception:
                 pass
 
@@ -129,7 +146,10 @@ class BconPanel:
         if self._bcon_setup is not None:
             self._bcon_setup.set_visible(False)
         if self._bcon_tab_shown():
-            self.setting_nb.hide(self.tab_bcon)
+            if self._embedded_parent is not None:
+                self.tab_bcon.pack_forget()
+            else:
+                self.setting_nb.hide(self.tab_bcon)
 
     def refresh_controls(self) -> None:
         """BconSetup の操作可否を更新する。"""
@@ -193,7 +213,10 @@ class BconPanel:
         if not self._bcon_tab_shown():
             return False
         try:
-            self.setting_nb.select(self.tab_bcon)
+            target = (
+                self.tab_serial if self._embedded_parent is not None else self.tab_bcon
+            )
+            self.setting_nb.select(target)
         except Exception:
             logger.exception("Bconタブを前面にできませんでした")
             return False
