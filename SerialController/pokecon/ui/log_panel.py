@@ -311,6 +311,7 @@ class LogPanel:
         self.subLogArea = self.pinView.text
         self.inputLogArea = self.inputView.text
         self._log_target = self.logView
+        self._log_font_size = 9
         for view in (self.logView, self.pinView, self.inputView, self.pinTabView):
             view.text.bind(
                 "<FocusIn>", lambda _e, v=view: self._set_log_target(v), add="+"
@@ -319,6 +320,14 @@ class LogPanel:
                 "<ButtonPress-1>", lambda _e, v=view: self._set_log_target(v), add="+"
             )
             view.text.bind("<Button-3>", lambda e, v=view: self._log_menu(e, v))
+            # Ctrl+ホイール / Ctrl+± / Ctrl+0 で全ログ欄の文字サイズを同期拡大縮小
+            view.text.bind("<Control-MouseWheel>", self._on_log_wheel_zoom)
+            view.text.bind("<Control-Button-4>", lambda _e: self._zoom_log_font(1))
+            view.text.bind("<Control-Button-5>", lambda _e: self._zoom_log_font(-1))
+            view.text.bind("<Control-plus>", lambda _e: self._zoom_log_font(1))
+            view.text.bind("<Control-equal>", lambda _e: self._zoom_log_font(1))
+            view.text.bind("<Control-minus>", lambda _e: self._zoom_log_font(-1))
+            view.text.bind("<Control-0>", lambda _e: self._set_log_font_size(9))
         self.log_nb.bind("<<NotebookTabChanged>>", self._on_log_tab_changed, add="+")
 
         self._build_log_toolbar()
@@ -557,6 +566,26 @@ class LogPanel:
         self._on_setting_changed()
 
     # -- 欄の選択（検索・コピーの対象） --------------------------------------
+
+    def _on_log_wheel_zoom(self, event: Any) -> str:
+        delta = getattr(event, "delta", 0)
+        if delta > 0:
+            return self._zoom_log_font(1)
+        if delta < 0:
+            return self._zoom_log_font(-1)
+        return "break"
+
+    def _zoom_log_font(self, step: int) -> str:
+        return self._set_log_font_size(self._log_font_size + step)
+
+    def _set_log_font_size(self, size: int) -> str:
+        applied = size
+        for view in (self.logView, self.pinView, self.inputView, self.pinTabView):
+            if view is not None:
+                applied = view.set_font_size(size)
+        self._log_font_size = applied
+        self._log_status(f"ログ文字サイズ: {applied}pt")
+        return "break"
 
     def _set_log_target(self, view: LogView) -> None:
         if view is not self._log_target:

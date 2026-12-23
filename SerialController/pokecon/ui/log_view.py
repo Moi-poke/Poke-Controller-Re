@@ -33,6 +33,11 @@ from pokecon.domain.log_model import LEVELS, LEVEL_MARKS, LogEntry, format_time
 #: 欄に残す行数の既定。Text は行数に比例して重くなる（README!C63）。
 DEFAULT_MAX_LINES = 5000
 
+#: ログ本文のフォントサイズ（他の UI 既定 9pt に揃え、Ctrl+ホイールで伸縮）。
+DEFAULT_LOG_FONT_SIZE = 9
+MIN_LOG_FONT_SIZE = 6
+MAX_LOG_FONT_SIZE = 24
+
 #: 末尾にいるとみなす yview の下端。端数の誤差を吸収する。
 _BOTTOM = 0.999
 
@@ -103,13 +108,23 @@ class LogView(ttk.Frame):
 
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
-        # 既定のフォント（TkFixedFont）のまま。等幅でないと時刻や
-        # 入力ログの桁が揃わない。
+        # TkFixedFont（Windows では 10pt）の等幅書体を継承しつつ、
+        # 他 UI（Yu Gothic UI 9pt）と同じ 9pt を既定にする。
+        try:
+            fixed_family = str(tkfont.nametofont("TkFixedFont").cget("family"))
+        except tk.TclError:
+            fixed_family = "Consolas"
+        self._log_font = tkfont.Font(
+            root=self.winfo_toplevel(),
+            family=fixed_family,
+            size=DEFAULT_LOG_FONT_SIZE,
+        )
         self.text = tk.Text(
             self,
             wrap="word",
             height=6,
             width=40,
+            font=self._log_font,
             relief="flat",
             borderwidth=0,
             padx=4,
@@ -132,7 +147,7 @@ class LogView(ttk.Frame):
         for level in LEVELS:
             self.text.tag_configure(level_tag(level), **_LEVEL_STYLE.get(level, {}))
         self.text.tag_configure("ts", foreground="#6B6B6B")
-        self.text.tag_configure("mark", font="TkFixedFont")
+        self.text.tag_configure("mark", font=self._log_font)
         self.text.tag_configure("badge", foreground="#FFFFFF", background="#6B6B6B")
         # 後から作った tag ほど優先される。強調は水準の色に勝たせる。
         self.text.tag_configure("hit", background="#FFE58A")
@@ -278,16 +293,25 @@ class LogView(ttk.Frame):
         self.text.tag_configure("ts", elide="" if show else True)  # type: ignore[arg-type]
         self._content_version += 1
 
+    @property
+    def font_size(self) -> int:
+        """現在のログフォントサイズ（pt）。"""
+        return int(self._log_font.cget("size"))
+
+    def set_font_size(self, size: int) -> int:
+        """ログ本文フォントサイズを範囲内で更新し、ぶら下げ幅も揃え直す。"""
+        clamped = max(MIN_LOG_FONT_SIZE, min(MAX_LOG_FONT_SIZE, int(size)))
+        self._log_font.configure(size=clamped)
+        self._update_hanging_indent()
+        return clamped
+
     def _update_hanging_indent(self) -> None:
         """折り返した行の続きを、時刻と記号の幅だけ下げる。
 
         下げないと続きが左端（時刻の列）から始まり、時刻の縦の並びが
         崩れて、どこからが次の行か読み取りにくくなる。
         """
-        try:
-            font = tkfont.nametofont(str(self.text.cget("font")))
-        except tk.TclError:
-            font = tkfont.Font(font=self.text.cget("font"))
+        font = self._log_font
         ts_px = font.measure(format_time(0.0) + " ") if self.show_time else 0
         for level in LEVELS:
             mark = LEVEL_MARKS.get(level, "")
