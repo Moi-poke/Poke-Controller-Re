@@ -802,6 +802,41 @@ class GdiLogConsole:
         self.host.bind("<Map>", self._on_host_map, add="+")
         self.host.bind("<Destroy>", self._on_host_destroy, add="+")
 
+        # WNDPROC からは Tk を絶対に呼ばない（live_resize.py と同じ鉄則）。
+        # イベント・コピー・スクロール通知はここへ積み、Tk 側の after で吐く。
+        self._ui_events: collections.deque[tuple[str, Any]] = collections.deque()
+        self._pending_copy = False
+        self._pending_activate: int | None = None
+        self._pending_scroll_sync = False
+        self._poll_after_id: str | None = self.host.after(16, self._poll_ui_queue)
+
+    def _poll_ui_queue(self) -> None:
+        self._poll_after_id = None
+        if not self.hwnd:
+            return
+        self._drain_ui_queue()
+        try:
+            self._poll_after_id = self.host.after(16, self._poll_ui_queue)
+        except tk.TclError:
+            self._poll_after_id = None
+
+    def _drain_ui_queue(self) -> None:
+        if self._pending_scroll_sync:
+            self._pending_scroll_sync = False
+            self._notify_yscroll()
+            self._notify_xscroll()
+        if self._pending_copy:
+            self._pending_copy = False
+            self._copy_selection()
+        if self._pending_activate is not None:
+            abs_line = self._pending_activate
+            self._pending_activate = None
+            if self.on_activate is not None:
+                self.on_activate(abs_line)
+        while self._ui_events:
+            seq, ev = self._ui_events.popleft()
+            self.host._emit_bound(seq, ev)
+
     # -- GDI リソース管理 ----------------------------------------------------
 
     def _rebuild_font(self, hdc: Any = None) -> None:
@@ -918,6 +953,13 @@ class GdiLogConsole:
             self.destroy()
 
     def destroy(self) -> None:
+        after_id = getattr(self, "_poll_after_id", None)
+        if after_id is not None:
+            self._poll_after_id = None
+            try:
+                self.host.after_cancel(after_id)
+            except tk.TclError:
+                pass
         hwnd = self.hwnd
         self.hwnd = 0
         if hwnd:
@@ -1705,7 +1747,7 @@ class GdiLogConsole:
 
         if max_x_seen != self._max_x_px and not self.wrap:
             self._max_x_px = max_x_seen
-            self._notify_xscroll()
+            self._pending_scroll_sync = True
 
     def _make_tk_event(self, x: int, y: int, delta: int = 0) -> Any:
         pt = _POINT(x, y)
@@ -1734,14 +1776,14 @@ class GdiLogConsole:
             _user32.SetCursor(_user32.LoadCursorW(None, ctypes.c_void_p(cid)))
             return 1
         if msg == _WM_SETFOCUS:
-            self.host._emit_bound("<FocusIn>", self._make_tk_event(0, 0))
+            self._ui_events.append(("<FocusIn>", self._make_tk_event(0, 0)))
             return 0
         if msg == _WM_LBUTTONDOWN:
             x, y = _low_signed(lparam), _high_signed(lparam)
             _user32.SetFocus(self.hwnd)
             _user32.SetCapture(self.hwnd)
             ev = self._make_tk_event(x, y)
-            self.host._emit_bound("<ButtonPress-1>", ev)
+            self._ui_events.append(("<ButtonPress-1>", ev))
             hit = self._hit_test(x, y)
             self._sel_anchor = hit
             self._sel_active = hit
@@ -1764,51 +1806,51 @@ class GdiLogConsole:
                 hit = self._hit_test(x, y)
                 self._sel_active = hit
                 ev = self._make_tk_event(x, y)
-                self.host._emit_bound("<ButtonRelease-1>", ev)
+                self._ui_events.append(("<ButtonRelease-1>", ev))
                 if (
                     self._normalized_selection() is None
                     and self.on_activate is not None
                     and hit is not None
                 ):
-                    self.on_activate(self.abs_of(hit[0] + 1))
+                    self._pending_activate = self.abs_of(hit[0] + 1)
                 self.invalidate()
             return 0
         if msg == _WM_RBUTTONUP:
             x, y = _low_signed(lparam), _high_signed(lparam)
             ev = self._make_tk_event(x, y)
-            self.host._emit_bound("<Button-3>", ev)
+            self._ui_events.append(("<Button-3>", ev))
             return 0
         if msg == _WM_MOUSEWHEEL:
             delta = _high_signed(wparam)
             keys = wparam & 0xFFFF
             if keys & _MK_CONTROL:
                 ev = self._make_tk_event(0, 0, delta=delta)
-                self.host._emit_bound("<Control-MouseWheel>", ev)
+                self._ui_events.append(("<Control-MouseWheel>", ev))
                 return 0
             step = -3 if delta > 0 else 3
             self._scroll_vis_top = max(0, self._scroll_vis_top + step)
             self._clamp_scroll()
             self._following = self._is_at_bottom()
-            self._notify_yscroll()
+            self._pending_scroll_sync = True
             self.invalidate()
             return 0
         if msg == _WM_KEYDOWN:
             ctrl = bool(_user32.GetKeyState(_VK_CONTROL) & 0x8000)
             vk = wparam
             if ctrl and vk == ord("C"):
-                self._copy_selection()
+                self._pending_copy = True
                 return 0
             if ctrl and vk == ord("A"):
                 self._select_all()
                 return 0
             if ctrl and vk in (_VK_OEM_PLUS, _VK_ADD):
-                self.host._emit_bound("<Control-plus>", self._make_tk_event(0, 0))
+                self._ui_events.append(("<Control-plus>", self._make_tk_event(0, 0)))
                 return 0
             if ctrl and vk in (_VK_OEM_MINUS, _VK_SUBTRACT):
-                self.host._emit_bound("<Control-minus>", self._make_tk_event(0, 0))
+                self._ui_events.append(("<Control-minus>", self._make_tk_event(0, 0)))
                 return 0
             if ctrl and vk in (_VK_0, _VK_NUMPAD0):
-                self.host._emit_bound("<Control-0>", self._make_tk_event(0, 0))
+                self._ui_events.append(("<Control-0>", self._make_tk_event(0, 0)))
                 return 0
             rows = self._rows_per_page()
             if vk == _VK_UP:
@@ -1827,7 +1869,7 @@ class GdiLogConsole:
                 return None
             self._clamp_scroll()
             self._following = self._is_at_bottom()
-            self._notify_yscroll()
+            self._pending_scroll_sync = True
             self.invalidate()
             return 0
         return None

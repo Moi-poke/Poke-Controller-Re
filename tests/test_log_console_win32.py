@@ -171,10 +171,12 @@ def test_win32_log_view_handles_50k_lines_and_proxy_binds(
         assert view.line_count() == 50000
         assert view.find("msg-49999") == (1, 1)
 
-        # 右クリックイベント転送
+        # 右クリックイベント転送（WNDPROC ではキューに積み、Tk 側で排出）
         console = view._console
         assert console is not None
         console._handle_message(0x0205, 0, (10 << 16) | 12)  # WM_RBUTTONUP
+        assert len(seen_events) == 0
+        console._drain_ui_queue()
         assert len(seen_events) == 1
         assert seen_events[0].x == 12
         assert seen_events[0].y == 10
