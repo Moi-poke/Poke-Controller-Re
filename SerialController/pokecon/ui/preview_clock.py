@@ -144,7 +144,7 @@ class _QpcTimerWorker:
     ``after(1)`` から読むだけの構成に単純化する。
     """
 
-    def __init__(self, configured_fps: int) -> None:
+    def __init__(self, configured_fps: int, idle_interval_ms: int = 200) -> None:
         if os.name != "nt":
             raise _NativeClockError("native preview clock requires Windows")
         self._k32 = _build_win32_kernel32()
@@ -170,6 +170,7 @@ class _QpcTimerWorker:
 
         self._lock = threading.Lock()
         self._fps = configured_fps
+        self._idle_interval_ms = max(1, int(idle_interval_ms))
         self._active = True
         self._generation = 1
         self._realign_requested = True
@@ -185,6 +186,16 @@ class _QpcTimerWorker:
             daemon=True,
         )
         self._thread.start()
+
+    def _publish_tick(self) -> bool:
+        with self._lock:
+            if self._stop_requested:
+                return False
+            if self._pending_gen is not None:
+                self._superseded_count += 1
+            self._pending_gen = self._generation
+            self._published_count += 1
+            return True
 
     def _qpc_now(self) -> int:
         now = ctypes.c_int64()
@@ -218,26 +229,28 @@ class _QpcTimerWorker:
                     realign = self._realign_requested
                     self._realign_requested = False
 
-                period_qpc = max(1, (self._qpc_freq + fps // 2) // fps)
                 if active:
-                    now_qpc = self._qpc_now()
-                    if realign or deadline_qpc == 0:
-                        deadline_qpc = now_qpc + period_qpc
-                    remaining = deadline_qpc - now_qpc
-                    if remaining <= 0:
-                        # 期限超過なら 1 tick 発行して次の整数倍グリッドへ進める
-                        with self._lock:
-                            if self._pending_gen is not None:
-                                self._superseded_count += 1
-                            self._pending_gen = generation
-                            self._published_count += 1
-                        steps = ((now_qpc - deadline_qpc) // period_qpc) + 1
-                        deadline_qpc += steps * period_qpc
-                        remaining = deadline_qpc - now_qpc
-                    self._arm_timer(remaining)
+                    period_qpc = max(1, (self._qpc_freq + fps // 2) // fps)
                 else:
-                    deadline_qpc = 0
-                    self._k32.CancelWaitableTimer(self._timer)
+                    # idle 中も低頻度 tick を出し続けないと active へ復帰できない。
+                    period_qpc = max(
+                        1, (self._qpc_freq * self._idle_interval_ms + 500) // 1000
+                    )
+                now_qpc = self._qpc_now()
+                if realign or deadline_qpc == 0:
+                    deadline_qpc = now_qpc + period_qpc
+                remaining = deadline_qpc - now_qpc
+                if remaining <= 0:
+                    # 期限超過なら 1 tick 発行して次の整数倍グリッドへ進める
+                    with self._lock:
+                        if self._pending_gen is not None:
+                            self._superseded_count += 1
+                        self._pending_gen = generation
+                        self._published_count += 1
+                    steps = ((now_qpc - deadline_qpc) // period_qpc) + 1
+                    deadline_qpc += steps * period_qpc
+                    remaining = deadline_qpc - now_qpc
+                self._arm_timer(remaining)
 
                 wait = self._k32.WaitForMultipleObjects(3, handles, False, _INFINITE)
                 if wait == _WAIT_OBJECT_0:
@@ -245,13 +258,8 @@ class _QpcTimerWorker:
                 if wait == _WAIT_OBJECT_0 + 1:
                     continue
                 if wait == _WAIT_OBJECT_0 + 2:
-                    with self._lock:
-                        if not self._active or self._stop_requested:
-                            continue
-                        if self._pending_gen is not None:
-                            self._superseded_count += 1
-                        self._pending_gen = self._generation
-                        self._published_count += 1
+                    if not self._publish_tick():
+                        continue
                     now_qpc = self._qpc_now()
                     if deadline_qpc <= now_qpc:
                         steps = ((now_qpc - deadline_qpc) // period_qpc) + 1
@@ -280,10 +288,9 @@ class _QpcTimerWorker:
                 changed = True
             if active is not None and active != self._active:
                 self._active = active
+                self._realign_requested = True
                 if not active:
                     self._pending_gen = None
-                else:
-                    self._realign_requested = True
                 changed = True
             if realign:
                 self._generation += 1
@@ -383,7 +390,7 @@ class PreviewClock:
         result = self._invoke_dispatch()
         self._last_schedule = result.schedule
         try:
-            worker = _QpcTimerWorker(self._fps)
+            worker = _QpcTimerWorker(self._fps, self._idle_interval_ms)
         except Exception:
             self._enter_after_fallback()
             return
@@ -513,13 +520,15 @@ class PreviewClock:
             self._worker = None
             self._enter_after_fallback()
             return
-        self._run_poll_hook()
-        if worker.consume_tick():
-            result = self._invoke_dispatch()
-            self._last_schedule = result.schedule
-            worker.set_control(active=(result.schedule == "active"))
-        if self._mode == "high_resolution":
-            self._schedule_after(_POLL_INTERVAL_MS, self._poll_native)
+        try:
+            self._run_poll_hook()
+            if worker.consume_tick():
+                result = self._invoke_dispatch()
+                self._last_schedule = result.schedule
+                worker.set_control(active=(result.schedule == "active"))
+        finally:
+            if self._mode == "high_resolution":
+                self._schedule_after(_POLL_INTERVAL_MS, self._poll_native)
 
     def _enter_after_fallback(self) -> None:
         self._cancel_after()

@@ -149,7 +149,7 @@ def test_native_poll_uses_at_least_1ms_delay_and_never_after_idle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeWorker:
-        def __init__(self, fps: int) -> None:
+        def __init__(self, fps: int, _idle_ms: int = 200) -> None:
             self.fps = fps
             self.pending = True
             self.stopped = False
@@ -242,3 +242,34 @@ def test_win32_kernel32_bindings_and_no_wndproc_dead_machinery() -> None:
     assert k32.CreateWaitableTimerExW.restype is not None
     assert not hasattr(preview_clock, "_WNDPROC_TYPE")
     assert not hasattr(preview_clock, "_WNDPROC_FACTORY")
+
+
+def test_native_worker_keeps_ticking_during_idle_and_recovers_to_active() -> None:
+    import os
+    import time
+
+    if os.name != "nt":
+        pytest.skip("Windows only")
+    worker = preview_clock._QpcTimerWorker(configured_fps=60, idle_interval_ms=30)
+    try:
+        worker.set_control(active=False, realign=True)
+        deadline = time.monotonic() + 0.5
+        got_idle = False
+        while time.monotonic() < deadline:
+            if worker.consume_tick():
+                got_idle = True
+                break
+            time.sleep(0.005)
+        assert got_idle, "idle 中も低頻度 tick が必要（active 復帰不能の防止）"
+
+        worker.set_control(active=True, realign=True)
+        t0 = time.monotonic()
+        active_ticks = 0
+        while time.monotonic() - t0 < 0.15:
+            if worker.consume_tick():
+                active_ticks += 1
+            time.sleep(0.002)
+        assert active_ticks >= 5
+    finally:
+        worker.request_stop()
+        assert worker.try_finish_stop() is True
