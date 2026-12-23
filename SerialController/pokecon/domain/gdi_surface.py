@@ -320,7 +320,16 @@ class GdiSurface:
     def attached(self) -> bool:
         return self._child != 0 and self._memory_dc != 0
 
+    @_serialized
     def self_test(self) -> SelfTestResult:
+        if (
+            self._self_test.outcome == "not_run"
+            and self.attached
+            and not self._has_frame
+            and self._viewport[0] > 1
+            and self._viewport[1] > 1
+        ):
+            self._run_self_test()
         return self._self_test
 
     @_serialized
