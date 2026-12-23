@@ -174,16 +174,41 @@ class DialogMixin:
     _RECOVERY_OPEN_TIMEOUT = 300.0
 
     def dialogue(
-        self, title: str, message: int | str | list, need: type = list
+        self,
+        title: str,
+        message: int | str | list,
+        desc: Any = None,
+        need: type = list,
     ) -> list | dict | None:
-        """入力ダイアログを出し、閉じられるまで待って結果を返す。Cancel は None。"""
-        return self._runDialogue(title, message, need, mode=0)
+        """入力ダイアログを出し、閉じられるまで待って結果を返す。Cancel は None。
+
+        ext 互換の ``desc`` 引数を受理する。既存の Re: 位置引数呼び出し
+        ``dialogue(title, message, dict)`` を壊さないよう、第3引数が ``type``
+        のときは ``need`` として解釈する。
+        """
+        if isinstance(desc, type):
+            need = desc
+            desc = None
+        desc_text = None if desc is None else str(desc)
+        return self._runDialogue(title, message, need, mode=0, desc=desc_text)
 
     def dialogue6widget(
-        self, title: str, dialogue_list: list, need: type = list
+        self,
+        title: str,
+        dialogue_list: list,
+        desc: Any = None,
+        need: type = list,
     ) -> list | dict | None:
-        """7種のウィジェットに対応した入力ダイアログ版。Cancel は None。"""
-        return self._runDialogue(title, dialogue_list, need, mode=1)
+        """7種のウィジェットに対応した入力ダイアログ版。Cancel は None。
+
+        ext 互換の ``desc`` 引数を受理する。第3引数が ``type`` のときは
+        既存位置引数互換として ``need`` へ振り替える。
+        """
+        if isinstance(desc, type):
+            need = desc
+            desc = None
+        desc_text = None if desc is None else str(desc)
+        return self._runDialogue(title, dialogue_list, need, mode=1, desc=desc_text)
 
     def _await_gui_dialog(
         self,
@@ -213,7 +238,14 @@ class DialogMixin:
                 return "timeout"
         return "done"
 
-    def _runDialogue(self, title: str, message: Any, need: type, mode: int) -> Any:
+    def _runDialogue(
+        self,
+        title: str,
+        message: Any,
+        need: type,
+        mode: int,
+        desc: str | None = None,
+    ) -> Any:
         """ダイアログの生成を GUI スレッドへ委譲し、結果を受け取る。"""
         done = threading.Event()
         box: dict[str, Any] = {}
@@ -223,7 +255,14 @@ class DialogMixin:
             try:
                 self.message_dialogue = tk.Toplevel(root)
                 holder["top"] = self.message_dialogue
-                dlg = PokeConDialogue(self.message_dialogue, title, message, mode=mode)
+                if desc is not None:
+                    dlg = PokeConDialogue(
+                        self.message_dialogue, title, message, mode=mode, desc=desc
+                    )
+                else:
+                    dlg = PokeConDialogue(
+                        self.message_dialogue, title, message, mode=mode
+                    )
                 box["value"] = dlg.ret_value(need)
             except Exception:
                 box["error"] = traceback.format_exc()

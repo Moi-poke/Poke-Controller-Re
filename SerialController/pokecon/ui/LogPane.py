@@ -192,6 +192,17 @@ class QueueStdoutRedirector:
             self.buffer.put(StampedLine(pending, time.time()))
 
 
+def clearLogTarget(target: str = "stream") -> None:
+    """指定ログ欄の消去イベントを順序付きでキューへ積む（スレッド安全）.
+
+    target は ``"stream"``（標準ログ / Output#1）、``"pins"``（副ログ / Output#2）、
+    ``"all"`` のいずれか。
+    """
+    from pokecon.domain.log_model import LogClearCommand
+
+    text_queue.put(LogClearCommand(target=target))
+
+
 def emitInputLog(text: str) -> None:
     """入力ログ1行を専用キューへ積む。
 
@@ -223,7 +234,9 @@ def flushQueue(q: queue.Queue, area: tk.Text, autoscroll: bool = True) -> None:
     走る。自動スクロールフラグ（autoscroll）が有効なら、書き込み後に
     see("end") で末尾へ追従する。無効時は現在の表示位置を保つ。
     """
-    lines: list[str] = []
+    from pokecon.domain.log_model import LogClearCommand
+
+    lines: list[Any] = []
     while len(lines) < FLUSH_MAX_LINES:
         try:
             lines.append(q.get_nowait())
@@ -240,8 +253,17 @@ def flushQueue(q: queue.Queue, area: tk.Text, autoscroll: bool = True) -> None:
     area.configure(state="normal")
     if dropped:
         area.insert("end", f"... {dropped} 行省略 ...\n")
-    if lines:
-        area.insert("end", "".join(lines))
+    buf: list[str] = []
+    for item in lines:
+        if isinstance(item, LogClearCommand):
+            if buf:
+                area.insert("end", "".join(buf))
+                buf.clear()
+            area.delete("1.0", "end")
+        else:
+            buf.append(str(item))
+    if buf:
+        area.insert("end", "".join(buf))
     trim(area)
     if autoscroll:
         area.see("end")

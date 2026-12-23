@@ -141,6 +141,32 @@ class OperateMixin:
         self.wait(wait)
         self.checkIfAlive()
 
+    # change holding buttons (ext compat)
+    def holdChange(self, buttons: Any, wait: float = 0.1) -> None:
+        """ホールド中の入力を新しい buttons へ差し替える（ext 互換）.
+
+        すでに押している入力のうち継続するものは離さず、不要になった入力だけを
+        解放したうえで新しい入力を追加ホールドする。None / 空リストなら全解除。
+        """
+        self._gate()
+        if buttons is None:
+            target: list[Any] = []
+        elif isinstance(buttons, (list, tuple)):
+            target = list(buttons)
+        else:
+            target = [buttons]
+
+        current = list(getattr(self.keys, "holdButton", []))
+        to_release = [b for b in current if b not in target]
+        to_hold = [b for b in target if b not in current]
+
+        if to_release:
+            self.keys.holdEnd(to_release)
+        if to_hold:
+            self.keys.hold(to_hold)
+        self.wait(wait)
+        self.checkIfAlive()
+
     # release holding buttons
     def holdEnd(self, buttons: Any) -> None:
         """押しっぱなしを解放する。Pause では足止めしない。

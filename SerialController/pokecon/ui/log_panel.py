@@ -41,6 +41,7 @@ from pokecon.domain.log_model import (
     FILTER_LABELS,
     PROBLEM_LEVELS,
     LineClassifier,
+    LogClearCommand,
     LogEntry,
     entries_for,
     visible_levels,
@@ -1046,44 +1047,74 @@ class LogPanel:
                 entries.extend(entries_for(str(item), "input", ts=ts))
         return entries
 
+    def _apply_log_clear(self, target: str) -> None:
+        """キュー経由の消去命令を GUI スレッドで実行する。"""
+        if target == "pins":
+            self._clear_pins()
+        elif target == "all":
+            self._clear_view(self.logView)
+            self._clear_pins()
+        else:
+            self._clear_view(self.logView)
+
+    def _append_stream_batch(self, stream: list[LogEntry]) -> None:
+        if not stream:
+            return
+        base_before = self.logView._base
+        abs_lines = self.logView.append(stream)
+        if self.logView._base != base_before and not getattr(
+            self, "_log_trim_noticed", False
+        ):
+            # 黙って消えると「出たはずの行が無い」と迷わせる。一度だけ知らせる。
+            self._log_trim_noticed = True
+            self._log_status(
+                f"上の欄は最新 {self.logView.max_lines} 行だけを残します"
+                "（下の欄の行は残ります）"
+            )
+        collect = bool(self.log_collect_problems.get())
+        pins: list[LogEntry] = []
+        anchors: list[int] = []
+        problem_added = False
+        for entry, abs_line in zip(stream, abs_lines):
+            if not entry.pin:
+                continue
+            if entry.level in PROBLEM_LEVELS:
+                self._log_problem_counts[entry.level] += 1
+                problem_added = True
+                if not collect:
+                    continue
+            pins.append(entry)
+            anchors.append(abs_line)
+        if pins:
+            self.pinView.append(pins, anchors=anchors)
+            self.pinTabView.append(pins, anchors=anchors)
+        if pins or problem_added:
+            self._update_problem_buttons()
+
     def _pump_logs(self) -> None:
         """キューを取り出し、上の欄へ流し、残す行を下の欄へ写す。"""
         items, dropped = LogPane.drain(LogPane.text_queue)
-        stream = self._to_entries(items, dropped, "stream")
-        # print2 は時系列の文脈（上の欄）と、残す一覧（下の欄）の両方へ。
         sub_items, sub_dropped = LogPane.drain(LogPane.sub_log_queue)
-        stream += self._to_entries(sub_items, sub_dropped, "result")
-        if stream:
-            base_before = self.logView._base
-            abs_lines = self.logView.append(stream)
-            if self.logView._base != base_before and not getattr(
-                self, "_log_trim_noticed", False
-            ):
-                # 黙って消えると「出たはずの行が無い」と迷わせる。一度だけ知らせる。
-                self._log_trim_noticed = True
-                self._log_status(
-                    f"上の欄は最新 {self.logView.max_lines} 行だけを残します"
-                    "（下の欄の行は残ります）"
-                )
-            collect = bool(self.log_collect_problems.get())
-            pins: list[LogEntry] = []
-            anchors: list[int] = []
-            problem_added = False
-            for entry, abs_line in zip(stream, abs_lines):
-                if not entry.pin:
-                    continue
-                if entry.level in PROBLEM_LEVELS:
-                    self._log_problem_counts[entry.level] += 1
-                    problem_added = True
-                    if not collect:
-                        continue
-                pins.append(entry)
-                anchors.append(abs_line)
-            if pins:
-                self.pinView.append(pins, anchors=anchors)
-                self.pinTabView.append(pins, anchors=anchors)
-            if pins or problem_added:
-                self._update_problem_buttons()
+        pending: list[LogEntry] = []
+        if dropped:
+            pending.extend(self._to_entries([], dropped, "stream"))
+        for item in items:
+            if isinstance(item, LogClearCommand):
+                self._append_stream_batch(pending)
+                pending.clear()
+                self._apply_log_clear(item.target)
+                continue
+            pending.extend(self._to_entries([item], 0, "stream"))
+        if sub_dropped:
+            pending.extend(self._to_entries([], sub_dropped, "result"))
+        for item in sub_items:
+            if isinstance(item, LogClearCommand):
+                self._append_stream_batch(pending)
+                pending.clear()
+                self._apply_log_clear(item.target)
+                continue
+            pending.extend(self._to_entries([item], 0, "result"))
+        self._append_stream_batch(pending)
         in_items, in_dropped = LogPane.drain(LogPane.input_log_queue)
         if in_items or in_dropped:
             self.inputView.append(self._to_entries(in_items, in_dropped, "input"))

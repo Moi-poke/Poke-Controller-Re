@@ -2,6 +2,7 @@ import io
 import os
 import tkinter as tk
 from tkinter import messagebox, simpledialog
+from typing import Any
 
 import cv2
 import yaml
@@ -48,14 +49,15 @@ class Discord_Notify:
         )
         self.webhooks = self.load_config()
 
-    def camera_to_byte(self) -> bytes:
+    def camera_to_byte(self, image_bgr: Any = None) -> bytes:
         """
-        カメラの画像をbyte形式に変換
+        カメラの画像（または渡された BGR 画像）を byte 形式に変換
 
         Returns:
             bytes: 画像データ（PNG形式）
         """
-        image_bgr = self.camera.readFrame()
+        if image_bgr is None:
+            image_bgr = self.camera.readFrame()
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         image = Image.fromarray(image_rgb)
         png = io.BytesIO()
@@ -142,6 +144,8 @@ class Discord_Notify:
         content: str,
         name: str | None = None,
         without_image: bool = False,
+        *,
+        image_bgr: Any = None,
     ) -> None:
         """
         Discordにメッセージを送信
@@ -151,6 +155,7 @@ class Discord_Notify:
             content (str): 送信内容
             name (str | None): Webhook名（Noneでインデックス指定）
             without_image (bool): キャプチャ画像を送信するか
+            image_bgr (np.ndarray | None): 送信する切り抜き済み BGR 画像（省略時はカメラ最新フレーム）
 
         Returns:
             None
@@ -170,11 +175,18 @@ class Discord_Notify:
                 print("指定された送信元名前が見つかりません。")
                 return
             if not without_image:
-                files = (
-                    {"file": ("image.png", self.camera_to_byte(), "image/png")}
-                    if self.use_camera
-                    else {}
-                )
+                if image_bgr is not None:
+                    files = {
+                        "file": (
+                            "image.png",
+                            self.camera_to_byte(image_bgr),
+                            "image/png",
+                        )
+                    }
+                elif self.use_camera:
+                    files = {"file": ("image.png", self.camera_to_byte(), "image/png")}
+                else:
+                    files = {}
             else:
                 files = {}
             data = {"content": content}

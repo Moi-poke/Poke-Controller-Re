@@ -74,6 +74,18 @@ class LogEntry:
     pin: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class LogClearCommand:
+    """ワーカースレッドから GUI のログ欄消去を順序付きで依頼する制御イベント.
+
+    target は ``"stream"``（上欄＝Output#1）、``"pins"``（下欄＝Output#2）、
+    ``"all"``（両方）のいずれか。ログ本体と同じキューに積むことで、
+    ``print_t2b("w", ...)`` の消去→書き込み順序が前後しない。
+    """
+
+    target: str = "stream"
+
+
 def format_time(ts: float) -> str:
     """時刻欄の文字列。ミリ秒まで出す（入力ログとの突き合わせ用）。"""
     lt = time.localtime(ts)

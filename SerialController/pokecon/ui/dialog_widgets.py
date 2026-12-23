@@ -311,7 +311,12 @@ class _IntLimitValue:
 
 class PokeConDialogue:
     def __init__(
-        self, parent: Any, title: str, message: int | str | list, mode: int = 0
+        self,
+        parent: Any,
+        title: str,
+        message: int | str | list,
+        mode: int = 0,
+        desc: str | None = None,
     ) -> None:
         """
         pokecon用ダイアログ生成関数(注意:mode=0と1でmessageの取り扱いが大きく異なる。)
@@ -347,6 +352,24 @@ class PokeConDialogue:
         self.title_label.grid(
             column=0, columnspan=2, ipadx="10", ipady="10", row=0, sticky="nsew"
         )
+        desc_text = "" if desc is None else str(desc)
+        self.desc_label: ttk.Label | None = None
+        if desc_text:
+            self.desc_label = ttk.Label(
+                self.main_frame,
+                text=desc_text,
+                anchor="center",
+                justify="left",
+                wraplength=420,
+            )
+            self.desc_label.grid(
+                column=0, columnspan=2, padx="10", pady=(0, 6), row=1, sticky="nsew"
+            )
+            inputs_row = 2
+            result_row = 3
+        else:
+            inputs_row = 1
+            result_row = 2
 
         self.dialogue_ls: dict[Any, Any] = {}
         # winfo_width()/height() は最初の描画前だと 1 を返すため、
@@ -372,7 +395,12 @@ class PokeConDialogue:
             self.mode1(cast("list", message))
 
         self.inputs.grid(
-            column=0, columnspan=2, ipadx="10", ipady="10", row=1, sticky="nsew"
+            column=0,
+            columnspan=2,
+            ipadx="10",
+            ipady="10",
+            row=inputs_row,
+            sticky="nsew",
         )
         self.inputs.grid_anchor("center")
         self.result = ttk.Frame(self.main_frame)
@@ -382,7 +410,7 @@ class PokeConDialogue:
         self.Cancel = ttk.Button(self.result, command=self.cancel_command)
         self.Cancel.configure(text="Cancel")
         self.Cancel.grid(column=1, row=1, sticky="ew")
-        self.result.grid(column=0, columnspan=2, pady=5, row=2, sticky="ew")
+        self.result.grid(column=0, columnspan=2, pady=5, row=result_row, sticky="ew")
         self.result.grid_anchor("center")
         self._refresh_ok()
         self.main_frame.pack()
@@ -434,6 +462,7 @@ class PokeConDialogue:
         "scale": 6,
         "choice": 3,
         "int_limit": 3,
+        "next": 1,
     }
 
     @classmethod
@@ -642,7 +671,6 @@ class PokeConDialogue:
 
     def mode1(self, dialogue_list: list) -> None:
         self._checkWidgetSpecs(dialogue_list)
-        frames: list[ttk.LabelFrame] = []
         scale_labels: list[Any] = []
         scale_indices: list[int] = []
         scale_digits: list[int] = []
@@ -663,22 +691,27 @@ class PokeConDialogue:
             "scale_digits": scale_digits,
             "on_scale_change": change_scale_value,
         }
+        col = 0
+        row = 0
         for i, spec in enumerate(dialogue_list):
-            lf = ttk.LabelFrame(self.inputs, text=spec[1])
-            frames.append(lf)
             kind = str(spec[0]).casefold()
+            if kind == "next":
+                # ext 互換の複数列レイアウト切替。戻り値（dialogue_ls）には含めない。
+                col += 1
+                row = 0
+                continue
+            lf = ttk.LabelFrame(self.inputs, text=spec[1])
             builder = self._MODE1_BUILDERS.get(kind)
             if builder is not None:
                 ctx["index"] = i
                 self.dialogue_ls[spec[1]] = builder(self, lf, spec, ctx)
-            lf.grid(column=0, row=i, sticky="nsew", padx=3, pady=3)
-
-        for i, spec in enumerate(dialogue_list):
-            if str(spec[0]).casefold() == "scale":
-                frames[i].grid_columnconfigure(0, weight=1)
-                frames[i].grid_columnconfigure(1, weight=3)
+            lf.grid(column=col, row=row, sticky="nsew", padx=3, pady=3)
+            if kind == "scale":
+                lf.grid_columnconfigure(0, weight=1)
+                lf.grid_columnconfigure(1, weight=3)
             else:
-                frames[i].grid_columnconfigure(0, weight=1)
+                lf.grid_columnconfigure(0, weight=1)
+            row += 1
 
     def ret_value(self, need: type) -> list | dict | None:
         """入力結果を返す。Cancel / ウィンドウを閉じた場合は None。
