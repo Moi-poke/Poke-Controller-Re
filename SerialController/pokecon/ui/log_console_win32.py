@@ -175,12 +175,22 @@ def _default_theme() -> _ThemeColors:
     )
 
 
+def _contrast_fg(colorref: int) -> int:
+    """COLORREF 背景色に対して視認性の高い前景色（黒または白）を返す。"""
+    r = colorref & 0xFF
+    g = (colorref >> 8) & 0xFF
+    b = (colorref >> 16) & 0xFF
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    return 0x00271811 if lum > 140 else 0x00FFFFFF
+
+
 def _theme_from_palette(palette: dict[str, str]) -> _ThemeColors:
     log_bg = _hex_to_colorref(palette.get("log_bg", "#FFFFFF"))
     info_fg = _hex_to_colorref(palette.get("log_info", "#1E293B"))
     warn_bg = _hex_to_colorref(palette.get("log_warn_bg", ""), log_bg)
     err_bg = _hex_to_colorref(palette.get("log_err_bg", ""), log_bg)
     pin_bg = _hex_to_colorref(palette.get("log_pin_bg", ""), log_bg)
+    hit_cur_bg = _hex_to_colorref(palette.get("warn", "#D97706"))
     level_bg: dict[str, int] = {}
     if warn_bg != log_bg:
         level_bg["warning"] = warn_bg
@@ -198,8 +208,8 @@ def _theme_from_palette(palette: dict[str, str]) -> _ThemeColors:
         sel_fg=_hex_to_colorref(palette.get("log_hi_fg", "#1E3A8A")),
         hit_bg=_hex_to_colorref(palette.get("warn_bg", "#FEF3C7")),
         hit_fg=_hex_to_colorref(palette.get("warn_fg", "#92400E")),
-        hit_cur_bg=_hex_to_colorref(palette.get("warn", "#D97706")),
-        hit_cur_fg=_hex_to_colorref("#FFFFFF"),
+        hit_cur_bg=hit_cur_bg,
+        hit_cur_fg=_contrast_fg(hit_cur_bg),
         jump_bg=_hex_to_colorref(palette.get("log_hi_bg", "#CDE8FF")),
         level_fg={
             "debug": _hex_to_colorref(palette.get("log_time", "#64748B")),
@@ -1657,6 +1667,37 @@ class GdiLogConsole:
                         _gdi32.ExtTextOutW(
                             mdc, x_cur, y + 1, 0, None, part, len(part), None
                         )
+
+                # 検索ハイライト・選択範囲の文字色を上書き描画（背景と同化させない）
+                if line_hits:
+                    for h_tuple in line_hits:
+                        _, hs, he = h_tuple
+                        os_ = max(s, hs)
+                        oe_ = min(e, he)
+                        if os_ < oe_:
+                            hx0 = x_off + self._measure_px(full[s:os_])
+                            hfg = (
+                                theme.hit_cur_fg if h_tuple == cur_hit else theme.hit_fg
+                            )
+                            hpart = full[os_:oe_]
+                            _gdi32.SetTextColor(mdc, hfg)
+                            _gdi32.ExtTextOutW(
+                                mdc, hx0, y + 1, 0, None, hpart, len(hpart), None
+                            )
+                if sel is not None:
+                    (sl1, sc1), (sl2, sc2) = sel
+                    if sl1 <= idx <= sl2:
+                        cs = sc1 if idx == sl1 else 0
+                        ce = sc2 if idx == sl2 else len(full)
+                        os_ = max(s, cs)
+                        oe_ = min(e, ce)
+                        if os_ < oe_:
+                            sx0 = x_off + self._measure_px(full[s:os_])
+                            spart = full[os_:oe_]
+                            _gdi32.SetTextColor(mdc, theme.sel_fg)
+                            _gdi32.ExtTextOutW(
+                                mdc, sx0, y + 1, 0, None, spart, len(spart), None
+                            )
 
                 y += line_h
                 row += 1

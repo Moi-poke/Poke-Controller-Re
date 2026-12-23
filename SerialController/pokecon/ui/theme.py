@@ -405,7 +405,9 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["bg_panel"],
         foreground=p["text_primary"],
         indicatorbackground=p["bg_input"],
-        indicatorcolor=p["accent"],
+        indicatorforeground="#FFFFFF",
+        upperbordercolor=p["border_strong"],
+        lowerbordercolor=p["border_strong"],
         font=FONT_UI,
     )
     style.map(
@@ -413,14 +415,16 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=[("active", p["bg_panel"])],
         foreground=[("disabled", p["text_muted"])],
         indicatorbackground=[("selected", p["accent"]), ("disabled", p["bg_inset"])],
-        indicatorcolor=[("selected", "#FFFFFF")],
+        indicatorforeground=[("selected", "#FFFFFF"), ("disabled", p["text_muted"])],
     )
     style.configure(
         "Card.TCheckbutton",
         background=p["bg_card"],
         foreground=p["text_primary"],
         indicatorbackground=p["bg_input"],
-        indicatorcolor=p["accent"],
+        indicatorforeground="#FFFFFF",
+        upperbordercolor=p["border_strong"],
+        lowerbordercolor=p["border_strong"],
         font=FONT_UI,
     )
     style.map(
@@ -428,7 +432,7 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=[("active", p["bg_card"])],
         foreground=[("disabled", p["text_muted"])],
         indicatorbackground=[("selected", p["accent"]), ("disabled", p["bg_inset"])],
-        indicatorcolor=[("selected", "#FFFFFF")],
+        indicatorforeground=[("selected", "#FFFFFF"), ("disabled", p["text_muted"])],
     )
 
     style.configure(
@@ -436,14 +440,16 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["bg_panel"],
         foreground=p["text_primary"],
         indicatorbackground=p["bg_input"],
-        indicatorcolor=p["accent"],
+        indicatorforeground="#FFFFFF",
+        upperbordercolor=p["border_strong"],
+        lowerbordercolor=p["border_strong"],
         font=FONT_UI,
     )
     style.map(
         "TRadiobutton",
         background=[("active", p["bg_panel"])],
         indicatorbackground=[("selected", p["accent"])],
-        indicatorcolor=[("selected", "#FFFFFF")],
+        indicatorforeground=[("selected", "#FFFFFF")],
     )
 
     style.configure(
@@ -688,14 +694,16 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["bg_card"],
         foreground=p["text_primary"],
         indicatorbackground=p["bg_input"],
-        indicatorcolor=p["accent"],
+        indicatorforeground="#FFFFFF",
+        upperbordercolor=p["border_strong"],
+        lowerbordercolor=p["border_strong"],
         font=FONT_UI_SM,
     )
     style.map(
         "Card.TRadiobutton",
         background=[("active", p["bg_card"])],
         indicatorbackground=[("selected", p["accent"])],
-        indicatorcolor=[("selected", "#FFFFFF")],
+        indicatorforeground=[("selected", "#FFFFFF")],
     )
     # 既定の TLableframe / TNotebook にもダーク対応ボーダーを適用
     style.configure(
