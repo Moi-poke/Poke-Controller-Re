@@ -50,6 +50,13 @@ class PointerLockController:
             preview = None
         if preview is None:
             return
+        release_all = getattr(preview, "releaseActiveSticks", None)
+        if callable(release_all):
+            try:
+                release_all()
+            except Exception:
+                pass
+            return
         for attr, method_name in (
             ("_stick_left", "mouseLeftRelease"),
             ("_stick_right", "mouseRightRelease"),

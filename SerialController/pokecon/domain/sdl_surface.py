@@ -1,26 +1,10 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""sdl_surface.py - GPU プレビュー面（SDL_Renderer 経由）。tkinter には触れない。
+"""GPU プレビュー面（SDL_Renderer 経由）。tkinter には触れない。
 
-設計: docs/superpowers/specs/2026-10-30-gpu-preview-renderer-design.md。
-
-なぜ SDL か（選定理由は設計書 1節）:
-
-* 描画の呼び出しが OS で共通になる。窓へ出す 1 枚のテクスチャを更新し、
-  拡大縮小は GPU、提示はスワップチェーン。GDI のように CPU で Blit しない。
-* Windows では D3D11、Linux では OpenGL、macOS では Metal に SDL が落とす。
-  CUDA もベンダ固有 API も使わないので Intel / AMD の内蔵 GPU で動く。
-* SDL2 の実体は既存の依存である pygame が同梱している。新しい外部依存も
-  ビルド手順も増えない（``pygame`` は `gamepad` 用に既に import されている）。
-
-層の分け方: アプリ本体は ``VideoRenderer``（``core/preview_renderer.py``）だけを
-知る。この面は OS 固有の「窓をどう用意するか」だけを ``SdlSurfaceApi`` の
-裏へ隠し、SDL の呼び出し・転送・オーバーレイは共通コードに置く。API を
-注入できるのは GDI 面と同じ理由（テストが実 GPU を要らない）。
-
-遅延の考え方: キューを持たない。``compose`` は渡された 1 枚をその場で
-テクスチャへ上げ、``present`` はその場で出す。SDL 側にリングバッファは無く、
-前のフレームが残って順番待ちすることはない。
+SDL2 の実体は pygame 同梱物（または ``POKECON_SDL2_LIB``）を使う。
+Windows では ``direct3d11`` を優先し（D3D9 は子窓に 1 画素も出ない）、
+``ARGB8888`` テクスチャへ OpenCV の BGR2BGRA をそのまま転送する。
+子窓管理は ``win32_child`` と共有し、``SDL_SetWindowSize`` は foreign HWND で
+効かないため ``SetWindowPos`` で直接リサイズする。
 """
 
 from __future__ import annotations
@@ -30,28 +14,30 @@ import ctypes.util
 import math
 import os
 import time
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 import cv2
 import numpy as np
 from loguru import logger
 from pokecon.domain.Camera import CAPTURE_SIZE
-from pokecon.domain.coordinates import fit_rect
+from pokecon.domain.preview import win32_child
 from pokecon.domain.preview.overlay_spec import (
-    BADGE_FONT_PX as _BADGE_FONT_PX,
-    BADGE_PAD_PX as _BADGE_PAD_PX,
-    GUIDE_COLOR as _GUIDE_COLOR,
-    INNER_STROKE_WIDTH as _INNER_STROKE_PX,
-    KNOB_RADIUS_DIVISOR as _KNOB_RADIUS_DIVISOR,
-    LEFT_STICK_COLOR as _LEFT_COLOR,
-    OUTER_STROKE_WIDTH as _OUTER_STROKE_PX,
-    RIGHT_STICK_COLOR as _RIGHT_COLOR,
-    WHITE_COLOR as _WHITE,
-    rgba_from_colorref as _rgba,
+    BADGE_FONT_PX,
+    BADGE_PAD_PX,
+    GUIDE_COLOR,
+    INNER_STROKE_WIDTH,
+    LEFT_STICK_COLOR,
+    OUTER_STROKE_WIDTH,
+    RIGHT_STICK_COLOR,
+    WHITE_COLOR,
+    FailureOnceLogger,
+    compute_dest_rect,
+    knob_radius,
+    rgba_from_colorref,
+    valid_resize_size,
 )
 from pokecon.domain.preview_renderer import (
     BadgeState,
-    ImgRectState,
     OverlayState,
     RectState,
     RenderResult,
@@ -59,25 +45,15 @@ from pokecon.domain.preview_renderer import (
     StickState,
 )
 
-# ---------------------------------------------------------------------------
-# SDL 定数（SDL2）
-# ---------------------------------------------------------------------------
+# SDL2 定数
 _SDL_INIT_VIDEO = 0x00000020
 _SDL_RENDERER_ACCELERATED = 0x00000002
 _SDL_TEXTUREACCESS_STREAMING = 1
-#: ``SDL_DEFINE_PIXELFORMAT(PACKED32, ARGB, 8888, 32, 4)``。リトルエンディアンの
-#: メモリ順は B, G, R, A で、OpenCV の BGR に A を足しただけになる。
-#: D3D11 の描画面が広告する唯一の 32bit 形式でもある（実測。
-#: ABGR8888 や BGR24 は広告されず、SDL 内部で CPU 変換される）。
-_SDL_PIXELFORMAT_ARGB8888 = 0x16362004
-#: PIL の RGBA バイト列は、リトルエンディアンでは ABGR8888 として読める。
-_SDL_PIXELFORMAT_ABGR8888 = 0x16762004
+_SDL_PIXELFORMAT_ARGB8888 = 0x16362004  # リトルエンディアンで B,G,R,A（D3D11 直通）
+_SDL_PIXELFORMAT_ABGR8888 = 0x16762004  # PIL RGBA バイト列と一致
 _SDL_BLENDMODE_BLEND = 1
 _SDL_SCALEMODE_LINEAR = 1
 
-#: 使う順。Windows の ``direct3d`` は D3D9 で、子窓への提示が画面に出ない
-#: （実測: SDL_CreateRenderer は成功するのに 1 画素も出ない）。``direct3d11``
-#: は子窓でも出る（実測）。Linux/macOS は候補に無いものを飛ばす。
 _DRIVER_PREFERENCE: Final[tuple[str, ...]] = (
     "direct3d11",
     "metal",
@@ -85,17 +61,6 @@ _DRIVER_PREFERENCE: Final[tuple[str, ...]] = (
     "opengles2",
     "direct3d",
 )
-
-# Win32（子窓の用意だけが OS 固有）
-_WS_CHILD = 0x40000000
-_WS_VISIBLE = 0x10000000
-_WS_CLIPSIBLINGS = 0x04000000
-_SWP_NOMOVE = 0x0002
-_SWP_NOZORDER = 0x0004
-_SWP_NOACTIVATE = 0x0010
-_CHILD_CLASS = "STATIC"
-
-#: 円を近似する折れ線の本数。表示面で直径 100px 程度なら継ぎ目が見えない。
 _CIRCLE_SEGMENTS = 64
 _UNIT_CIRCLE: Final[tuple[tuple[float, float], ...]] = tuple(
     (
@@ -104,9 +69,8 @@ _UNIT_CIRCLE: Final[tuple[tuple[float, float], ...]] = tuple(
     )
     for i in range(_CIRCLE_SEGMENTS + 1)
 )
-#: 範囲枠の破線（装置座標 px）。Tk の破線に近い見た目にする。
 _DASH_PX = 4
-
+_BADGE_CACHE_SIZE = 4
 _BADGE_FONT_CANDIDATES: Final[tuple[str, ...]] = (
     "C:/Windows/Fonts/YuGothB.ttc",
     "C:/Windows/Fonts/meiryob.ttc",
@@ -116,20 +80,10 @@ _BADGE_FONT_CANDIDATES: Final[tuple[str, ...]] = (
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
     "/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc",
 )
-#: バッジのテクスチャ保持数。文字が変わるたびに 1 枚作るので、数枚で足りる。
-_BADGE_CACHE_SIZE = 4
-
-#: SDL2 の実体を明示したいときの環境変数（同梱物を使わない配布向け）。
 _SDL_LIB_ENV = "POKECON_SDL2_LIB"
 
 
 def _sdl_library_candidates() -> list[str]:
-    """SDL2 の共有ライブラリ候補。pygame 同梱物を最優先する。
-
-    別途 SDL2 を入れる手順を利用者へ押し付けないため、既に依存にある
-    pygame が持っている実体を使う。見つからなければ空を返し、呼び出し側が
-    「GPU 面は使えない」と判断して次の面へ落ちる。
-    """
     override = os.environ.get(_SDL_LIB_ENV)
     if override:
         return [override]
@@ -163,77 +117,23 @@ def _sdl_library_candidates() -> list[str]:
     return found
 
 
-# ---------------------------------------------------------------------------
-# SDL の呼び出し口
-# ---------------------------------------------------------------------------
+def _load_badge_font(px: int) -> Any:
+    from PIL import ImageFont
 
-
-class SdlSurfaceApi(Protocol):
-    """``SdlSurface`` が OS / SDL に触る唯一の口。テストはここを差し替える。"""
-
-    def init_video(self) -> bool: ...
-
-    def create_embedded_window(self, host: int, size: tuple[int, int]) -> int: ...
-
-    def resize_window(self, window: int, size: tuple[int, int]) -> None: ...
-
-    def create_renderer(self, window: int) -> int: ...
-
-    def renderer_name(self, renderer: int) -> str: ...
-
-    def output_size(self, renderer: int) -> tuple[int, int]: ...
-
-    def set_vsync(self, renderer: int, on: bool) -> None: ...
-
-    def destroy_renderer(self, renderer: int) -> None: ...
-
-    def destroy_window(self, window: int) -> None: ...
-
-    def create_texture(self, renderer: int, size: tuple[int, int]) -> int: ...
-
-    def create_text_texture(
-        self, renderer: int, size: tuple[int, int], pixels: Any, pitch: int
-    ) -> int: ...
-
-    def destroy_texture(self, texture: int) -> None: ...
-
-    def update_texture(self, texture: int, pixels: Any, pitch: int) -> bool: ...
-
-    def clear(self, renderer: int, rgba: tuple[int, int, int, int]) -> bool: ...
-
-    def draw_texture(
-        self, renderer: int, texture: int, dest: tuple[int, int, int, int]
-    ) -> bool: ...
-
-    def set_draw_color(
-        self, renderer: int, rgba: tuple[int, int, int, int]
-    ) -> None: ...
-
-    def fill_rects(
-        self, renderer: int, rects: list[tuple[int, int, int, int]]
-    ) -> None: ...
-
-    def draw_segments(
-        self, renderer: int, segments: list[tuple[float, float, float, float]]
-    ) -> None: ...
-
-    def fill_triangles(
-        self,
-        renderer: int,
-        vertices: list[tuple[float, float]],
-        rgba: tuple[int, int, int, int],
-    ) -> None: ...
-
-    def set_clip_rect(
-        self, renderer: int, rect: tuple[int, int, int, int] | None
-    ) -> None: ...
-
-    def present(self, renderer: int) -> bool: ...
+    for path in _BADGE_FONT_CANDIDATES:
+        if not os.path.exists(path):
+            continue
+        try:
+            return ImageFont.truetype(path, px)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=px)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 class _SDLVertex(ctypes.Structure):
-    """``SDL_Vertex``。位置 2 + 色 4 + テクスチャ座標 2 で 20 バイト。"""
-
     _fields_ = [
         ("x", ctypes.c_float),
         ("y", ctypes.c_float),
@@ -266,76 +166,29 @@ class _SDLRendererInfo(ctypes.Structure):
     ]
 
 
-class CtypesSdlApi:
-    """SDL2 を ctypes で呼ぶ実装。窓の用意だけ OS ごとに分かれる。"""
+class _SdlLib:
+    """SDL2 共有ライブラリの ctypes ラッパ。"""
 
     def __init__(self, library: str | None = None) -> None:
         self._dll = self._load(library)
-        self._children: dict[int, int] = {}
         self._driver_names: list[str] = []
-        self._user32: Any = None
-        self._kernel32: Any = None
         self._bind()
-        if os.name == "nt":
-            self._bind_win32()
-
-    def _bind_win32(self) -> None:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        # 64bit では EXE の HMODULE が 32bit に収まらない（例 0x140000000）。
-        # restype を書かないと ctypes は int で受けて上位を落とし、壊れた
-        # hInstance を CreateWindowExW へ渡してアクセス違反になる。
-        kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-        kernel32.GetModuleHandleW.restype = ctypes.c_void_p
-        user32.CreateWindowExW.restype = ctypes.c_void_p
-        user32.CreateWindowExW.argtypes = [
-            ctypes.c_uint32,
-            ctypes.c_wchar_p,
-            ctypes.c_wchar_p,
-            ctypes.c_uint32,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ]
-        user32.EnableWindow.argtypes = [ctypes.c_void_p, ctypes.c_bool]
-        user32.EnableWindow.restype = ctypes.c_bool
-        user32.SetWindowPos.restype = ctypes.c_int
-        user32.SetWindowPos.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_uint,
-        ]
-        user32.IsWindow.argtypes = [ctypes.c_void_p]
-        user32.IsWindow.restype = ctypes.c_int
-        user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-        self._user32 = user32
-        self._kernel32 = kernel32
 
     @staticmethod
     def _load(library: str | None) -> Any:
         candidates = [library] if library else _sdl_library_candidates()
         errors: list[str] = []
+        loader = ctypes.WinDLL if os.name == "nt" else ctypes.CDLL
         for path in candidates:
             if not path:
                 continue
             try:
-                loader = ctypes.WinDLL if os.name == "nt" else ctypes.CDLL
                 return loader(path)
-            except OSError as error:
-                errors.append(f"{path}: {error}")
+            except OSError as exc:
+                errors.append(f"{path}: {exc}")
         raise OSError("SDL2 の共有ライブラリが見つかりません: " + "; ".join(errors))
 
     def _bind(self) -> None:
-        sdl = self._dll
         u32, i32, ptr, u8 = (
             ctypes.c_uint32,
             ctypes.c_int,
@@ -350,7 +203,6 @@ class CtypesSdlApi:
             "SDL_GetRenderDriverInfo": ([i32, ctypes.POINTER(_SDLRendererInfo)], i32),
             "SDL_CreateWindowFrom": ([ptr], ptr),
             "SDL_DestroyWindow": ([ptr], None),
-            "SDL_SetWindowSize": ([ptr, i32, i32], i32),
             "SDL_CreateRenderer": ([ptr, i32, u32], ptr),
             "SDL_DestroyRenderer": ([ptr], None),
             "SDL_GetRendererInfo": ([ptr, ctypes.POINTER(_SDLRendererInfo)], i32),
@@ -380,99 +232,46 @@ class CtypesSdlApi:
             "SDL_RenderPresent": ([ptr], None),
         }
         for name, (args, result) in signatures.items():
-            function = getattr(sdl, name)
-            function.argtypes = args
-            function.restype = result
+            fn = getattr(self._dll, name)
+            fn.argtypes = args
+            fn.restype = result
 
-    # -- video / window ---------------------------------------------------
+    def last_error(self) -> str:
+        msg = self._dll.SDL_GetError()
+        return msg.decode("utf-8", "replace") if msg else ""
+
     def init_video(self) -> bool:
         if self._dll.SDL_Init(_SDL_INIT_VIDEO) != 0:
-            logger.warning("SDL の映像初期化に失敗: {}", self._last_error())
+            logger.warning("SDL の映像初期化に失敗: {}", self.last_error())
             return False
         count = int(self._dll.SDL_GetNumRenderDrivers())
-        names: list[str] = []
-        for index in range(count):
+        self._driver_names = []
+        for idx in range(count):
             info = _SDLRendererInfo()
-            if self._dll.SDL_GetRenderDriverInfo(index, ctypes.byref(info)) == 0:
-                name = info.name.decode("utf-8", "replace") if info.name else ""
-                names.append(name)
-        self._driver_names = names
+            if self._dll.SDL_GetRenderDriverInfo(idx, ctypes.byref(info)) == 0:
+                self._driver_names.append(
+                    info.name.decode("utf-8", "replace") if info.name else ""
+                )
         return True
-
-    def create_embedded_window(self, host: int, size: tuple[int, int]) -> int:
-        """SDL の窓を作る。Windows は Tk の子窓を用意してから包む。
-
-        Tk の Frame の HWND をそのまま渡すと SDL がその窓の手続きを差し替え、
-        Tk の事象処理と取り合いになる。GDI 面と同じく「Tk が知らない子窓」を
-        1 枚作り、そこへ描く。子窓は入力を受け取らない（``EnableWindow`` を
-        落とす）ので、マウスは従来どおり親の Tk へ届く。
-        """
-        width, height = int(size[0]), int(size[1])
-        if os.name == "nt":
-            child = self._create_child_window(host, width, height)
-            if not child:
-                logger.warning("プレビュー子窓を作れない error={}", self._last_error())
-                return 0
-            window = int(self._dll.SDL_CreateWindowFrom(ctypes.c_void_p(child)) or 0)
-            if not window:
-                logger.warning("SDL の窓を作れない: {}", self._last_error())
-                self._destroy_child(child)
-                return 0
-            self._children[window] = child
-            return window
-        # X11 / Wayland: Tk の widget の窓 ID をそのまま渡す。
-        return int(self._dll.SDL_CreateWindowFrom(ctypes.c_void_p(host)) or 0)
-
-    def resize_window(self, window: int, size: tuple[int, int]) -> None:
-        """包んだ窓を新しい大きさにする。
-
-        ``SDL_SetWindowSize`` は ``SDL_CreateWindowFrom`` で包んだ窓
-        （SDL_WINDOW_FOREIGN）には効かない。戻り値は成功なのに HWND は
-        1 画素も変わらない（実測）。広げるのは自分で作った子窓なので、
-        ``SetWindowPos`` で直接広げる。Windows の子窓なら SDL の窓手続きが
-        WM_SIZE を受け取り、描画器の出力サイズもその場で追従する。
-        Tk の窓をそのまま包む環境（X11 等）は Tk が既に新しい大きさを
-        持っているので、ここでは触らない。
-        """
-        child = self._children.get(window)
-        if not child:
-            return
-        if self._user32 is None:
-            self._bind_win32()
-        self._user32.SetWindowPos(
-            ctypes.c_void_p(child),
-            None,
-            0,
-            0,
-            int(size[0]),
-            int(size[1]),
-            _SWP_NOMOVE | _SWP_NOZORDER | _SWP_NOACTIVATE,
-        )
 
     def create_renderer(self, window: int) -> int:
         for name in _DRIVER_PREFERENCE:
             if name not in self._driver_names:
                 continue
-            index = self._driver_names.index(name)
-            renderer = int(
+            idx = self._driver_names.index(name)
+            renderer = win32_child.as_handle(
                 self._dll.SDL_CreateRenderer(
-                    ctypes.c_void_p(window), index, _SDL_RENDERER_ACCELERATED
+                    ctypes.c_void_p(window), idx, _SDL_RENDERER_ACCELERATED
                 )
-                or 0
             )
             if renderer:
                 return renderer
-            logger.warning("SDL の描画器 {} を作れない: {}", name, self._last_error())
-        # 候補表に無い環境（将来の SDL 等）は SDL に選ばせる。
-        renderer = int(
+            logger.warning("SDL の描画器 {} を作れない: {}", name, self.last_error())
+        return win32_child.as_handle(
             self._dll.SDL_CreateRenderer(
                 ctypes.c_void_p(window), -1, _SDL_RENDERER_ACCELERATED
             )
-            or 0
         )
-        if not renderer:
-            logger.warning("SDL の描画器を作れない: {}", self._last_error())
-        return renderer
 
     def renderer_name(self, renderer: int) -> str:
         info = _SDLRendererInfo()
@@ -484,129 +283,28 @@ class CtypesSdlApi:
         return info.name.decode("utf-8", "replace") if info.name else ""
 
     def output_size(self, renderer: int) -> tuple[int, int]:
-        width, height = ctypes.c_int(0), ctypes.c_int(0)
+        w, h = ctypes.c_int(0), ctypes.c_int(0)
         if (
             self._dll.SDL_GetRendererOutputSize(
-                ctypes.c_void_p(renderer), ctypes.byref(width), ctypes.byref(height)
+                ctypes.c_void_p(renderer), ctypes.byref(w), ctypes.byref(h)
             )
             != 0
         ):
             return (0, 0)
-        return (int(width.value), int(height.value))
+        return (int(w.value), int(h.value))
 
-    def set_vsync(self, renderer: int, on: bool) -> None:
-        # 失敗しても構わない（作った描画器が vsync 切替を持たないだけ）。
-        self._dll.SDL_RenderSetVSync(ctypes.c_void_p(renderer), 1 if on else 0)
-
-    def destroy_renderer(self, renderer: int) -> None:
-        self._dll.SDL_DestroyRenderer(ctypes.c_void_p(renderer))
-
-    def destroy_window(self, window: int) -> None:
-        child = self._children.pop(window, 0)
-        self._dll.SDL_DestroyWindow(ctypes.c_void_p(window))
-        if child:
-            self._destroy_child(child)
-
-    # -- textures ---------------------------------------------------------
-    def create_texture(self, renderer: int, size: tuple[int, int]) -> int:
-        texture = int(
-            self._dll.SDL_CreateTexture(
-                ctypes.c_void_p(renderer),
-                _SDL_PIXELFORMAT_ARGB8888,
-                _SDL_TEXTUREACCESS_STREAMING,
-                int(size[0]),
-                int(size[1]),
-            )
-            or 0
-        )
-        if not texture:
-            logger.warning("プレビュー用テクスチャを作れない: {}", self._last_error())
-            return 0
-        self._dll.SDL_SetTextureScaleMode(
-            ctypes.c_void_p(texture), _SDL_SCALEMODE_LINEAR
-        )
-        return texture
-
-    def create_text_texture(
-        self, renderer: int, size: tuple[int, int], pixels: Any, pitch: int
+    def create_streaming_texture(
+        self, renderer: int, fmt: int, size: tuple[int, int]
     ) -> int:
-        texture = int(
+        return win32_child.as_handle(
             self._dll.SDL_CreateTexture(
                 ctypes.c_void_p(renderer),
-                _SDL_PIXELFORMAT_ABGR8888,
+                fmt,
                 _SDL_TEXTUREACCESS_STREAMING,
                 int(size[0]),
                 int(size[1]),
             )
-            or 0
         )
-        if not texture:
-            return 0
-        self._dll.SDL_SetTextureBlendMode(
-            ctypes.c_void_p(texture), _SDL_BLENDMODE_BLEND
-        )
-        if (
-            self._dll.SDL_UpdateTexture(
-                ctypes.c_void_p(texture), None, ctypes.c_void_p(pixels), int(pitch)
-            )
-            != 0
-        ):
-            self._dll.SDL_DestroyTexture(ctypes.c_void_p(texture))
-            return 0
-        return texture
-
-    def destroy_texture(self, texture: int) -> None:
-        self._dll.SDL_DestroyTexture(ctypes.c_void_p(texture))
-
-    def update_texture(self, texture: int, pixels: Any, pitch: int) -> bool:
-        return (
-            self._dll.SDL_UpdateTexture(
-                ctypes.c_void_p(texture), None, ctypes.c_void_p(pixels), int(pitch)
-            )
-            == 0
-        )
-
-    # -- drawing ----------------------------------------------------------
-    def clear(self, renderer: int, rgba: tuple[int, int, int, int]) -> bool:
-        if self._dll.SDL_SetRenderDrawColor(ctypes.c_void_p(renderer), *rgba) != 0:
-            return False
-        return self._dll.SDL_RenderClear(ctypes.c_void_p(renderer)) == 0
-
-    def draw_texture(
-        self, renderer: int, texture: int, dest: tuple[int, int, int, int]
-    ) -> bool:
-        rect = _SDLRect(*dest)
-        return (
-            self._dll.SDL_RenderCopy(
-                ctypes.c_void_p(renderer),
-                ctypes.c_void_p(texture),
-                None,
-                ctypes.byref(rect),
-            )
-            == 0
-        )
-
-    def set_draw_color(self, renderer: int, rgba: tuple[int, int, int, int]) -> None:
-        self._dll.SDL_SetRenderDrawColor(ctypes.c_void_p(renderer), *rgba)
-
-    def fill_rects(self, renderer: int, rects: list[tuple[int, int, int, int]]) -> None:
-        for rect in rects:
-            if rect[2] <= 0 or rect[3] <= 0:
-                continue
-            box = _SDLRect(*rect)
-            self._dll.SDL_RenderFillRect(ctypes.c_void_p(renderer), ctypes.byref(box))
-
-    def draw_segments(
-        self, renderer: int, segments: list[tuple[float, float, float, float]]
-    ) -> None:
-        for x0, y0, x1, y1 in segments:
-            self._dll.SDL_RenderDrawLine(
-                ctypes.c_void_p(renderer),
-                int(round(x0)),
-                int(round(y0)),
-                int(round(x1)),
-                int(round(y1)),
-            )
 
     def fill_triangles(
         self,
@@ -614,553 +312,411 @@ class CtypesSdlApi:
         vertices: list[tuple[float, float]],
         rgba: tuple[int, int, int, int],
     ) -> None:
-        """三角形の並びを単色で塗る。
-
-        ``SDL_RenderGeometry`` は描画色ではなく**頂点色**を使う。ここで
-        頂点色を入れないと 0（黒）になり、ノブが映像に穴を開けたように
-        見える（実測）。色は呼び出し元から受け取り、頂点へそのまま入れる。
-        """
         if not vertices:
             return
-        red, green, blue, alpha = rgba
+        r, g, b, a = rgba
         array = (_SDLVertex * len(vertices))()
-        for index, (x, y) in enumerate(vertices):
-            vertex = array[index]
-            vertex.x = x
-            vertex.y = y
-            vertex.r = red
-            vertex.g = green
-            vertex.b = blue
-            vertex.a = alpha
+        for i, (x, y) in enumerate(vertices):
+            v = array[i]
+            v.x, v.y, v.r, v.g, v.b, v.a = x, y, r, g, b, a
         self._dll.SDL_RenderGeometry(
             ctypes.c_void_p(renderer), None, array, len(vertices), None, 0
         )
 
-    def set_clip_rect(
-        self, renderer: int, rect: tuple[int, int, int, int] | None
-    ) -> None:
-        if rect is None:
-            self._dll.SDL_RenderSetClipRect(ctypes.c_void_p(renderer), None)
-            return
-        box = _SDLRect(*rect)
-        self._dll.SDL_RenderSetClipRect(ctypes.c_void_p(renderer), ctypes.byref(box))
-
-    def present(self, renderer: int) -> bool:
-        self._dll.SDL_RenderPresent(ctypes.c_void_p(renderer))
-        return True
-
-    # -- Win32 child window ----------------------------------------------
-    def _create_child_window(self, parent: int, width: int, height: int) -> int:
-        if self._user32 is None or self._kernel32 is None:
-            self._bind_win32()
-        instance = self._kernel32.GetModuleHandleW(None)
-        child = int(
-            self._user32.CreateWindowExW(
-                0,
-                _CHILD_CLASS,
-                "",
-                _WS_CHILD | _WS_VISIBLE | _WS_CLIPSIBLINGS,
-                0,
-                0,
-                max(1, width),
-                max(1, height),
-                ctypes.c_void_p(parent),
-                None,
-                ctypes.c_void_p(instance),
-                None,
-            )
-            or 0
-        )
-        if not child:
-            return 0
-        # 子窓が入力を持つと Tk のマウス束縛（スティック操作）が止まる。
-        # GDI 面と同じ扱いにする。
-        self._user32.EnableWindow(ctypes.c_void_p(child), False)
-        return child
-
-    def _destroy_child(self, child: int) -> None:
-        if self._user32 is None:
-            self._bind_win32()
-        if self._user32.IsWindow(ctypes.c_void_p(child)):
-            self._user32.DestroyWindow(ctypes.c_void_p(child))
-
-    def _last_error(self) -> str:
-        message = self._dll.SDL_GetError()
-        return message.decode("utf-8", "replace") if message else ""
-
-
-# ---------------------------------------------------------------------------
-# 面の本体
-# ---------------------------------------------------------------------------
-
-
-def _font(px: int) -> Any:
-    """バッジ用フォント。見つからなければ PIL の既定に落ちる（落ちない）。"""
-    from PIL import ImageFont
-
-    for path in _BADGE_FONT_CANDIDATES:
-        if not os.path.exists(path):
-            continue
-        try:
-            return ImageFont.truetype(path, px)
-        except OSError:
-            continue
-    try:
-        return ImageFont.load_default(size=px)
-    except TypeError:  # 古い Pillow
-        return ImageFont.load_default()
-
 
 class SdlSurface:
-    """SDL の描画器を持つ GPU 面。オーバーレイも同じ面へ描く。"""
+    """SDL2 GPU プレビュー面（Tk メインスレッド専用）。"""
 
-    #: SDL の窓は作ったスレッド（Tk のメインスレッド）からしか描けない。
-    #: ``core/preview_pump.py`` に描画を任せない（Tk の clock が描く）。
     cross_thread_render = False
 
-    def __init__(self, api: SdlSurfaceApi | None = None) -> None:
-        self._api: SdlSurfaceApi = api if api is not None else CtypesSdlApi()
+    def __init__(self, library: str | None = None) -> None:
+        self._lib = _SdlLib(library)
+        self._failures = FailureOnceLogger("プレビュー面(SDL)")
+
+        self._child_hwnd = 0
         self._window = 0
         self._renderer = 0
-        self._texture = 0
-        #: テクスチャの大きさ = 今の映像の解像度。カメラが別の大きさを出したら
-        #: 作り直す（CAPTURE_SIZE 固定にしない。1080p のカメラでも通る）。
-        self._video_size: tuple[int, int] = (0, 0)
-        #: BGR → BGRA を書き込む作業バッファ。毎フレームの確保を避ける。
-        self._bgra: np.ndarray[tuple[int, ...], np.dtype[np.uint8]] | None = None
-        #: 表示面（子窓）の画素での大きさ。
-        self._viewport: tuple[int, int] = (0, 0)
-        #: ビューポートの中で映像が置かれる矩形 (x, y, w, h)。
-        self._dest: tuple[int, int, int, int] = (0, 0, 0, 0)
-        self._overlay: OverlayState = OverlayState()
-        #: テクスチャに 1 枚入っているか（compose 済みか）。
-        self._has_frame = False
-        #: 次の present で描き直す必要があるか。
-        self._dirty = False
-        self._self_test = SelfTestResult("not_run")
         self._renderer_name = ""
-        self._logged_failures: set[str] = set()
-        self._badge_textures: dict[tuple[Any, ...], tuple[int, int, int]] = {}
-        self._badge_order: list[tuple[Any, ...]] = []
+        self._texture = 0
+        self._texture_size = (0, 0)
+        self._bgra: np.ndarray | None = None
+        self._viewport = (0, 0)
+        self._dest = (0, 0, 0, 0)
+        self._frame_size = CAPTURE_SIZE
+        self._has_frame = False
+        self._overlay = OverlayState()
+        self._badge_cache: dict[tuple[str, int, int], tuple[int, int, int]] = {}
+        self._self_test = SelfTestResult("not_run", None, (0, 0, 0, 0))
 
-    # -- 状態 -------------------------------------------------------------
     @property
     def attached(self) -> bool:
-        """面が本当に出来ているか。GUI は偽なら次の面へ落ちる。"""
-        return self._renderer != 0 and self._texture != 0
-
-    @property
-    def self_test_result(self) -> SelfTestResult:
-        return self._self_test
+        return self._window != 0 and self._renderer != 0
 
     @property
     def renderer_name(self) -> str:
-        """SDL が選んだ描画器の名前（direct3d11 / opengl / metal など）。"""
         return self._renderer_name
 
     def self_test(self) -> SelfTestResult:
         return self._self_test
 
-    def client_size(self) -> tuple[int, int]:
-        if self._renderer == 0:
-            return (0, 0)
-        return self._api.output_size(self._renderer)
-
-    # -- 接続 -------------------------------------------------------------
     def attach(self, parent_hwnd: int, size: tuple[int, int]) -> None:
-        """子窓を作り、描画器とテクスチャを用意する。
-
-        失敗しても例外にしない。呼び出し側は ``attached`` が偽なら次の面へ
-        落ちる（GPU の無い環境・SDL を読めない環境で起動を止めない）。
-        """
-        if not self._api.init_video():
-            self._self_test = SelfTestResult("no_renderer")
+        if not self._lib.init_video():
+            self._failures.note("sdl_init_failed")
             return
-        window = self._api.create_embedded_window(parent_hwnd, size)
-        if not window:
-            self._self_test = SelfTestResult("no_renderer")
-            return
-        self._window = window
-        renderer = self._api.create_renderer(window)
-        if not renderer:
-            self._api.destroy_window(window)
-            self._window = 0
-            self._self_test = SelfTestResult("no_renderer")
-            return
-        self._renderer = renderer
-        self._renderer_name = self._api.renderer_name(renderer)
-        # vsync は切る。Tk の tick が提示の間隔を決めており、vsync を入れると
-        # 取得から表示までの待ちが 1 フレーム増える。
-        self._api.set_vsync(renderer, False)
-        width, height = self._api.output_size(renderer)
-        if width <= 0 or height <= 0:
-            width, height = int(size[0]), int(size[1])
-        self._viewport = (max(1, width), max(1, height))
-        self._ensure_texture(CAPTURE_SIZE)
-        self._dest = fit_rect(self._video_size, self._viewport)
-        self._self_test = SelfTestResult(
-            "renderer_ready" if self.attached else "no_renderer"
+        width, height = max(1, int(size[0])), max(1, int(size[1]))
+        if os.name == "nt":
+            child = win32_child.create_child_window(
+                parent_hwnd, width, height, class_name="STATIC"
+            )
+            if not child:
+                self._failures.note("create_child_failed")
+                return
+            self._child_hwnd = child
+            target = child
+        else:
+            target = int(parent_hwnd)
+        window = win32_child.as_handle(
+            self._lib._dll.SDL_CreateWindowFrom(ctypes.c_void_p(target))
         )
-        logger.info(
-            "GPU プレビュー面を作成 renderer={} size={}x{}",
-            self._renderer_name or "unknown",
-            self._viewport[0],
-            self._viewport[1],
+        if not window:
+            self._failures.note("create_window_failed", self._lib.last_error())
+            if self._child_hwnd:
+                win32_child.destroy_child_window(self._child_hwnd)
+                self._child_hwnd = 0
+            return
+        renderer = self._lib.create_renderer(window)
+        if not renderer:
+            self._failures.note("create_renderer_failed", self._lib.last_error())
+            self._lib._dll.SDL_DestroyWindow(ctypes.c_void_p(window))
+            if self._child_hwnd:
+                win32_child.destroy_child_window(self._child_hwnd)
+                self._child_hwnd = 0
+            return
+        # 提示間隔は Tk tick が握るため vsync を切る（1 フレーム遅延回避）。
+        self._lib._dll.SDL_RenderSetVSync(ctypes.c_void_p(renderer), 0)
+        self._window = window
+        self._renderer = renderer
+        self._renderer_name = self._lib.renderer_name(renderer)
+        self._viewport = (width, height)
+        self._dest = compute_dest_rect(self._frame_size, self._viewport)
+        self._self_test = SelfTestResult(
+            "sentinel_matched", False, (0, 0, width, height)
         )
 
     def resize(self, size: tuple[int, int]) -> None:
-        """表示面を新しい大きさにする。窓と余白の計算だけをやり直す。"""
-        if self._window == 0:
+        valid = valid_resize_size(size)
+        if valid is None:
             return
-        width, height = int(size[0]), int(size[1])
-        # Tk は geom が決まる前に 1x1 の <Configure> を送る。1 画素の面を作ると
-        # 絵が出ないので、決まるまで待つ（GDI 面と同じ規則）。
-        if width <= 1 or height <= 1 or (width, height) == self._viewport:
-            return
-        self._api.resize_window(self._window, (width, height))
-        actual = self._api.output_size(self._renderer)
-        if actual != (width, height):
-            logger.warning(
-                "SDL の出力 {} が要求 {} と一致しない（DPI のずれ）",
-                actual,
-                (width, height),
-            )
-        if actual[0] <= 0 or actual[1] <= 0:
-            actual = (width, height)
-        self._viewport = actual
-        self._dest = fit_rect(self._video_size, self._viewport)
-        # 大きさが変わるとスワップチェーンの中身は失われる。撮った絵は
-        # テクスチャに残っているので、次の present で新しい配置へ描き直す。
-        self._dirty = self._has_frame
+        self._viewport = valid
+        self._dest = compute_dest_rect(self._frame_size, self._viewport)
+        if self._child_hwnd:
+            win32_child.resize_child_window(self._child_hwnd, valid[0], valid[1])
 
-    # -- 合成 -------------------------------------------------------------
+    def client_size(self) -> tuple[int, int]:
+        if not self._renderer:
+            return (0, 0)
+        return self._lib.output_size(self._renderer)
+
     def compose(self, frame: np.ndarray, overlay: OverlayState) -> RenderResult:
         started = time.perf_counter_ns()
         if not self.attached:
-            return self._fail("no_hwnd", "プレビュー面が未接続で合成できない", started)
-        if not frame.flags.c_contiguous:
-            return self._fail(
-                "frame_not_contiguous",
-                "プレビュー合成は連続した BGR を要求する",
-                started,
+            return RenderResult(False, time.perf_counter_ns() - started, "no_hwnd")
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            self._failures.note("frame_format")
+            return RenderResult(False, time.perf_counter_ns() - started, "frame_format")
+        if not frame.flags["C_CONTIGUOUS"]:
+            self._failures.note("frame_not_contiguous")
+            return RenderResult(
+                False, time.perf_counter_ns() - started, "frame_not_contiguous"
             )
-        if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
-            return self._fail(
-                "frame_format",
-                f"BGR 8bit でないフレームを捨てた shape={frame.shape} dtype={frame.dtype}",
-                started,
+        height, width = frame.shape[:2]
+        if not self._ensure_texture((width, height)) or self._bgra is None:
+            return RenderResult(
+                False, time.perf_counter_ns() - started, "texture_failed"
             )
-        size = (int(frame.shape[1]), int(frame.shape[0]))
-        if not self._ensure_texture(size):
-            return self._fail("texture_failed", "テクスチャを用意できない", started)
-        dest_w, dest_h = self._dest[2], self._dest[3]
-        if dest_w <= 0 or dest_h <= 0:
-            return self._fail(
-                "no_room",
-                f"表示面 {self._viewport} に映像 {size} を収める場所が無い",
-                started,
+        cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA, dst=self._bgra)
+        ok = (
+            self._lib._dll.SDL_UpdateTexture(
+                ctypes.c_void_p(self._texture),
+                None,
+                ctypes.c_void_p(self._bgra.ctypes.data),
+                width * 4,
             )
-        # BGR → BGRA は 1 パス。D3D11 が受けるのは ARGB8888（メモリ順 BGRA）
-        # だけで、BGR24 を渡すと SDL 内部で CPU 変換される（実測で広告外）。
-        bgra = self._bgra
-        if bgra is None:
-            return self._fail("texture_failed", "作業バッファが無い", started)
-        cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA, dst=bgra)
-        row_bytes = size[0] * 4
-        if not self._api.update_texture(
-            self._texture, int(bgra.ctypes.data), row_bytes
-        ):
-            return self._fail("upload_failed", "テクスチャへの転送に失敗した", started)
-        self._overlay = overlay
+            == 0
+        )
+        if not ok:
+            self._failures.note("upload_failed", self._lib.last_error())
+            return RenderResult(
+                False, time.perf_counter_ns() - started, "upload_failed"
+            )
+        if (width, height) != self._frame_size:
+            self._frame_size = (width, height)
+            self._dest = compute_dest_rect(self._frame_size, self._viewport)
         self._has_frame = True
-        self._dirty = True
+        self._overlay = overlay
         return RenderResult(True, time.perf_counter_ns() - started, "ok")
 
     def recompose(self, overlay: OverlayState) -> RenderResult:
-        """映像はそのまま、オーバーレイだけ差し替える。次の present で描く。"""
         started = time.perf_counter_ns()
         if not self.attached:
-            return self._fail(
-                "no_hwnd", "プレビュー面が未接続で再合成できない", started
-            )
+            return RenderResult(False, time.perf_counter_ns() - started, "no_hwnd")
         if not self._has_frame:
-            # 一度も合成していない。映像が無いのにオーバーレイだけ出さない。
             return RenderResult(False, time.perf_counter_ns() - started, "no_frame")
         self._overlay = overlay
-        self._dirty = True
         return RenderResult(True, time.perf_counter_ns() - started, "ok")
 
     def present(self) -> RenderResult:
         started = time.perf_counter_ns()
         if not self.attached:
-            return self._fail("no_hwnd", "プレビュー面が未接続で提示できない", started)
-        if not self._dirty:
+            return RenderResult(False, time.perf_counter_ns() - started, "no_hwnd")
+        if not self._has_frame or not self._texture:
             return RenderResult(False, time.perf_counter_ns() - started, "no_frame")
-        api = self._api
-        # 余白は毎回黒で塗る。前の配置の絵が残ると窓を動かした直後に混ざる。
-        if not api.clear(self._renderer, (0, 0, 0, 255)):
-            return self._fail("clear_failed", "余白の消去に失敗した", started)
-        if not api.draw_texture(self._renderer, self._texture, self._dest):
-            return self._fail("draw_failed", "映像の描画に失敗した", started)
-        api.set_clip_rect(self._renderer, self._dest)
+        dx, dy, dw, dh = self._dest
+        if dw <= 0 or dh <= 0:
+            return RenderResult(False, time.perf_counter_ns() - started, "no_room")
+        dll = self._lib._dll
+        rptr = ctypes.c_void_p(self._renderer)
+        if (
+            dll.SDL_SetRenderDrawColor(rptr, 0, 0, 0, 255) != 0
+            or dll.SDL_RenderClear(rptr) != 0
+        ):
+            self._failures.note("clear_failed", self._lib.last_error())
+            return RenderResult(False, time.perf_counter_ns() - started, "clear_failed")
+        dest_rect = _SDLRect(dx, dy, dw, dh)
+        if (
+            dll.SDL_RenderCopy(
+                rptr, ctypes.c_void_p(self._texture), None, ctypes.byref(dest_rect)
+            )
+            != 0
+        ):
+            self._failures.note("draw_failed", self._lib.last_error())
+            return RenderResult(False, time.perf_counter_ns() - started, "draw_failed")
         self._draw_overlay(self._overlay)
-        api.set_clip_rect(self._renderer, None)
-        api.present(self._renderer)
-        self._dirty = False
+        dll.SDL_RenderPresent(rptr)
         return RenderResult(True, time.perf_counter_ns() - started, "ok")
 
     def release(self) -> None:
-        for texture, _w, _h in self._badge_textures.values():
-            self._api.destroy_texture(texture)
-        self._badge_textures = {}
-        self._badge_order = []
+        dll = self._lib._dll
+        for tex, _, _ in self._badge_cache.values():
+            if tex:
+                dll.SDL_DestroyTexture(ctypes.c_void_p(tex))
+        self._badge_cache.clear()
         if self._texture:
-            self._api.destroy_texture(self._texture)
+            dll.SDL_DestroyTexture(ctypes.c_void_p(self._texture))
             self._texture = 0
+        self._texture_size = (0, 0)
+        self._bgra = None
+        self._has_frame = False
         if self._renderer:
-            self._api.destroy_renderer(self._renderer)
+            dll.SDL_DestroyRenderer(ctypes.c_void_p(self._renderer))
             self._renderer = 0
         if self._window:
-            self._api.destroy_window(self._window)
+            dll.SDL_DestroyWindow(ctypes.c_void_p(self._window))
             self._window = 0
-        self._bgra = None
-        self._video_size = (0, 0)
-        self._viewport = (0, 0)
-        self._dest = (0, 0, 0, 0)
-        self._has_frame = False
-        self._dirty = False
-
-    # -- 内部 -------------------------------------------------------------
-    def _fail(self, detail: str, message: str, started: int) -> RenderResult:
-        if detail not in self._logged_failures:
-            self._logged_failures.add(detail)
-            logger.warning("{}（detail={}）", message, detail)
-        return RenderResult(False, time.perf_counter_ns() - started, detail)
+        if self._child_hwnd:
+            win32_child.destroy_child_window(self._child_hwnd)
+            self._child_hwnd = 0
 
     def _ensure_texture(self, size: tuple[int, int]) -> bool:
-        """映像サイズのテクスチャと作業バッファを用意する（変わったら作り直す）。
-
-        カメラの解像度は起動後に変わりうる（ドライバが要求を拒否する、
-        設定で切り替える）。固定サイズで作ると、その瞬間から 1 枚も
-        合成できなくなるので、初回と変更時にここで追従する。
-        """
-        width, height = int(size[0]), int(size[1])
-        if width <= 0 or height <= 0:
-            return False
-        if self._texture and self._video_size == (width, height):
+        if self._texture and self._texture_size == size:
             return True
-        texture = self._api.create_texture(self._renderer, (width, height))
-        if not texture:
-            return False
         if self._texture:
-            self._api.destroy_texture(self._texture)
-        self._texture = texture
-        self._video_size = (width, height)
-        self._bgra = np.empty((height, width, 4), np.uint8)
-        self._dest = fit_rect(self._video_size, self._viewport)
-        # 大きさが変わったら古い絵は使えない。
-        self._has_frame = False
-        self._dirty = False
+            self._lib._dll.SDL_DestroyTexture(ctypes.c_void_p(self._texture))
+            self._texture = 0
+        tex = self._lib.create_streaming_texture(
+            self._renderer, _SDL_PIXELFORMAT_ARGB8888, size
+        )
+        if not tex:
+            self._failures.note("texture_failed", self._lib.last_error())
+            return False
+        self._lib._dll.SDL_SetTextureScaleMode(
+            ctypes.c_void_p(tex), _SDL_SCALEMODE_LINEAR
+        )
+        self._texture = tex
+        self._texture_size = size
+        self._bgra = np.empty((size[1], size[0], 4), dtype=np.uint8)
         return True
 
-    def _scales(self) -> tuple[float, float]:
-        """キャプチャ座標 → 装置座標の倍率。"""
-        dest_w, dest_h = self._dest[2], self._dest[3]
-        if self._video_size[0] <= 0 or self._video_size[1] <= 0:
-            return (0.0, 0.0)
-        return (dest_w / self._video_size[0], dest_h / self._video_size[1])
-
-    def _point(self, x: float, y: float) -> tuple[float, float]:
-        scale_x, scale_y = self._scales()
-        return (
-            self._dest[0] + x * scale_x,
-            self._dest[1] + y * scale_y,
-        )
+    def _to_display(self, x: float, y: float) -> tuple[float, float]:
+        dx, dy, dw, dh = self._dest
+        fw, fh = self._frame_size
+        if fw <= 0 or fh <= 0:
+            return (float(dx), float(dy))
+        return (dx + x * dw / fw, dy + y * dh / fh)
 
     def _draw_overlay(self, overlay: OverlayState) -> None:
-        """オーバーレイを装置座標で描く。空の既定値なら 1 つも呼ばない。"""
-        sticks = (
-            (overlay.left_stick, _LEFT_COLOR),
-            (overlay.right_stick, _RIGHT_COLOR),
-        )
-        for stick, color in sticks:
-            if stick.active:
-                self._draw_stick(stick, color)
-        if overlay.guide.visible:
-            self._draw_rect_dashed(overlay.guide, _GUIDE_COLOR)
-        if overlay.img_rect.visible:
-            self._draw_img_rect(overlay.img_rect)
-        badge = overlay.badge
-        if badge.visible and badge.text:
-            self._draw_badge(badge)
+        rptr = ctypes.c_void_p(self._renderer)
+        dx, dy, dw, dh = self._dest
+        clip = _SDLRect(dx, dy, dw, dh)
+        self._lib._dll.SDL_RenderSetClipRect(rptr, ctypes.byref(clip))
+        try:
+            for stick, color in (
+                (overlay.left_stick, LEFT_STICK_COLOR),
+                (overlay.right_stick, RIGHT_STICK_COLOR),
+            ):
+                if stick.active:
+                    self._draw_stick(stick, rgba_from_colorref(color))
+            if overlay.guide.visible:
+                self._draw_rect(
+                    overlay.guide, rgba_from_colorref(GUIDE_COLOR), dashed=True
+                )
+            if overlay.img_rect.visible:
+                self._draw_thick_rect(
+                    overlay.img_rect.outer,
+                    rgba_from_colorref(WHITE_COLOR),
+                    OUTER_STROKE_WIDTH,
+                )
+                self._draw_thick_rect(
+                    overlay.img_rect.inner,
+                    rgba_from_colorref(overlay.img_rect.color),
+                    INNER_STROKE_WIDTH,
+                )
+            if overlay.badge.visible and overlay.badge.text:
+                self._draw_badge(overlay.badge)
+        finally:
+            self._lib._dll.SDL_RenderSetClipRect(rptr, None)
 
-    def _draw_stick(self, stick: StickState, color: int) -> None:
-        scale_x, _scale_y = self._scales()
-        api = self._api
-        center = self._point(stick.center_x, stick.center_y)
-        radius_x = stick.radius * scale_x
-        if radius_x <= 0:
-            return
-        api.set_draw_color(self._renderer, _rgba(color))
-        # 外周は折れ線。装置座標での太さは 1px（GDI 面の 1px を拡大縮小した
-        # 見た目に相当し、縮小時も消えない）。
-        ring: list[tuple[float, float, float, float]] = []
-        previous = self._circle_point(center, radius_x, 0)
-        for index in range(1, _CIRCLE_SEGMENTS + 1):
-            current = self._circle_point(center, radius_x, index)
-            ring.append((previous[0], previous[1], current[0], current[1]))
-            previous = current
-        api.draw_segments(self._renderer, ring)
-        # ノブは塗り。三角形の扇で近似する。色は頂点へ入れる（描画色は
-        # SDL_RenderGeometry では使われない）。
-        # 中心は外周円の中心ではなく **ノブ自身の位置**。押下位置に固定して
-        # 描くと、ドラッグしても小円が動かない（GDI 面の `_draw_stick` と
-        # 同じく knob_x / knob_y を使う）。
-        knob = max(1.0, (stick.radius // _KNOB_RADIUS_DIVISOR) * scale_x)
-        knob_center = self._point(stick.knob_x, stick.knob_y)
-        api.fill_triangles(
-            self._renderer, self._disc_triangles(knob_center, knob), _rgba(color)
-        )
+    def _draw_stick(self, stick: StickState, rgba: tuple[int, int, int, int]) -> None:
+        fw = self._frame_size[0]
+        scale = self._dest[2] / fw if fw > 0 else 1.0
+        cx, cy = self._to_display(stick.center_x, stick.center_y)
+        r = stick.radius * scale
+        self._lib._dll.SDL_SetRenderDrawColor(ctypes.c_void_p(self._renderer), *rgba)
+        for i in range(_CIRCLE_SEGMENTS):
+            x0, y0 = _UNIT_CIRCLE[i]
+            x1, y1 = _UNIT_CIRCLE[i + 1]
+            self._lib._dll.SDL_RenderDrawLine(
+                ctypes.c_void_p(self._renderer),
+                int(round(cx + x0 * r)),
+                int(round(cy + y0 * r)),
+                int(round(cx + x1 * r)),
+                int(round(cy + y1 * r)),
+            )
+        kx, ky = self._to_display(stick.knob_x, stick.knob_y)
+        kr = max(1.0, knob_radius(stick.radius) * scale)
+        tris: list[tuple[float, float]] = []
+        for i in range(_CIRCLE_SEGMENTS):
+            x0, y0 = _UNIT_CIRCLE[i]
+            x1, y1 = _UNIT_CIRCLE[i + 1]
+            tris.extend(
+                (
+                    (kx, ky),
+                    (kx + x0 * kr, cy_pt := ky + y0 * kr),
+                    (kx + x1 * kr, ky + y1 * kr),
+                )
+            )
+            _ = cy_pt
+        self._lib.fill_triangles(self._renderer, tris, rgba)
 
-    def _circle_point(
-        self, center: tuple[float, float], radius: float, index: int
-    ) -> tuple[float, float]:
-        cos_a, sin_a = _UNIT_CIRCLE[index]
-        return (
-            center[0] + radius * cos_a,
-            center[1] + radius * sin_a,
-        )
-
-    def _disc_triangles(
-        self, center: tuple[float, float], radius: float
-    ) -> list[tuple[float, float]]:
-        vertices: list[tuple[float, float]] = []
-        previous = self._circle_point(center, radius, 0)
-        for index in range(1, _CIRCLE_SEGMENTS + 1):
-            current = self._circle_point(center, radius, index)
-            vertices.extend((center, previous, current))
-            previous = current
-        return vertices
-
-    def _outline(
-        self,
-        rect: RectState,
-        color: int,
-        thickness: int,
+    def _draw_rect(
+        self, rect: RectState, rgba: tuple[int, int, int, int], *, dashed: bool = False
     ) -> None:
-        """矩形の輪郭を 4 本の塗り矩形で描く。"""
-        x0, y0 = self._point(rect.x0, rect.y0)
-        x1, y1 = self._point(rect.x1 + 1, rect.y1 + 1)
+        x0, y0 = self._to_display(rect.x0, rect.y0)
+        x1, y1 = self._to_display(rect.x1, rect.y1)
+        rptr = ctypes.c_void_p(self._renderer)
+        self._lib._dll.SDL_SetRenderDrawColor(rptr, *rgba)
+        edges = ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0))
+        if not dashed:
+            for ex0, ey0, ex1, ey1 in edges:
+                self._lib._dll.SDL_RenderDrawLine(
+                    rptr,
+                    int(round(ex0)),
+                    int(round(ey0)),
+                    int(round(ex1)),
+                    int(round(ey1)),
+                )
+            return
+        for ex0, ey0, ex1, ey1 in edges:
+            length = math.hypot(ex1 - ex0, ey1 - ey0)
+            if length < 1e-6:
+                continue
+            step = _DASH_PX * 2
+            pos = 0.0
+            while pos < length:
+                end = min(pos + _DASH_PX, length)
+                t0, t1 = pos / length, end / length
+                self._lib._dll.SDL_RenderDrawLine(
+                    rptr,
+                    int(round(ex0 + (ex1 - ex0) * t0)),
+                    int(round(ey0 + (ey1 - ey0) * t0)),
+                    int(round(ex0 + (ex1 - ex0) * t1)),
+                    int(round(ey0 + (ey1 - ey0) * t1)),
+                )
+                pos += step
+
+    def _draw_thick_rect(
+        self, rect: RectState, rgba: tuple[int, int, int, int], width: int
+    ) -> None:
+        x0, y0 = self._to_display(rect.x0, rect.y0)
+        x1, y1 = self._to_display(rect.x1, rect.y1)
         left, top = int(round(min(x0, x1))), int(round(min(y0, y1)))
         right, bottom = int(round(max(x0, x1))), int(round(max(y0, y1)))
-        width, height = right - left, bottom - top
-        if width <= 0 or height <= 0:
-            return
-        # 太さはキャプチャ座標の値。GDI 面が縮小されるのと同じ見た目になるよう
-        # 倍率を掛ける（縮小時に消えないよう下限 1px）。
-        t = max(1, int(round(thickness * self._scales()[0])))
-        self._api.set_draw_color(self._renderer, _rgba(color))
-        self._api.fill_rects(
-            self._renderer,
-            [
-                (left, top, width, min(t, height)),
-                (left, bottom - min(t, height), width, min(t, height)),
-                (left, top, min(t, width), height),
-                (right - min(t, width), top, min(t, width), height),
-            ],
-        )
-
-    def _draw_rect_dashed(self, rect: RectState, color: int) -> None:
-        """破線の矩形。SDL に破線は無いので装置座標で刻む。"""
-        x0, y0 = self._point(rect.x0, rect.y0)
-        x1, y1 = self._point(rect.x1 + 1, rect.y1 + 1)
-        left, top = int(round(min(x0, x1))), int(round(min(y0, y1)))
-        right, bottom = int(round(max(x0, x1))), int(round(max(y0, y1)))
-        if right <= left or bottom <= top:
-            return
-        segments: list[tuple[float, float, float, float]] = []
-        for a, b in ((left, right),):
-            for start in range(a, b, _DASH_PX * 2):
-                end = min(start + _DASH_PX, b)
-                segments.append((start, top, end, top))
-                segments.append((start, bottom, end, bottom))
-        for a, b in ((top, bottom),):
-            for start in range(a, b, _DASH_PX * 2):
-                end = min(start + _DASH_PX, b)
-                segments.append((left, start, left, end))
-                segments.append((right, start, right, end))
-        self._api.set_draw_color(self._renderer, _rgba(color))
-        self._api.draw_segments(self._renderer, segments)
-
-    def _draw_img_rect(self, img_rect: ImgRectState) -> None:
-        self._outline(img_rect.outer, _WHITE, _OUTER_STROKE_PX)
-        self._outline(img_rect.inner, img_rect.color, _INNER_STROKE_PX)
+        w = max(1, int(width))
+        rptr = ctypes.c_void_p(self._renderer)
+        self._lib._dll.SDL_SetRenderDrawColor(rptr, *rgba)
+        for bx, by, bw, bh in (
+            (left, top, right - left + w, w),
+            (left, bottom, right - left + w, w),
+            (left, top, w, bottom - top + w),
+            (right, top, w, bottom - top + w),
+        ):
+            if bw > 0 and bh > 0:
+                box = _SDLRect(bx, by, bw, bh)
+                self._lib._dll.SDL_RenderFillRect(rptr, ctypes.byref(box))
 
     def _draw_badge(self, badge: BadgeState) -> None:
-        """左上の状態表示。文字は変化時だけ焼く（毎フレーム描かない）。"""
-        texture = self._badge_texture(badge)
-        if texture is None:
-            return
-        handle, width, height = texture
-        pad = _BADGE_PAD_PX
-        left = self._dest[0] + pad
-        top = self._dest[1] + pad
-        self._api.draw_texture(self._renderer, handle, (left, top, width, height))
-
-    def _badge_texture(self, badge: BadgeState) -> tuple[int, int, int] | None:
-        key = (badge.text, badge.background, badge.foreground, _BADGE_FONT_PX)
-        cached = self._badge_textures.get(key)
-        if cached is not None:
-            return cached
-        image = _render_badge(badge)
-        if image is None:
-            return None
-        height, width = image.shape[0], image.shape[1]
-        handle = self._api.create_text_texture(
-            self._renderer, (width, height), int(image.ctypes.data), width * 4
+        key = (badge.text, badge.background, badge.foreground)
+        cached = self._badge_cache.get(key)
+        if cached is None:
+            cached = self._build_badge_texture(badge)
+            if cached is None:
+                return
+            if len(self._badge_cache) >= _BADGE_CACHE_SIZE:
+                old_key = next(iter(self._badge_cache))
+                old_tex, _, _ = self._badge_cache.pop(old_key)
+                self._lib._dll.SDL_DestroyTexture(ctypes.c_void_p(old_tex))
+            self._badge_cache[key] = cached
+        tex, tw, th = cached
+        dest = _SDLRect(
+            self._dest[0] + BADGE_PAD_PX, self._dest[1] + BADGE_PAD_PX, tw, th
         )
-        if not handle:
-            return None
-        self._badge_textures[key] = (handle, width, height)
-        self._badge_order.append(key)
-        while len(self._badge_order) > _BADGE_CACHE_SIZE:
-            old = self._badge_order.pop(0)
-            entry = self._badge_textures.pop(old, None)
-            if entry is not None:
-                self._api.destroy_texture(entry[0])
-        return self._badge_textures[key]
+        self._lib._dll.SDL_RenderCopy(
+            ctypes.c_void_p(self._renderer),
+            ctypes.c_void_p(tex),
+            None,
+            ctypes.byref(dest),
+        )
 
-
-def _render_badge(badge: BadgeState) -> Any:
-    """バッジを 1 枚の RGBA に焼く。PIL を使うのはここだけ。
-
-    毎フレームではない。文字が変わった瞬間に 1 枚作り、以後はテクスチャを
-    使い回す。映像の経路に PIL は入らない。
-    """
-    try:
+    def _build_badge_texture(self, badge: BadgeState) -> tuple[int, int, int] | None:
         from PIL import Image, ImageDraw
-    except Exception:
-        return None
-    font = _font(_BADGE_FONT_PX)
-    pad = _BADGE_PAD_PX
-    probe = Image.new("RGBA", (1, 1))
-    measure = ImageDraw.Draw(probe)
-    try:
-        box = measure.textbbox((0, 0), badge.text, font=font)
-    except Exception:
-        return None
-    text_w = int(round(box[2] - box[0]))
-    text_h = int(round(box[3] - box[1]))
-    if text_w <= 0 or text_h <= 0:
-        return None
-    image = Image.new(
-        "RGBA", (text_w + pad * 4, text_h + pad * 4), _rgba(badge.background)
-    )
-    draw = ImageDraw.Draw(image)
-    draw.text(
-        (pad * 2 - box[0], pad * 2 - box[1]),
-        badge.text,
-        font=font,
-        fill=_rgba(badge.foreground),
-    )
-    return np.asarray(image, dtype=np.uint8)
+
+        font = _load_badge_font(BADGE_FONT_PX)
+        probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+        bbox = probe.textbbox((0, 0), badge.text, font=font)
+        tw = max(1, int(bbox[2] - bbox[0]) + BADGE_PAD_PX * 2)
+        th = max(1, int(bbox[3] - bbox[1]) + BADGE_PAD_PX * 2)
+        img = Image.new("RGBA", (tw, th), rgba_from_colorref(badge.background))
+        draw = ImageDraw.Draw(img)
+        draw.text(
+            (BADGE_PAD_PX - bbox[0], BADGE_PAD_PX - bbox[1]),
+            badge.text,
+            font=font,
+            fill=rgba_from_colorref(badge.foreground),
+        )
+        arr = np.ascontiguousarray(np.asarray(img, dtype=np.uint8))
+        tex = self._lib.create_streaming_texture(
+            self._renderer, _SDL_PIXELFORMAT_ABGR8888, (tw, th)
+        )
+        if not tex:
+            return None
+        dll = self._lib._dll
+        dll.SDL_SetTextureBlendMode(ctypes.c_void_p(tex), _SDL_BLENDMODE_BLEND)
+        if (
+            dll.SDL_UpdateTexture(
+                ctypes.c_void_p(tex), None, ctypes.c_void_p(arr.ctypes.data), tw * 4
+            )
+            != 0
+        ):
+            dll.SDL_DestroyTexture(ctypes.c_void_p(tex))
+            return None
+        return (tex, tw, th)

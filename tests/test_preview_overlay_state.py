@@ -84,16 +84,118 @@ def _shape_calls(overlay: Any) -> list[tuple[str, int, int, int, int]]:
 
 
 def _composed_api(overlay: Any) -> Any:
-    """A ``RecordingGdiApi`` that has composed ``overlay`` once, at 1280x720."""
-    from pokecon.domain import gdi_surface
-    from test_gdi_surface_contract import RecordingGdiApi
+    """クリーンルーム GdiSurface の gdi32 呼び出しを記録して compose する。"""
+    from dataclasses import dataclass
 
-    api = RecordingGdiApi()
-    surface = gdi_surface.GdiSurface(api=api)
-    surface.attach(_PARENT_HWND, _SURFACE_SIZE)
+    import numpy as np
+    from pokecon.domain import gdi_surface
+
+    @dataclass
+    class _PenReq:
+        style: int
+        width: int
+        color: int
+
+    @dataclass
+    class _EllipseCall:
+        left: int
+        top: int
+        right: int
+        bottom: int
+
+    class _FakeGdi32:
+        def __init__(self) -> None:
+            self.log: list[tuple[str, tuple[Any, ...]]] = []
+            self.ellipse_calls: list[_EllipseCall] = []
+            self.rectangle_calls: list[tuple[int, int, int, int]] = []
+            self.pen_calls: list[_PenReq] = []
+            self.pen_handles: list[int] = []
+            self.brush_handles: list[int] = []
+            self.hollow_brush_handles: list[int] = [500]
+            self.memory_dc = 10
+            self._next = 100
+
+        def _alloc(self) -> int:
+            self._next += 1
+            return self._next
+
+        def CreatePen(self, style: int, width: int, color: int) -> int:
+            h = self._alloc()
+            self.pen_calls.append(_PenReq(style, width, color))
+            self.pen_handles.append(h)
+            return h
+
+        def CreateSolidBrush(self, _color: int) -> int:
+            h = self._alloc()
+            self.brush_handles.append(h)
+            return h
+
+        def GetStockObject(self, _idx: int) -> int:
+            return 500
+
+        def SelectObject(self, dc: Any, obj: Any) -> int:
+            dc_i = dc.value if hasattr(dc, "value") else dc
+            obj_i = obj.value if hasattr(obj, "value") else obj
+            self.log.append(("select_object", (dc_i, obj_i)))
+            return 0
+
+        def Ellipse(self, dc: Any, left: int, top: int, right: int, bottom: int) -> int:
+            dc_i = dc.value if hasattr(dc, "value") else dc
+            self.ellipse_calls.append(_EllipseCall(left, top, right, bottom))
+            self.log.append(("ellipse", (dc_i, left, top, right, bottom)))
+            return 1
+
+        def Rectangle(
+            self, dc: Any, left: int, top: int, right: int, bottom: int
+        ) -> int:
+            dc_i = dc.value if hasattr(dc, "value") else dc
+            self.rectangle_calls.append((left, top, right, bottom))
+            self.log.append(("rectangle", (dc_i, left, top, right, bottom)))
+            return 1
+
+        def DeleteObject(self, _obj: Any) -> int:
+            return 1
+
+    class _FakeLib:
+        def __init__(self) -> None:
+            self.gdi32 = _FakeGdi32()
+
+    surface = object.__new__(gdi_surface.GdiSurface)
+    import threading
+
+    from pokecon.domain.Camera import CAPTURE_SIZE
+    from pokecon.domain.preview.overlay_spec import FailureOnceLogger
+    from pokecon.domain.preview_renderer import SelfTestResult
+
+    fake_lib = _FakeLib()
+    surface._lock = threading.RLock()
+    surface._lib = fake_lib
+    surface._failures = FailureOnceLogger("test")
+    surface._child = 1
+    surface._memory_dc = 10
+    surface._hbitmap = 0
+    surface._old_bitmap = 0
+    surface._back = np.zeros((CAPTURE_SIZE[1], CAPTURE_SIZE[0], 4), dtype=np.uint8)
+    surface._base = None
+    surface._has_frame = False
+    surface._base_valid = False
+    surface._viewport = _SURFACE_SIZE
+    surface._dest = (0, 0, _SURFACE_SIZE[0], _SURFACE_SIZE[1])
+    surface._hollow_brush = 0
+    surface._outer_pen = 0
+    surface._guide_pen = 0
+    surface._ring_pens = {}
+    surface._knob_brushes = {}
+    surface._pens = {}
+    surface._badge_brushes = {}
+    surface._fonts = {}
+    surface._self_test = SelfTestResult("not_run", None, (0, 0, 0, 0))
+    surface.frames_discarded_dimension_mismatch = 0
+    surface._build_static_objects()
+
     result = surface.compose(_SURFACE_FRAME, overlay)
     assert result.ok is True, result.detail
-    return api
+    return fake_lib.gdi32
 
 
 def _rectangle_pen_for(api: Any, index: int) -> Any:

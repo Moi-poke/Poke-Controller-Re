@@ -53,17 +53,14 @@ def _build_named_surface(host: Any, name: str) -> VideoRenderer | None:
             return None
     if name == "gdi":
         if os.name != "nt":
-            # GDI が無い環境で構築を試みない。CtypesGdiApi の OSError 捕捉は
-            # 実行時の最終防衛として残すが、通常経路ではここで寄せる。
+            # GDI が無い環境では構築を試みず次の候補へ寄せる。
             logger.warning("この環境に GDI は無いため photo を使います")
             return None
         try:
             gdi_cls = _facade_attr("GdiSurface", GdiSurface)
             return gdi_cls()
         except OSError as error:
-            # 名前で指定しても、この環境には GDI が無いことがある
-            # （CtypesGdiApi が OSError を上げる）。ここで落とすと
-            # mac/Linux の起動が壊れるので、必ず代替へ落とす。
+            # 名前指定でも実行環境に GDI が無ければ Canvas 実装へ落とす。
             logger.warning("GDI の面を作れないため Canvas 実装に落とします: {}", error)
             return None
     photo_fn = _facade_attr("_photo_surface", _photo_surface)

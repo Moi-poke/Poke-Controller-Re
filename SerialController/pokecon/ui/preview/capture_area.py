@@ -222,7 +222,7 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
                 lambda frame, seq: self._drawFrame(frame, seq),
                 self._configured_fps,
             )
-        from pokecon.ui.photo_surface import SelfTestResult
+        from pokecon.domain.preview_renderer import SelfTestResult
 
         # 「まだやっていない」。``None`` は既に「self_test を持たない面」の
         # 意味で使うので、未判定とは別の値にしておく。
@@ -236,39 +236,74 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
     _SELFTEST_TIMEOUT_S: Final[float] = 2.0
 
     def _attach_preview_surface(self, renderer: str) -> VideoRenderer:
-        """面を組み立てて繋ぐ。繋げなければ 1 段下の面へ落ちる。
-
-        GPU 面は「作れたが接続できない」がありうる（GPU が無い・SDL の映像
-        初期化に失敗した・子窓を作れない）。そこで起動を止めると、映像が
-        使えないだけでアプリ全体が立ち上がらなくなる。GDI / PhotoImage は
-        従来どおり動くので、落ちた理由をファイルログに残して切り替える。
-        """
-        _create_preview_surface = _facade_attr(
-            "_create_preview_surface", _default_create_preview_surface
-        )
+        """面を組み立てて繋ぐ。繋げなければ残りの候補へ順に落ちる。"""
         _build_named_surface = _facade_attr(
             "_build_named_surface", _default_build_named_surface
         )
         _photo_surface = _facade_attr("_photo_surface", _default_photo_surface)
-        surface = _create_preview_surface(self, renderer)
-        surface.attach(int(self.winfo_id()), self.show_size)
-        if getattr(surface, "attached", True):
-            return surface
-        failed = type(surface).__name__
-        logger.warning("プレビュー面 {} を接続できないため代替へ切り替えます", failed)
-        next_name = (
-            "photo"
-            if failed == "GdiSurface"
-            else ("gdi" if os.name == "nt" else "photo")
+        from pokecon.ui.preview.preview_surface_factory import _surface_order
+
+        # 初回作成は従来の factory を通り、attach 失敗時だけ下位候補を順に試す
+        _create_preview_surface = _facade_attr(
+            "_create_preview_surface", _default_create_preview_surface
+        )
+        candidates = _surface_order(renderer)
+        first = _create_preview_surface(self, renderer)
+        first.attach(int(self.winfo_id()), self.show_size)
+        if getattr(first, "attached", True):
+            return first
+
+        tried_ids = {id(first)}
+        first_name = type(first).__name__
+        logger.warning(
+            "プレビュー面 {} を接続できないため代替へ切り替えます", first_name
         )
         try:
-            surface.release()
-        except Exception as error:  # 壊れた面を片付け損ねても続行する。
+            first.release()
+        except Exception as error:
             logger.warning("未接続のプレビュー面を片付けられませんでした: {}", error)
-        fallback = _build_named_surface(self, next_name) or _photo_surface(self)
-        fallback.attach(int(self.winfo_id()), self.show_size)
-        logger.info("プレビュー面を作成 surface={}", type(fallback).__name__)
-        return fallback
+
+        name_by_cls = {
+            "SdlSurface": "sdl",
+            "GdiSurface": "gdi",
+            "PhotoImageSurface": "photo",
+        }
+        first_key = name_by_cls.get(first_name)
+        if first_key in candidates:
+            remaining = list(candidates[candidates.index(first_key) + 1 :])
+        elif first_name == "GdiSurface":
+            remaining = ["photo"]
+        else:
+            remaining = ["gdi", "photo"] if os.name == "nt" else ["photo"]
+        for next_name in remaining:
+            if next_name == "gdi" and os.name != "nt":
+                continue
+            fallback = _build_named_surface(self, next_name)
+            if fallback is None or id(fallback) in tried_ids:
+                continue
+            tried_ids.add(id(fallback))
+            fallback.attach(int(self.winfo_id()), self.show_size)
+            if getattr(fallback, "attached", True):
+                logger.info("プレビュー面を作成 surface={}", type(fallback).__name__)
+                return fallback
+            try:
+                fallback.release()
+            except Exception as error:
+                logger.warning(
+                    "未接続のプレビュー面を片付けられませんでした: {}", error
+                )
+
+        final_surface = _photo_surface(self)
+        final_surface.attach(int(self.winfo_id()), self.show_size)
+        logger.info("プレビュー面を作成 surface={}", type(final_surface).__name__)
+        return final_surface
+
+    def releaseActiveSticks(self) -> None:
+        """押下中の仮想スティックをすべて解放する（外部パネル向け公開口）。"""
+        if self._stick_left.active:
+            self.mouseLeftRelease()
+        if self._stick_right.active:
+            self.mouseRightRelease()
 
     def _schedule_selftest(self) -> None:
         """自己検査を遅延実行する。
@@ -836,9 +871,8 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
             return shown
 
         overlay = self.overlay  # 1 回だけ読む（property は毎回新規 dataclass）
-        # overlay は不変 dataclass の組み立てなので、押下→解放で値が元に
-        # 戻る経路では == では変更を検知できない。差し替えられた各
-        # コンポーネントの同一性で「変わったか」を判定する。
+        # 差し替えられた各コンポーネントの同一性（is）で変更を検知する
+        # （押下→解放で同値に戻るケースでも再描画契約を守るため）。
         last_overlay = getattr(self, "_last_overlay", None)
         same_overlay = (
             last_overlay is not None
