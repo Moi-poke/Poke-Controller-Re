@@ -305,11 +305,23 @@ def test_switch_details_live_in_the_bcon_tab_and_the_serial_tab_keeps_a_summary(
     None
 ):
     """LED・振動は BCON タブへ集約し、シリアル側は Switch 側の要約だけにする。"""
+    from pokecon.domain.bcon_status import (
+        STATUS_FLAG_SWITCH_READY,
+        STATUS_FLAG_USB_MOUNTED,
+        STATUS_FLAG_WIRED,
+    )
+
     service = SnapshotService(
         ready_snapshot(
             player_info=b"\x0f\x03",
             rumble=b"\xff\xff",
-            status=(0x20, 1, 0, 0, 0),
+            status=(
+                STATUS_FLAG_WIRED | STATUS_FLAG_USB_MOUNTED | STATUS_FLAG_SWITCH_READY,
+                1,
+                0,
+                0,
+                0,
+            ),
             status_received_at=100.0,
         )
     )
@@ -330,6 +342,44 @@ def test_switch_details_live_in_the_bcon_tab_and_the_serial_tab_keeps_a_summary(
     detail._apply_snapshot(old)
     assert host._connection_view == service.snapshot
     assert detail._snapshot == service.snapshot
+    assert set(detail._lamp_canvas.colors.values()) == {""}
+
+
+@pytest.mark.parametrize("link_mode", ["bt", "wired"])
+def test_player_lamps_clear_when_switch_link_drops(link_mode: str) -> None:
+    """FW が player_info を保持したままでも Switch リンク断で LED を消灯する。"""
+    from pokecon.domain.bcon_status import (
+        STATUS_FLAG_BT_CONNECTED,
+        STATUS_FLAG_USB_MOUNTED,
+        STATUS_FLAG_WIRED,
+    )
+    from pokecon.ui.BconSetup import PLAYER_LAMP_ON_COLOR
+
+    if link_mode == "bt":
+        active_flags, dropped_flags = STATUS_FLAG_BT_CONNECTED, 0x00
+    else:
+        active_flags, dropped_flags = (
+            STATUS_FLAG_WIRED | STATUS_FLAG_USB_MOUNTED,
+            STATUS_FLAG_WIRED,
+        )
+
+    service = SnapshotService(
+        ready_snapshot(
+            player_info=b"\x0f\x03",
+            status=(active_flags, 1, 0, 0, 0),
+            status_received_at=100.0,
+        )
+    )
+    detail = detail_view(service)
+    detail._apply_snapshot(service.snapshot)
+    assert set(detail._lamp_canvas.colors.values()) == {PLAYER_LAMP_ON_COLOR}
+
+    service.snapshot = replace(
+        service.snapshot,
+        status=(dropped_flags, 2, 0, 0, 0),
+        status_received_at=101.0,
+    )
+    detail._apply_snapshot(service.snapshot)
     assert set(detail._lamp_canvas.colors.values()) == {""}
 
 

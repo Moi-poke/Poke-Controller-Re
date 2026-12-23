@@ -4,19 +4,9 @@ from __future__ import annotations
 
 import tkinter as tk
 
-import pytest
 from pokecon.domain import inputs
 from pokecon.ui.shell.chrome import RightDockShell, StatusBar
 from pokecon.ui.shell.tokens import palette_for
-
-
-def _new_hidden_root() -> tk.Tk:
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tk が使えません: {exc}")
-    root.withdraw()
-    return root
 
 
 def test_bcon_player_number_decodes_official_1p_to_8p() -> None:
@@ -87,14 +77,15 @@ def test_inputs_supports_float_bool_and_str_kinds() -> None:
     assert len(bad.errors) == 2
 
 
-def test_status_bar_bcon_lamps_and_command_tab_label() -> None:
+def test_status_bar_bcon_lamps_and_command_tab_label(tk_root: tk.Tk) -> None:
     import pokecon.domain.transport.bcon  # noqa: F401
     from pokecon.domain.bcon_status import decode_player_lamp, decode_player_number
 
-    root = _new_hidden_root()
+    host = tk.Toplevel(tk_root)
+    host.withdraw()
     try:
         pal = palette_for("light")
-        sb = StatusBar(root, pal)
+        sb = StatusBar(host, pal)
         sb.set_bcon_lamps(decode_player_lamp(0b1001), decode_player_number(0b1001))
         assert sb.sb_bcon_led.cget("text") == "●○○● 5P"
         sb.set_bcon_lamps((False, False, False, False), None)
@@ -102,7 +93,7 @@ def test_status_bar_bcon_lamps_and_command_tab_label() -> None:
         sb.set_bcon_lamps(None, None)
         assert sb.sb_bcon_led.cget("text") == ""
 
-        dock = RightDockShell(root, pal)
+        dock = RightDockShell(host, pal)
         assert dock.tab_btns["run"].cget("text") == "▶ コマンド"
     finally:
-        root.destroy()
+        host.destroy()
