@@ -132,26 +132,25 @@ def build_state_group(self: Any, col_info: Any) -> None:
         padx=2,
         pady=2,
     )
-    # PLAYER_INFO の LED は bit0=LED1..bit3=LED4。実機は縦 4 灯で
-    # LED1 が最下段・LED4 が最上段。ここは左から LED1..LED4 の横並びで出す。
+    # PLAYER_INFO の LED は bit0=LED1..bit3=LED4。1 行コンパクト表示にする。
     self._lamp_canvas = tk.Canvas(
         state_body,
-        width=120,
-        height=30,
+        width=72,
+        height=16,
         highlightthickness=0,
     )
-    self._lamp_canvas.grid(row=2, column=1, sticky=tk.W, padx=2, pady=2)
+    self._lamp_canvas.grid(row=1, column=1, sticky=tk.W, padx=2, pady=2)
     self._lamp_items = []
     for index in range(4):
-        left = 4 + index * 30
+        left = 2 + index * 17
         self._lamp_items.append(
             self._lamp_canvas.create_rectangle(
                 left,
-                4,
-                left + 22,
-                26,
+                2,
+                left + 12,
+                14,
                 fill="",
-                outline="#4D4D4D",
+                outline="#64748B",
             )
         )
     ttk.Label(state_body, text="ジャイロ").grid(

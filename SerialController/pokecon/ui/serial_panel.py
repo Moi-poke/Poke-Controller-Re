@@ -208,8 +208,9 @@ class SerialPanel:
     def _bind_release_focus(self, container: Any, target: Any) -> None:
         _bind_release_focus(self.root, container, target)
 
-    def build(self, tab_serial: Any) -> None:
+    def build(self, tab_serial: Any, *, clean_chrome: bool = False) -> None:
         """シリアルタブを組み立ててツールチップを付与する。"""
+        self._clean_chrome = bool(clean_chrome)
         self._build_serial_frame(tab_serial)
         self._tooltips = [
             Tooltip(widget, text)
@@ -274,14 +275,30 @@ class SerialPanel:
             )
         except tk.TclError:
             pass
-        self.serial_lf = ttk.Frame(self.tab_serial, padding=(8, 4))
+        self.serial_lf = ttk.Frame(
+            self.tab_serial,
+            style="Card.TFrame" if getattr(self, "_clean_chrome", False) else "TFrame",
+            padding=(6, 4) if getattr(self, "_clean_chrome", False) else (8, 4),
+        )
         self.serial_lf.columnconfigure(0, weight=1)
 
-        # 接続状態は下端の状態バーへ出す（タブ内に常時表示しない）。
-        # ここには失敗理由・復旧操作だけを、起きたときに出す。
         # 失敗理由・復旧操作（成功時は空にして高さを空けない）。
-        self.com_port_notice = ttk.Label(self.serial_lf, wraplength=300, justify="left")
-        self.com_port_notice.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        # clean_chrome 時は赤系バナーカードとして目立たせる。
+        self.com_port_notice = tk.Label(
+            self.serial_lf,
+            text="",
+            wraplength=290,
+            justify="left",
+            anchor="w",
+            bg="#FEE2E2",
+            fg="#991B1B",
+            highlightthickness=1,
+            highlightbackground="#DC2626",
+            padx=8,
+            pady=5,
+            font=("Yu Gothic UI", 8),
+        )
+        self.com_port_notice.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self.com_port_notice.grid_remove()
 
         # 通信方式とポートは、広いときは左右、狭いときは縦に並べる。
@@ -450,14 +467,18 @@ class SerialPanel:
                 break
             ancestor = ancestor.master
         self._serial_viewport = viewport
-        self.serial_lf.place(x=5, y=0)
-        self.tab_serial.bind("<Configure>", self._fit_serial_viewport, add="+")
-        self.tab_serial.bind("<Map>", self._fit_serial_viewport, add="+")
-        self.serial_lf.bind("<Configure>", self._fit_serial_viewport, add="+")
-        if viewport is not self.tab_serial:
-            viewport.bind("<Configure>", self._fit_serial_viewport, add="+")
+        if getattr(self, "_clean_chrome", False):
+            self.serial_lf.pack(fill="x", expand=True)
+            self._reflow_serial_setup(False)
+        else:
+            self.serial_lf.place(x=5, y=0)
+            self.tab_serial.bind("<Configure>", self._fit_serial_viewport, add="+")
+            self.tab_serial.bind("<Map>", self._fit_serial_viewport, add="+")
+            self.serial_lf.bind("<Configure>", self._fit_serial_viewport, add="+")
+            if viewport is not self.tab_serial:
+                viewport.bind("<Configure>", self._fit_serial_viewport, add="+")
+            self.root.after_idle(self._fit_serial_viewport)
         self._bind_release_focus(self.serial_lf, self.tab_serial)
-        self.root.after_idle(self._fit_serial_viewport)
         self._refresh_bcon_rows()
         self._poll_connection_summary()
 
@@ -477,7 +498,7 @@ class SerialPanel:
 
     def _fit_serial_viewport(self, event: Any = None) -> None:
         """他タブで広がった内枠ではなく、実際に見える幅へ接続欄を収める。"""
-        if getattr(self, "_closing", False):
+        if getattr(self, "_closing", False) or getattr(self, "_clean_chrome", False):
             return
         frame = self.serial_lf
         viewport = self._serial_viewport
@@ -1107,7 +1128,11 @@ class SerialPanel:
         actual = snapshot.port_name
         if snapshot.opened and chosen and actual and chosen != actual:
             messages.append(f"選択 {chosen} と実際 {actual} が異なります。")
-        text = "\n".join(messages)
+        raw_text = "\n".join(messages)
+        text = raw_text
+        if "PermissionError" in raw_text or "アクセスが拒否" in raw_text:
+            port_lbl = chosen or actual or "選択ポート"
+            text = f"⚠ {port_lbl} を開けません（他アプリが使用中、またはアクセス拒否）"
         self._set_label_text(self.com_port_notice, text)
         show_notice = bool(text)
         if show_notice != getattr(self, "_last_notice_visible", None):

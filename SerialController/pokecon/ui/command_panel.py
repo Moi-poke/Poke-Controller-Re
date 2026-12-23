@@ -193,8 +193,15 @@ class CommandPanel:
     def update_history_buttons(self) -> None:
         self._on_update_history_buttons_cb()
 
-    def build(self, tab_command: Any, *, viewport: Any = None) -> None:
+    def build(
+        self,
+        tab_command: Any,
+        *,
+        viewport: Any = None,
+        clean_chrome: bool = False,
+    ) -> None:
         """コマンドタブを組み立ててツールチップを付与する。"""
+        self._clean_chrome = bool(clean_chrome)
         self._build_command_frame(tab_command, viewport=viewport)
         self._tooltips = [
             Tooltip(widget, text)
@@ -275,7 +282,7 @@ class CommandPanel:
         )
         self.tag_cb["values"] = [TAG_ALL]
 
-        # --- 1) 検索 + 再読み込み + フォルダ ---
+        # --- 1) 検索 + 種別コンボ（クリーンルーム時は 1 行に集約） ---
         self.filter_f = ttk.Frame(self.Commands_f)
         self.filter_f.pack(fill="x", side="top", pady=(0, 4))
         search_row = ttk.Frame(self.filter_f)
@@ -283,12 +290,18 @@ class CommandPanel:
         search_row.columnconfigure(0, weight=1)
 
         self.search_name = tk.StringVar()
-        self.search_entry = ttk.Entry(search_row, textvariable=self.search_name)
+        self.search_entry = ttk.Entry(
+            search_row,
+            textvariable=self.search_name,
+            style="App.TEntry" if getattr(self, "_clean_chrome", False) else "TEntry",
+        )
         self.search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         field_bg = ttk.Style(self.root).lookup("TEntry", "fieldbackground")
         self.search_hint = tk.Label(
             self.search_entry,
-            text="コマンドを検索...",
+            text="スクリプトを検索..."
+            if getattr(self, "_clean_chrome", False)
+            else "コマンドを検索...",
             foreground="#767676",
             background=field_bg or "#FFFFFF",
             borderwidth=0,
@@ -315,17 +328,38 @@ class CommandPanel:
         self.reloadCommandButton = ttk.Button(
             search_row, text="↻ F5", width=5, command=self.reloadCommands
         )
-        self.reloadCommandButton.grid(row=0, column=1, padx=(0, 2))
         self.OpenCommandDirButton = ttk.Button(
             search_row,
             image=self.open_folder_img,
             command=self.OpenCommandDir,
         )
-        self.OpenCommandDirButton.grid(row=0, column=2)
+        self._kind_var = tk.StringVar(value="すべて")
+        self.kind_cb = ttk.Combobox(
+            search_row,
+            textvariable=self._kind_var,
+            values=["すべて", "Python", "MCU"],
+            state="readonly",
+            width=8,
+            style="App.TCombobox",
+        )
+        if getattr(self, "_clean_chrome", False):
+            self.kind_cb.grid(row=0, column=1, sticky="e")
+            self.kind_cb.bind(
+                "<<ComboboxSelected>>",
+                lambda _e: self._set_kind_filter(
+                    {"すべて": "all", "Python": "py", "MCU": "mcu"}.get(
+                        self._kind_var.get(), "all"
+                    )
+                ),
+            )
+        else:
+            self.reloadCommandButton.grid(row=0, column=1, padx=(0, 2))
+            self.OpenCommandDirButton.grid(row=0, column=2)
 
         # --- 2) 種別フィルタ（すべて / Python / MCU） + タグ編集 ---
         filter_row = ttk.Frame(self.filter_f)
-        filter_row.pack(fill="x", side="top", pady=(4, 2))
+        if not getattr(self, "_clean_chrome", False):
+            filter_row.pack(fill="x", side="top", pady=(4, 2))
         self.filter_row = filter_row
         self._kind_btns: dict[str, ttk.Button] = {}
         for key, label in (("all", "すべて"), ("py", "Python"), ("mcu", "MCU")):
@@ -348,7 +382,7 @@ class CommandPanel:
 
         # --- 3) 折り返しタグチップバー ---
         self.tag_chip_frame = ttk.Frame(self.filter_f)
-        self.tag_chip_frame.pack(fill="x", side="top", pady=(2, 0))
+        self.tag_chip_frame.pack(fill="x", side="top", pady=(4, 2))
         self.tag_chip_frame.bind("<Configure>", self._reflow_tag_chips, add="+")
 
         # --- 4) Treeview コマンド一覧 ---
@@ -360,18 +394,28 @@ class CommandPanel:
             show="headings",
             selectmode="browse",
             height=5,
+            style="App.Treeview"
+            if getattr(self, "_clean_chrome", False)
+            else "Treeview",
         )
         self.command_tv.heading("kind", text="種別")
-        self.command_tv.heading("name", text="コマンド名")
-        self.command_tv.heading("status", text="直近")
+        self.command_tv.heading(
+            "name",
+            text="スクリプト名"
+            if getattr(self, "_clean_chrome", False)
+            else "コマンド名",
+        )
+        self.command_tv.heading(
+            "status", text="結果" if getattr(self, "_clean_chrome", False) else "直近"
+        )
         self.command_tv.column(
             "kind", width=38, minwidth=36, stretch=False, anchor="center"
         )
         self.command_tv.column(
-            "name", width=180, minwidth=100, stretch=True, anchor="w"
+            "name", width=240, minwidth=140, stretch=True, anchor="w"
         )
         self.command_tv.column(
-            "status", width=44, minwidth=38, stretch=False, anchor="center"
+            "status", width=40, minwidth=36, stretch=False, anchor="center"
         )
         self.command_tv.tag_configure("ok", foreground="#15803D")
         self.command_tv.tag_configure("warn", foreground="#B45309")
@@ -441,12 +485,17 @@ class CommandPanel:
 
         self.Commands_f.pack(fill="both", expand=True, side="top")
         self.Commands_2_f.pack(fill="x", side="bottom", pady=(2, 2))
-        self._command_tab_fit = TabFit(
-            self.tab_command,
-            self.command_lf,
-            viewport if viewport is not None else self._tabs_scroll_provider(),
-            expand_height=True,
-        )
+        # clean_chrome では TabFit/ScrollHost を使わず Treeview だけ伸縮させる
+        if getattr(self, "_clean_chrome", False):
+            self.command_lf.pack(fill="both", expand=True)
+            self._command_tab_fit = None
+        else:
+            self._command_tab_fit = TabFit(
+                self.tab_command,
+                self.command_lf,
+                viewport if viewport is not None else self._tabs_scroll_provider(),
+                expand_height=True,
+            )
         self._apply_run_card_border()
 
     def _make_kind_filter_cmd(self, key: str) -> Any:
@@ -479,6 +528,8 @@ class CommandPanel:
         self._palette_colors = palette
         self._apply_run_card_border()
         self._sync_search_hint()
+        if getattr(self, "_clean_chrome", False):
+            self._rebuild_tag_chips()
         tv = getattr(self, "command_tv", None)
         if tv is not None:
             try:
@@ -578,14 +629,56 @@ class CommandPanel:
                 pass
         self._tag_chip_buttons = []
         active = self.tag_name.get() or TAG_ALL
+        clean = bool(getattr(self, "_clean_chrome", False))
+        pal = self._palette_colors or {}
         for tag in self._tag_choices_cache:
-            btn = ttk.Button(
+            if clean and pal:
+                is_on = tag == active
+                btn_tk = tk.Button(
+                    frame,
+                    text=tag,
+                    command=self._make_tag_chip_cmd(tag),
+                    bg=pal["bg_selected"] if is_on else pal["bg_card"],
+                    fg=pal["fg_selected"] if is_on else pal["text_secondary"],
+                    activebackground=pal["bg_hover"],
+                    activeforeground=pal["text_primary"],
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    highlightbackground=pal["accent"] if is_on else pal["border"],
+                    padx=6,
+                    pady=1,
+                    font=("Yu Gothic UI", 8),
+                    cursor="hand2",
+                )
+                self._tag_chip_buttons.append(btn_tk)  # type: ignore[arg-type]  # クリーンルーム時はフラット tk.Button
+            else:
+                btn = ttk.Button(
+                    frame,
+                    text=tag,
+                    style="ChipActive.TButton" if tag == active else "Chip.TButton",
+                    command=self._make_tag_chip_cmd(tag),
+                )
+                self._tag_chip_buttons.append(btn)
+        if clean and pal:
+            edit_btn = tk.Button(
                 frame,
-                text=tag,
-                style="ChipActive.TButton" if tag == active else "Chip.TButton",
-                command=self._make_tag_chip_cmd(tag),
+                text="+ タグ編集",
+                command=self.openTagEditor,
+                bg=pal["bg_panel"],
+                fg=pal["text_secondary"],
+                activebackground=pal["bg_hover"],
+                activeforeground=pal["text_primary"],
+                relief="flat",
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=pal["bg_panel"],
+                padx=5,
+                pady=1,
+                font=("Yu Gothic UI", 8),
+                cursor="hand2",
             )
-            self._tag_chip_buttons.append(btn)
+            self._tag_chip_buttons.append(edit_btn)  # type: ignore[arg-type]  # クリーンルーム時はフラット tk.Button
         self._reflow_tag_chips()
 
     def _make_tag_chip_cmd(self, tag: str) -> Any:
@@ -603,7 +696,7 @@ class CommandPanel:
         width = int(getattr(event, "width", 0) or frame.winfo_width() or 0)
         viewport = self._tabs_scroll_provider()
         vp_canvas = getattr(viewport, "canvas", None)
-        if vp_canvas is not None:
+        if vp_canvas is not None and not getattr(self, "_clean_chrome", False):
             try:
                 vp_w = int(vp_canvas.winfo_width())
                 if vp_w > 100:
@@ -611,9 +704,31 @@ class CommandPanel:
             except (tk.TclError, ValueError):
                 pass
         if width < 60:
-            width = 300
+            width = 360
         for child in frame.winfo_children():
             child.grid_forget()
+            child.place_forget()
+        if getattr(self, "_clean_chrome", False):
+            x = 0
+            y = 0
+            row_h = 0
+            gap_x = 4
+            gap_y = 4
+            for btn in self._tag_chip_buttons:
+                req_w = int(btn.winfo_reqwidth())
+                req_h = int(btn.winfo_reqheight())
+                if x > 0 and x + req_w > width:
+                    x = 0
+                    y += row_h + gap_y
+                    row_h = 0
+                btn.place(x=x, y=y, width=min(req_w, width), height=req_h)
+                x += req_w + gap_x
+                row_h = max(row_h, req_h)
+            try:
+                frame.configure(height=max(24, y + row_h + 2))
+            except tk.TclError:
+                pass
+            return
         row = 0
         col = 0
         used_w = 0

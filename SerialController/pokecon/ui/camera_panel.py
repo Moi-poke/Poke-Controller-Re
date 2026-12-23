@@ -173,6 +173,9 @@ class CameraPanel:
         self.Camera_Name: Any = None
         self._camera_tab_fit: Any = None
         self._tooltips: list[Tooltip] = []
+        self._clean_chrome = False
+        self._on_clean_filter_changed: Callable[[bool], Any] | None = None
+        self._on_clean_preview_changed: Callable[[bool], Any] | None = None
 
     @property
     def root(self) -> Any:
@@ -574,6 +577,12 @@ class CameraPanel:
                 hint.configure(foreground=palette["text_secondary"])
             except tk.TclError:
                 pass
+        preview = getattr(self, "preview", None)
+        if preview is not None and not callable(preview):
+            try:
+                preview.configure(bg=palette["preview_backdrop"])
+            except tk.TclError:
+                pass
 
     def reloadCameraFromTab(self) -> None:
         """カメラタブの再読み込み。一覧を取り直してから開き直す。
@@ -590,6 +599,29 @@ class CameraPanel:
             logger.warning(f"カメラ一覧の取り直しで例外: {e}")
         self.openCamera()
 
+    def enable_clean_chrome(
+        self,
+        *,
+        on_filter_changed: Callable[[bool], Any] | None = None,
+        on_preview_changed: Callable[[bool], Any] | None = None,
+    ) -> None:
+        """クリーンルーム PreviewCard 内へ埋め込む際に重複枠と旧バーを隠す。"""
+        self._clean_chrome = True
+        self._on_clean_filter_changed = on_filter_changed
+        self._on_clean_preview_changed = on_preview_changed
+        try:
+            self.camera_lf.configure(
+                text="", borderwidth=0, padding=0, style="CleanPreview.TLabelframe"
+            )
+            self.camera_lf.rowconfigure(0, weight=0, minsize=0)
+            self.camera_lf.rowconfigure(1, weight=0, minsize=0)
+            self.camera_lf.rowconfigure(2, weight=1)
+            self.camera_lf.columnconfigure(0, weight=1)
+            self.camera_toolbar.grid_remove()
+            self.filt_banner.grid_remove()
+        except (tk.TclError, AttributeError):
+            pass
+
     def _sync_preview_view(self) -> None:
         """チェック表示だけを、カメラ無効状態に合わせて切り替える。"""
         view = getattr(self, "is_show_realtime_view", None)
@@ -597,11 +629,14 @@ class CameraPanel:
         if view is None or actual is None:
             return
         try:
-            view.set(
+            val = (
                 False
                 if getattr(self, "_camera_disabled", False)
                 else bool(actual.get())
             )
+            view.set(val)
+            if self._on_clean_preview_changed is not None:
+                self._on_clean_preview_changed(val)
         except tk.TclError:
             pass
 
@@ -955,9 +990,14 @@ class CameraPanel:
             self.settings.is_take_stick_log.get(),
             renderer=self.settings.renderer.get(),
         )
-        self.preview.config(cursor="crosshair")
+        self.preview.config(cursor="crosshair", bg="#1E242E")
         self.preview.grid(
-            column=0, columnspan=9, row=2, padx="5", pady="5", sticky=tk.NSEW
+            column=0,
+            columnspan=9,
+            row=2,
+            padx=0 if getattr(self, "_clean_chrome", False) else 5,
+            pady=0 if getattr(self, "_clean_chrome", False) else 5,
+            sticky=tk.NSEW,
         )
 
         # 復元したチェック状態を実際のマウス操作へ反映する。設定を読んだ
@@ -1267,6 +1307,19 @@ class CameraPanel:
         layout = self._current_preview_layout()
         width, height = layout.request_size
         preview.setShowsize(height, width)
+        if getattr(self, "_clean_chrome", False):
+            # クリーンルーム時は常に暗色枠いっぱいに展開または中央配置し、左上寄せ余白を出さない
+            self.camera_lf.rowconfigure(2, weight=1)
+            self.camera_lf.columnconfigure(0, weight=1)
+            preview.grid_configure(
+                column=0,
+                columnspan=1,
+                row=2,
+                sticky="nsew" if layout.stretch else "",
+                padx=0,
+                pady=0,
+            )
+            return
         if layout.stretch:
             preview.grid_configure(sticky="nsew")
             self.camera_lf.rowconfigure(2, weight=1)
@@ -1312,7 +1365,7 @@ class CameraPanel:
             except (tk.TclError, AttributeError):
                 pass
         banner = getattr(self, "filt_banner", None)
-        if banner is not None:
+        if banner is not None and not getattr(self, "_clean_chrome", False):
             try:
                 if enabled:
                     banner.grid(
@@ -1327,6 +1380,9 @@ class CameraPanel:
                     banner.grid_remove()
             except (tk.TclError, AttributeError):
                 pass
+        cb = self._on_clean_filter_changed
+        if cb is not None:
+            cb(enabled)
         if self.preview is None:
             return
         if bool(self.filt_enabled.get()):

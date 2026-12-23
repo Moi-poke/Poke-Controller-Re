@@ -710,6 +710,39 @@ class LogPanel:
             except tk.TclError:
                 pass
 
+    def enable_clean_chrome(self, log_card: Any) -> None:
+        """クリーンルーム LogCard 内へ埋め込む際に旧タブ帯・旧下部バーを隠す。"""
+        self._clean_log_card = log_card
+        self._log_pin_tab_mode = True
+        try:
+            self.log_nb.configure(style="CleanLog.TNotebook")
+            self.log_nb.grid_configure(padx=0, pady=0)
+            self.log_nb.add(self.pin_tab_frame, text="問題・重要")
+            self.log_nb.select(self.log_pane)
+        except tk.TclError:
+            pass
+        try:
+            if self.log_bar is not None:
+                self.log_bar.grid_remove()
+        except tk.TclError:
+            pass
+        self._update_problem_buttons()
+
+    def switch_clean_tab(self, tab: str) -> None:
+        """LogCard 上部のピルボタンから表示タブを切り替える。"""
+        try:
+            if tab == "input":
+                self.log_nb.select(self.inputView)
+            elif tab == "issues":
+                self.log_nb.select(self.pin_tab_frame)
+            else:
+                self.log_nb.select(self.log_pane)
+        except tk.TclError:
+            pass
+        card = getattr(self, "_clean_log_card", None)
+        if card is not None:
+            card.set_active_tab(tab)
+
     def _update_problem_buttons(self) -> None:
         marks = {"error": "✖", "warning": "⚠"}
         for level, btn in self.log_problem_buttons.items():
@@ -721,6 +754,13 @@ class LogPanel:
             self.log_nb.tab(self.pin_tab_frame, text=title)
         except tk.TclError:
             pass
+        card = getattr(self, "_clean_log_card", None)
+        if card is not None:
+            card.set_counts(
+                int(self._log_problem_counts.get("error", 0)),
+                int(self._log_problem_counts.get("warning", 0)),
+                int(count),
+            )
 
     # -- 下の欄から上の欄へ --------------------------------------------------
 

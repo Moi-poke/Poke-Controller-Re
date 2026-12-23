@@ -183,18 +183,18 @@ class AudioPanel:
         measure.columnconfigure(0, weight=1)
         self._meter_canvas = tk.Canvas(
             measure,
-            width=160,
+            width=114,
             height=12,
             bd=0,
             highlightthickness=0,
             background="#E2E8F0",
         )
-        self._meter_canvas.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self._meter_canvas.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self._meter_bars = []
         for idx in range(16):
-            x0 = idx * 10 + 1
+            x0 = idx * 7 + 1
             bar_id = self._meter_canvas.create_rectangle(
-                x0, 1, x0 + 8, 11, fill="#CBD5E1", outline=""
+                x0, 1, x0 + 5, 11, fill="#CBD5E1", outline=""
             )
             self._meter_bars.append(bar_id)
         ttk.Label(measure, textvariable=self.audio_level, width=6).grid(

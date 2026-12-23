@@ -80,6 +80,7 @@ THEMES: Final[dict[str, dict[str, str]]] = {
         "preview_backdrop": "#1E242E",
         "meter_bg": "#E2E8F0",
         "meter_empty": "#CBD5E1",
+        "check_select": "#FFFFFF",
         "scroll_trough": "#EDF1F7",
         "scroll_thumb": "#C2CDD9",
         "scroll_active": "#94A3B8",
@@ -144,6 +145,7 @@ THEMES: Final[dict[str, dict[str, str]]] = {
         "preview_backdrop": "#0B0D12",
         "meter_bg": "#0F131A",
         "meter_empty": "#222936",
+        "check_select": "#151921",
         "scroll_trough": "#151921",
         "scroll_thumb": "#2E3746",
         "scroll_active": "#475569",
@@ -516,9 +518,11 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["scroll_thumb"],
         troughcolor=p["scroll_trough"],
         bordercolor=p["scroll_trough"],
+        lightcolor=p["scroll_thumb"],
+        darkcolor=p["scroll_thumb"],
         arrowcolor=p["text_secondary"],
         relief="flat",
-        width=11,
+        width=10,
     )
     style.map("Vertical.TScrollbar", background=[("active", p["scroll_active"])])
     style.configure(
@@ -526,11 +530,203 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["scroll_thumb"],
         troughcolor=p["scroll_trough"],
         bordercolor=p["scroll_trough"],
+        lightcolor=p["scroll_thumb"],
+        darkcolor=p["scroll_thumb"],
         arrowcolor=p["text_secondary"],
         relief="flat",
-        width=11,
+        width=10,
     )
     style.map("Horizontal.TScrollbar", background=[("active", p["scroll_active"])])
+
+    style.configure(
+        "App.Vertical.TScrollbar",
+        background=p["scroll_thumb"],
+        troughcolor=p["scroll_trough"],
+        bordercolor=p["scroll_trough"],
+        lightcolor=p["scroll_thumb"],
+        darkcolor=p["scroll_thumb"],
+        arrowcolor=p["text_secondary"],
+        relief="flat",
+        width=10,
+    )
+    style.map("App.Vertical.TScrollbar", background=[("active", p["scroll_active"])])
+    style.configure(
+        "App.TPanedwindow",
+        background=p["bg_root"],
+        sashwidth=5,
+        sashrelief="flat",
+    )
+    style.configure(
+        "App.TCombobox",
+        fieldbackground=p["bg_input"],
+        background=p["bg_card_alt"],
+        foreground=p["text_primary"],
+        arrowcolor=p["text_secondary"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        padding=(6, 3),
+    )
+    style.map(
+        "App.TCombobox",
+        fieldbackground=[("readonly", p["bg_input"]), ("disabled", p["bg_inset"])],
+        foreground=[("disabled", p["text_muted"])],
+        background=[("active", p["bg_hover"])],
+        bordercolor=[("focus", p["accent"])],
+    )
+    style.configure(
+        "App.TEntry",
+        fieldbackground=p["bg_input"],
+        foreground=p["text_primary"],
+        insertcolor=p["text_primary"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        padding=(6, 3),
+    )
+    style.configure(
+        "Placeholder.TEntry",
+        fieldbackground=p["bg_input"],
+        foreground=p["text_muted"],
+        insertcolor=p["text_primary"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        padding=(6, 3),
+    )
+    style.configure(
+        "App.Treeview",
+        background=p["bg_input"],
+        fieldbackground=p["bg_input"],
+        foreground=p["text_primary"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        rowheight=26,
+        font=FONT_UI,
+    )
+    style.configure(
+        "App.Treeview.Heading",
+        background=p["bg_card_alt"],
+        foreground=p["text_secondary"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        relief="flat",
+        font=FONT_UI_SM,
+        padding=(6, 4),
+    )
+    style.map(
+        "App.Treeview",
+        background=[("selected", p["bg_selected"])],
+        foreground=[("selected", p["fg_selected"])],
+    )
+    style.map("App.Treeview.Heading", background=[("active", p["bg_hover"])])
+    style.configure(
+        "CleanLog.TNotebook",
+        background=p["log_bg"],
+        borderwidth=0,
+        tabmargins=(0, 0, 0, 0),
+    )
+    style.layout("CleanLog.TNotebook.Tab", [])
+    style.configure("CleanLog.TNotebook", borderwidth=0)
+    style.configure(
+        "Flat.TFrame", background=p["bg_card"], borderwidth=0, relief="flat"
+    )
+    style.configure(
+        "Panel.TFrame", background=p["bg_panel"], borderwidth=0, relief="flat"
+    )
+    style.configure(
+        "PreviewHost.TFrame", background=p["preview_backdrop"], borderwidth=0
+    )
+    style.configure(
+        "CleanPreview.TLabelframe",
+        background=p["preview_backdrop"],
+        bordercolor=p["preview_backdrop"],
+        lightcolor=p["preview_backdrop"],
+        darkcolor=p["preview_backdrop"],
+        borderwidth=0,
+        relief="flat",
+        padding=0,
+    )
+    style.layout("CleanPreview.TLabelframe.Label", [])
+    style.configure(
+        "Card.TLabelframe",
+        background=p["bg_card"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        relief="solid",
+        borderwidth=1,
+    )
+    style.configure(
+        "Card.TLabelframe.Label",
+        background=p["bg_card"],
+        foreground=p["text_primary"],
+        font=FONT_UI_BOLD,
+    )
+    style.configure(
+        "CardTitle.TLabel",
+        background=p["bg_card"],
+        foreground=p["text_primary"],
+        font=FONT_UI_BOLD,
+    )
+    style.configure(
+        "CardMuted.TLabel",
+        background=p["bg_card"],
+        foreground=p["text_muted"],
+        font=FONT_UI_SM,
+    )
+    style.configure(
+        "Card.TLabel",
+        background=p["bg_card"],
+        foreground=p["text_primary"],
+        font=FONT_UI,
+    )
+    style.configure("Card.TFrame", background=p["bg_card"])
+    style.configure(
+        "App.Horizontal.TScale",
+        background=p["bg_card"],
+        troughcolor=p["bg_card_alt"],
+        bordercolor=p["border"],
+    )
+    style.configure(
+        "Card.TRadiobutton",
+        background=p["bg_card"],
+        foreground=p["text_primary"],
+        indicatorbackground=p["bg_input"],
+        indicatorcolor=p["accent"],
+        font=FONT_UI_SM,
+    )
+    style.map(
+        "Card.TRadiobutton",
+        background=[("active", p["bg_card"])],
+        indicatorbackground=[("selected", p["accent"])],
+        indicatorcolor=[("selected", "#FFFFFF")],
+    )
+    # 既定の TLableframe / TNotebook にもダーク対応ボーダーを適用
+    style.configure(
+        "TLabelframe",
+        background=p["bg_card"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+        relief="solid",
+        borderwidth=1,
+    )
+    style.configure(
+        "TLabelframe.Label",
+        background=p["bg_card"],
+        foreground=p["text_primary"],
+        font=FONT_UI_BOLD,
+    )
+    style.configure(
+        "TNotebook",
+        background=p["bg_panel"],
+        bordercolor=p["border"],
+        lightcolor=p["border"],
+        darkcolor=p["border"],
+    )
 
     style.configure(
         "Horizontal.TScale",
@@ -570,10 +766,11 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
 
     style.configure(
         "PokeCon.TPanedwindow",
-        background=p["border_strong"],
+        background=p["bg_root"],
+        sashwidth=5,
         sashrelief="flat",
     )
-    style.configure("Sash", sashthickness=5)
+    style.configure("Sash", sashthickness=5, gripcount=0)
 
     return p
 

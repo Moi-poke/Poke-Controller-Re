@@ -246,8 +246,15 @@ class ControllerPanel:
     def applyArbitration(self, event: Any = None) -> None:
         self._on_apply_arbitration_cb()
 
-    def build(self, tab_controller: Any, *, viewport: Any = None) -> None:
+    def build(
+        self,
+        tab_controller: Any,
+        *,
+        viewport: Any = None,
+        clean_chrome: bool = False,
+    ) -> None:
         """コントローラタブを組み立ててツールチップを付与する。"""
+        self._clean_chrome = bool(clean_chrome)
         if viewport is not None:
 
             def _vp() -> Any:
@@ -313,11 +320,15 @@ class ControllerPanel:
             self.tab_controller = tab_controller
         self.control_lf = ttk.Frame(
             self.tab_controller,
+            style="Card.TFrame" if getattr(self, "_clean_chrome", False) else "TFrame",
             padding=(px(self.root, TAB_PAD_X), px(self.root, TAB_PAD_Y)),
         )
         self.control_lf.columnconfigure(0, weight=1)
-        self.control_lf.place(x=5, y=5)
-        self.control_lf.bind("<Configure>", self._fit_control_viewport, add="+")
+        if getattr(self, "_clean_chrome", False):
+            self.control_lf.pack(fill="x", expand=True)
+        else:
+            self.control_lf.place(x=5, y=5)
+            self.control_lf.bind("<Configure>", self._fit_control_viewport, add="+")
 
         self.is_use_keyboard = tk.BooleanVar()
         self.cb_use_keyboard = ttk.Checkbutton(self.control_lf)
@@ -351,7 +362,7 @@ class ControllerPanel:
         self.gamepad_label.grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.gamepad_choice = tk.StringVar(value="")
         self.gamepad_cb = ttk.Combobox(
-            self.gamepad_row, textvariable=self.gamepad_choice, width=24
+            self.gamepad_row, textvariable=self.gamepad_choice, width=14
         )
         self.gamepad_cb.grid(row=0, column=1, sticky="ew")
         self.gamepad_cb.bind("<<ComboboxSelected>>", self._on_gamepad_selected, add="")
@@ -376,7 +387,13 @@ class ControllerPanel:
         )
 
         self.hidhide_row = ttk.Frame(self.control_lf)
-        self.hidhide_row.grid(row=2, column=1, sticky="e")
+        if getattr(self, "_clean_chrome", False):
+            # クリーンルーム時は別行に置いて上のチェックボックス列幅を圧迫させない
+            self.hidhide_row.grid(
+                row=3, column=0, columnspan=2, sticky="ew", pady=(2, 4)
+            )
+        else:
+            self.hidhide_row.grid(row=2, column=1, sticky="e")
         self.hidhide_reason = ttk.Label(self.hidhide_row, text="HidHide 未設定")
         self.hidhide_reason.pack(side="left")
         self.hidhide_setup_btn = ttk.Button(
@@ -544,7 +561,7 @@ class ControllerPanel:
             self.control_lf,
             textvariable=self.controller_layout_choice,
             state="readonly",
-            width=18,
+            width=15,
         )
         self.layout_cb["values"] = [LAYOUT_LABELS[key] for key in LAYOUTS]
         self.layout_cb.grid(row=6, column=1, sticky="e", pady=(6, 0))
@@ -696,6 +713,14 @@ class ControllerPanel:
     def _fit_control_viewport(self, event: Any = None) -> None:
         """見えている幅・高さへ、操作欄と操作盤を収める。"""
         if getattr(self, "_closing", False):
+            return
+        if getattr(self, "_clean_chrome", False):
+            dock = getattr(self, "controller_dock", None)
+            if dock is not None:
+                try:
+                    dock._refit_embedded()
+                except Exception:
+                    pass
             return
         frame = getattr(self, "control_lf", None)
         dock_area = getattr(self, "_dock_area", None)

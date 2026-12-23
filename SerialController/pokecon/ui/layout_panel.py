@@ -149,6 +149,10 @@ class LayoutPanel:
         self._last_profile_text: str | None = None
         self._last_profile_visible: bool | None = None
         self._last_preview_badge: tuple[int, bool, str, str] | None = None
+        self._clean_shell = False
+        self._on_clean_status_cb: Callable[..., Any] | None = None
+        self._on_clean_layout_cb: Callable[[str], Any] | None = None
+        self._on_clean_profile_color_cb: Callable[[str], Any] | None = None
 
     def init_vars(
         self,
@@ -377,9 +381,36 @@ class LayoutPanel:
         """既存呼び出し互換。"""
         self.apply_layout()
 
+    def enable_clean_shell(
+        self,
+        *,
+        on_status: Callable[..., Any] | None = None,
+        on_layout: Callable[[str], Any] | None = None,
+        on_profile_color: Callable[[str], Any] | None = None,
+    ) -> None:
+        """クリーンルーム UI シェル有効時に旧バー・旧バッジ描画を抑止する。"""
+        self._clean_shell = True
+        self._on_clean_status_cb = on_status
+        self._on_clean_layout_cb = on_layout
+        self._on_clean_profile_color_cb = on_profile_color
+
     def apply_layout(self) -> None:
         """現在のレイアウトに合わせて、部品の出し入れとプレビューを直す。"""
         self._sync_status_items()
+        if getattr(self, "_clean_shell", False):
+            self._on_apply_preview_layout()
+            layout_val = (
+                str(self.layout_mode.get())
+                if self.layout_mode is not None
+                else "standard"
+            )
+            if self._on_clean_layout_cb is not None:
+                self._on_clean_layout_cb(layout_val)
+            color = str(self.profile_color.get()) if self.profile_color else ""
+            if self._on_clean_profile_color_cb is not None:
+                self._on_clean_profile_color_cb(color)
+            self.publish_status()
+            return
         plan = self._layout_plan()
         camera_lf = self._camera_lf_provider()
         frame_1 = self._frame_provider()
@@ -407,6 +438,8 @@ class LayoutPanel:
             self.status_bar.pack_forget()
             self.status_divider.pack_forget()
 
+        if getattr(self, "_clean_shell", False):
+            return
         header = self._header_provider()
         if header is not None:
             layout_val = str(self.layout_mode.get()) if self.layout_mode else "standard"
@@ -582,6 +615,29 @@ class LayoutPanel:
         self._update_status_bar(serial, connection, bar_view.text)
         self._update_compact_bar(bar_view, profile)
         self._update_preview_badge(view)
+        if getattr(self, "_clean_shell", False):
+            if self._on_clean_status_cb is not None:
+                cmd_state = self._command_state_snapshot()
+                self._on_clean_status_cb(
+                    bar_view=bar_view,
+                    connection=connection,
+                    cmd_state=cmd_state,
+                    device_text=self._format_device_text(connection),
+                    selected_command=str(self._selected_command_getter() or ""),
+                )
+            preview = self._preview_provider()
+            if preview is not None and self._last_preview_badge != (
+                id(preview),
+                False,
+                "",
+                "",
+            ):
+                self._last_preview_badge = (id(preview), False, "", "")
+                try:
+                    preview.clearBadge()
+                except Exception:
+                    pass
+            return
         header = self._header_provider()
         if header is not None:
             start_btn = self._start_button_provider()
@@ -710,6 +766,8 @@ class LayoutPanel:
                     profile_label.pack_forget()
 
     def _update_preview_badge(self, view: Any) -> None:
+        if getattr(self, "_clean_shell", False):
+            return
         preview = self._preview_provider()
         if preview is None:
             return
@@ -742,7 +800,10 @@ class LayoutPanel:
             if self._last_status_fps != fps_text:
                 self._last_status_fps = fps_text
                 self.status_fps.set(fps_text)
-            if "fps" in self._status_hidden:
+            if (
+                not getattr(self, "_clean_shell", False)
+                and "fps" in self._status_hidden
+            ):
                 self._status_hidden.discard("fps")
                 self._repack_status_items()
 
@@ -784,6 +845,10 @@ class LayoutPanel:
 
     def _apply_profile_color_widgets(self, color: str) -> None:
         frame_1 = self._frame_provider()
+        if getattr(self, "_clean_shell", False):
+            if self._on_clean_profile_color_cb is not None:
+                self._on_clean_profile_color_cb(color)
+            return
         header = self._header_provider()
         if header is not None:
             header.set_profile(str(self._profile_getter()), color)
