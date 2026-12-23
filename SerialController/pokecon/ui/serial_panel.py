@@ -683,7 +683,32 @@ class SerialPanel:
         self._on_setting_changed()
 
     def reloadSerialPort(self) -> None:
-        """選択している機器へ接続する。機器一覧の更新は『更新』で行う。"""
+        """選択している機器へ接続する。
+
+        BCON のシリアル接続済み・Switch BT 未接続の状態で「再接続」を
+        押した場合は、ボタンを増やさず Switch への再接続も自動で要求する。
+        """
+        snapshot = self.serial.connection_snapshot()
+        if (
+            snapshot.phase == "ready"
+            and snapshot.opened
+            and self.serial.uses_bcon(self.transport_name.get())
+        ):
+            from pokecon.domain.bcon_status import is_bcon_link_active
+
+            flags = snapshot.status[0] if snapshot.status else None
+            if not is_bcon_link_active(flags):
+                transport = getattr(
+                    getattr(self.serial, "sender", None), "transport", None
+                )
+                req = getattr(transport, "request_reconnect", None)
+                if callable(req):
+                    try:
+                        req()
+                        print("Switch へ再接続を要求しました。")
+                        return
+                    except Exception as exc:
+                        logger.warning(f"Switch 再接続要求に失敗しました: {exc!r}")
         self.activateSerial()
 
     def _push_show_serial(self) -> None:

@@ -993,6 +993,27 @@ class PokeControllerApp:
         self.status_bar.sb_conn.configure(
             text=f"🔌 {device_text.replace('送信先: ', '')}", fg=conn_fg
         )
+        # BCON 接続時のみプレイヤー LED（1P〜8P）をステータスバーへ出す。
+        lamps: tuple[bool, bool, bool, bool] | None = None
+        player_num: int | None = None
+        if getattr(connection, "opened", False) and self.serial.uses_bcon(
+            self.transport_name.get()
+        ):
+            from pokecon.domain.bcon_status import (
+                decode_player_lamp,
+                decode_player_number,
+                is_bcon_link_active,
+            )
+
+            st = getattr(connection, "status", None)
+            flags = st[0] if st else None
+            pi = getattr(connection, "player_info", b"")
+            if pi and is_bcon_link_active(flags):
+                lamps = decode_player_lamp(pi[0])
+                player_num = decode_player_number(pi[0])
+            else:
+                lamps = (False, False, False, False)
+        self.status_bar.set_bcon_lamps(lamps, player_num)
         kb_on = bool(
             getattr(self.controller_panel, "is_use_keyboard", None) is not None
             and self.controller_panel.is_use_keyboard.get()

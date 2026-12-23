@@ -334,6 +334,16 @@ class StatusBar(tk.Frame):
         self._sb_script_tip = Tooltip(self.sb_script, "")
         self._last_selected_cmd = ""
 
+        self.sb_bcon_led = tk.Label(
+            self,
+            text="",
+            bg=pal["bg_card"],
+            fg=pal["success"],
+            font=FONT_UI_SM,
+        )
+        self.sb_bcon_led.pack(side="left", padx=(6, 6))
+        self._last_bcon_led_text = ""
+
         self.sb_audio = tk.Label(
             self,
             text="🔊 モニター OFF",
@@ -378,6 +388,25 @@ class StatusBar(tk.Frame):
         self.sb_script.configure(text=f"次: {shown}")
         self._sb_script_tip.text = raw
 
+    def set_bcon_lamps(
+        self,
+        lamps: tuple[bool, bool, bool, bool] | None,
+        player_num: int | None = None,
+    ) -> None:
+        """BCON 接続時のプレイヤー LED（1P〜8P）をステータスバーへ表示する。"""
+        if lamps is None:
+            txt = ""
+            fg = self._pal["text_muted"]
+        else:
+            dots = "".join("●" if on else "○" for on in lamps)
+            suffix = f" {player_num}P" if player_num is not None else ""
+            txt = f"{dots}{suffix}"
+            fg = self._pal["success"] if any(lamps) else self._pal["text_muted"]
+        if txt == self._last_bcon_led_text:
+            return
+        self._last_bcon_led_text = txt
+        self.sb_bcon_led.configure(text=txt, fg=fg)
+
     def apply_theme(self, pal: dict[str, str]) -> None:
         self._pal = pal
         self.configure(bg=pal["bg_card"])
@@ -387,6 +416,7 @@ class StatusBar(tk.Frame):
             self.sb_conn,
             self.sb_input,
             self.sb_script,
+            self.sb_bcon_led,
             self.sb_audio,
             self.sb_cam,
         ):

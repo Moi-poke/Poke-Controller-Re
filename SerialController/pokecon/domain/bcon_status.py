@@ -32,7 +32,22 @@ STATUS_FLAG_NAMES = (
     "BT接続中",
     "RUMBLEあり",
 )
+STATUS_FLAG_SWITCH_READY = 0x02
 STATUS_FLAG_WIRED = 0x20
+STATUS_FLAG_BT_CONNECTED = 0x40
+STATUS_FLAG_USB_MOUNTED = 0x01
+
+# Switch 公式の 4 個 LED 点灯パターン（bit0=LED1..bit3=LED4）→ プレイヤー番号（1P〜8P）。
+PLAYER_LAMP_TO_NUM: dict[int, int] = {
+    0b0001: 1,
+    0b0011: 2,
+    0b0111: 3,
+    0b1111: 4,
+    0b1001: 5,
+    0b0101: 6,
+    0b1101: 7,
+    0b0110: 8,
+}
 
 # PLAYER_INFO flags bit2 の保存証拠マスク（BEACON 再生可）。
 PLAYER_FLAG_CAP_SAVED = 0x04
@@ -134,6 +149,26 @@ def decode_player_lamp(byte: int) -> tuple[bool, bool, bool, bool]:
         bool((value >> 2) & 1),
         bool((value >> 3) & 1),
     )
+
+
+def decode_player_number(byte: int) -> int | None:
+    """PLAYER_INFO の LED バイトを Switch 公式のプレイヤー番号（1〜8）へ。"""
+    return PLAYER_LAMP_TO_NUM.get(int(byte) & 0x0F)
+
+
+def is_bcon_link_active(status_flags: int | None) -> bool:
+    """STATUS flags から Switch との実リンクが生きているか判定する。
+
+    BT モードで排他タイムアウトすると FW が player_lamp を保持したままでも
+    bit6（BT接続中）が 0 になるため、ここで消灯判断を行う。
+    STATUS 未受信（None）のときは従来どおり True 扱いにして点滅させない。
+    """
+    if status_flags is None:
+        return True
+    flags = int(status_flags) & 0xFF
+    if flags & STATUS_FLAG_WIRED:
+        return bool(flags & (STATUS_FLAG_USB_MOUNTED | STATUS_FLAG_SWITCH_READY))
+    return bool(flags & STATUS_FLAG_BT_CONNECTED)
 
 
 def decode_player_flags(byte: int) -> tuple[bool, bool]:

@@ -707,9 +707,13 @@ class BconController(BconSectionDelegatesMixin):
             self._capture_saved_seen = False
             self._unsupported.clear()
         self._snapshot = snapshot
+        status_flags = snapshot.status[0] if snapshot.status else None
+        from pokecon.domain.bcon_status import is_bcon_link_active
+
+        link_active = is_bcon_link_active(status_flags)
         self._update_player_lamps(
             snapshot.player_info,
-            known=bool(snapshot.opened and snapshot.player_info),
+            known=bool(snapshot.opened and snapshot.player_info and link_active),
         )
         if (
             snapshot.player_info != previous.player_info
