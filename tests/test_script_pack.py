@@ -20,7 +20,7 @@ def make_src(base: Path, version: str = "1.0.0") -> Path:
         "author": "alice",
         "description": "sample",
         "entry": "MyPack.py",
-        "minAppVersion": "4.0.0",
+        "minAppVersion": "0.1.0",
         "templates": ["my-pack/a.png"],
     }
     (src / "pokecon.json").write_text(json.dumps(data), encoding="utf-8")
@@ -136,7 +136,7 @@ def test_install_refuses_unowned_file_collision(tmp_path: Path) -> None:
         "author": "bob",
         "description": "other",
         "entry": "MyPack.py",
-        "minAppVersion": "4.0.0",
+        "minAppVersion": "0.1.0",
         "templates": [],
     }
     (src / "pokecon.json").write_text(json.dumps(data), encoding="utf-8")

@@ -17,7 +17,7 @@ def make_staged(base: Path) -> dict:
         "author": "alice",
         "description": "sample",
         "entry": "MyPack.py",
-        "minAppVersion": "4.0.0",
+        "minAppVersion": "0.1.0",
         "templates": ["my-pack/a.png"],
     }
     (base / "Commands" / "PythonCommands").mkdir(parents=True)

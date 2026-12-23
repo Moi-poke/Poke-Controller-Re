@@ -42,7 +42,7 @@ def _make_zip(base: Path, entry_source: str, version: str = "1.0.0") -> Path:
         "author": "tester",
         "description": "依存確認の検証",
         "entry": "MyPack.py",
-        "minAppVersion": "4.0.0",
+        "minAppVersion": "0.1.0",
         "templates": ["my-pack/a.png"],
     }
     (src / "pokecon.json").write_text(

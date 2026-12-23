@@ -28,7 +28,7 @@ def _make_zip_with_entry(base: Path, entry_source: str) -> Path:
         "author": "tester",
         "description": "不足依存の検証",
         "entry": "MyPack.py",
-        "minAppVersion": "4.0.0",
+        "minAppVersion": "0.1.0",
         "templates": ["my-pack/a.png"],
     }
     (src / "pokecon.json").write_text(

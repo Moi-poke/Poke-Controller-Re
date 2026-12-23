@@ -25,7 +25,7 @@ plugin_dir/
 name            = "switch-pro-cont"
 version         = "1.2.0"
 api_version     = 1          # 受け口の版。合わなければ読まない
-min_app_version = "4.0.0"    # これ未満のアプリでは読まない
+min_app_version = "0.1.0"    # これ未満のアプリでは読まない
 ```
 
 ```python

@@ -12,7 +12,7 @@ def test_build_window_title_formats_disconnected_and_profile() -> None:
     # When: タイトルを生成する
     title = build_window_title(
         "Poke-Controller Re:",
-        "v4.0.2",
+        "v0.1.0",
         profile="switch1",
         snapshot=snap,
         selected_port="COM3",
@@ -21,7 +21,7 @@ def test_build_window_title_formats_disconnected_and_profile() -> None:
         stop_waited_ms=0,
     )
     # Then: プロファイル -> 選択ポート(状態) -> アプリ名の順になる
-    assert title == "[switch1] COM3(未接続) - Poke-Controller Re: v4.0.2"
+    assert title == "[switch1] COM3(未接続) - Poke-Controller Re: v0.1.0"
 
 
 def test_build_window_title_shows_running_paused_and_stop_wait() -> None:
@@ -30,7 +30,7 @@ def test_build_window_title_shows_running_paused_and_stop_wait() -> None:
     # When
     title = build_window_title(
         "Poke-Controller Re:",
-        "v4.0.2",
+        "v0.1.0",
         profile="",
         snapshot=snap,
         selected_port="COM3",
@@ -43,7 +43,7 @@ def test_build_window_title_shows_running_paused_and_stop_wait() -> None:
     expected_cmd = "A" * 19 + "…"
     assert (
         title
-        == f"COM9(接続済み) ⏸{expected_cmd} ⏳停止待ち 3秒 - Poke-Controller Re: v4.0.2"
+        == f"COM9(接続済み) ⏸{expected_cmd} ⏳停止待ち 3秒 - Poke-Controller Re: v0.1.0"
     )
 
 

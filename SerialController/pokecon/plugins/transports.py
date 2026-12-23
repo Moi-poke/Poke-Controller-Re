@@ -14,7 +14,7 @@ manifest.toml の必須キー:
     name            = "switch-pro-cont"   # 登録名の接頭辞。表示と重複回避に使う
     version         = "1.2.0"
     api_version     = 1                   # この読み込み口の版。合わなければ読まない
-    min_app_version = "4.0.0"             # これ未満のアプリでは読まない
+    min_app_version = "0.1.0"             # これ未満のアプリでは読まない
 
 なぜ manifest か: 素の .py を走査する形だと、版の整合も読み込み順も
 保証できず、1本の壊れたファイルが何をしたのか分からない。manifest を

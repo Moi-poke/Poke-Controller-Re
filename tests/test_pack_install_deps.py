@@ -25,7 +25,7 @@ def _make_zip_with_dep(base: Path, dep: str = "somelib_xyz_unknown_aaa") -> Path
         "author": "tester",
         "description": "依存導入の検証",
         "entry": "MyPack.py",
-        "minAppVersion": "4.0.0",
+        "minAppVersion": "0.1.0",
         "templates": ["my-pack/a.png"],
     }
     (src / "pokecon.json").write_text(

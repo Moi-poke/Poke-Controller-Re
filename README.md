@@ -1,285 +1,229 @@
 # Poke-Controller Re:
 
-Poke-Controller Modified の開発履歴を引き継ぐ、Nintendo Switch 向けの操作・自動化ツールです。映像・音声認識や Python スクリプト、Blockly によるビジュアルプログラミングでの自動操作に対応しています。
+Nintendo Switch 向けの操作・自動化ツールです。キャプチャ映像や音声の認識、Python スクリプト、Blockly によるビジュアルプログラミングで Switch を自動操作できます。
+
+現在のバージョンは **`0.1.0`** です。Windows を主対象としつつ、OS 依存処理は他 OS でもクラッシュしないよう設計しています。
+
+![メイン画面（ライトテーマ）](docs/images/main-window.png)
+
+<details>
+<summary>ダークテーマのスクリーンショット</summary>
+
+![メイン画面（ダークテーマ）](docs/images/main-window-dark.png)
+
+</details>
 
 ## プロジェクトの系譜
 
-[KawaSwitch/Poke-Controller](https://github.com/KawaSwitch/Poke-Controller) を元にした [Poke-Controller Modified](https://github.com/Moi-poke/Poke-Controller-Modified) の `release/v4.0` を、コミット履歴ごと引き継いだ独立リポジトリです。今後の開発は [Moi-poke/Poke-Controller-Re](https://github.com/Moi-poke/Poke-Controller-Re) の `main` ブランチで行います。旧 Modified 版の `master` ブランチは従来版の保守用とし、原則としてセキュリティ修正および重大な不具合の修正のみに限定します。
+[KawaSwitch/Poke-Controller](https://github.com/KawaSwitch/Poke-Controller) を元にした [Poke-Controller Modified](https://github.com/Moi-poke/Poke-Controller-Modified) の `release/v4.0` からコミット履歴を引き継いだ独立リポジトリです。開発は [Moi-poke/Poke-Controller-Re](https://github.com/Moi-poke/Poke-Controller-Re) の `main` ブランチで行い、バージョン番号は Re: として `0.1.0` から管理しています。
 
-既存の自作スクリプト（`Commands.*`）と `settings*.ini` の形式は従来から変更しません。また、MIT ライセンスと元の著作権表示を引き継ぎます。
+- 自作スクリプトの公開 API（`Commands.*`）と `settings*.ini` の形式は従来から互換性を維持しています。
+- 旧 Modified 版の `master` ブランチは従来版の保守用です（セキュリティ修正と重大な不具合修正に限定）。
+- ライセンスと著作権表示（MIT）を引き継ぎます。
 
-![メインGUI](docs/images/main-window.png)
+## 主な機能
 
-## Installation
+| 分野 | 内容 | 詳細 |
+| --- | --- | --- |
+| GUI・テーマ | 単一ヘッダ＋4 タブ構成（`▶ コマンド` / `🎮 操作` / `🔌 接続` / `⚙ 機器`）。ライト／ダーク両対応、コンパクト表示、コマンド検索（`Ctrl+K`） | — |
+| 高速ログ欄 | 同梱フォント `UDEV Gothic`（OFL 1.1）を採用。Windows では Win32 GDI 仮想コンソールで高速描画（非 Windows 等は `tk.Text` にフォールバック）。検索、`✕`/`▲` 絞り込み、同一行 `×N` まとめ、`Ctrl+ホイール` 拡大縮小に対応 | [LOG_VIEW.md](docs/LOG_VIEW.md) |
+| 自動化スクリプト | Python クラス（`PythonCommand` / `ImageProcPythonCommand` / `AudioPythonCommand`）の自動読込・ライブ再読込。実行前入力（`POKECON_INPUTS`）、タグ絞り込み（2 行超過時は折りたたみ）に対応 | [使い方](#スクリプト作成と自動化) |
+| Blockly エディタ | ブラウザ上でブロックを組んで Python コマンドを生成・試し実行。画像・音声認識、サブルーチン、ステップ実行に対応 | [BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md) |
+| 通信方式 | 従来方式（`legacy_text`）と Raspberry Pi Pico 2 W 向けバイナリ方式（`switch-bcon`、別プロセス送受信）に対応。ステータスバーで 1P–8P のプレイヤー LED を表示 | [BCON_TRANSPORT.md](docs/BCON_TRANSPORT.md) |
+| 手動入力 | キーボード操作、ゲームパッド操作（XInput / Switch Pro コントローラ HID 直結＋ジャイロ）、フローティング可能な仮想コントローラ | [HIDHIDE.md](docs/HIDHIDE.md) / [IMU.md](docs/IMU.md) |
+| 補助機能 | 音声モニター・トーン検知、シリアルモニタ、表示専用フィルタ、マクロ記録、Discord 通知、スクリプトの zip 配布、外部 AI での Blockly 作成 | [AUDIO.md](docs/AUDIO.md) / [SERIAL_MONITOR.md](docs/SERIAL_MONITOR.md) / [PACK_FORMAT_v0.md](docs/PACK_FORMAT_v0.md) / [AI_AUTOMATION.md](docs/AI_AUTOMATION.md) |
 
-### 一般ユーザー
+## 導入と起動
 
-パッケージ管理には `uv` を採用しており、[`pyproject.toml`](pyproject.toml) と [`uv.lock`](uv.lock) が依存関係の構成基準です（`requirements.txt` はありません）。Python のバージョンは `3.12.15` 固定（[`.python-version`](.python-version) 参照）で、`uv sync` を実行すると自動的に用意されます。
+パッケージ管理には `uv`（`0.13.5` 以上）を使用します。依存関係は [`pyproject.toml`](pyproject.toml) と [`uv.lock`](uv.lock) が正本です（`requirements.txt` はありません）。Python は `3.12.15` 固定（[`.python-version`](.python-version) 参照）で、`uv sync` が自動で用意します。
 
-`uv` は `0.13.5` 以上が必要です（[`pyproject.toml`](pyproject.toml) の `required-version` で検証されます）。
+### 1. 初回セットアップと起動
 
 ```cmd
 pip install "uv>=0.13.5"
 uv sync
-.\.venv\Scripts\activate
-python .\SerialController\Window.py
+uv run --frozen python .\SerialController\Window.py
 ```
 
-複数台を並列で動かしたい場合は、ランチャーを使うかプロファイルを指定します。プロファイルごとに `SerialController/settings.<名前>.ini` が自動で作成されます。
+### 2. 複数台の並列起動（ランチャー／プロファイル）
 
-設定ファイルを文字コード・構文エラーで読み込めない場合は、元の内容を同じフォルダの `settings*.ini.invalid-<識別子>.bak` に退避してから既定値で起動します。退避先はログに記録されます。復元するときはアプリを閉じ、退避ファイルの問題箇所を直して元の設定ファイル名へ戻してください。退避できない場合は、元のファイルを保護するため起動を中止します。
+プロファイルごとに `SerialController/settings.<名前>.ini` が作成され、設定と起動ロックが分離されます。
 
-![ランチャー](https://github.com/Moi-Poke/Poke-Controller/blob/photo/photos/launcher.png)
+![プロファイル選択ランチャー](docs/images/launcher.png)
 
 ```cmd
-python .\SerialController\launcher.py
-python .\SerialController\Window.py --profile switch1
-python .\SerialController\Window.py --profile switch1 --transport switch-bcon
+uv run --frozen python .\SerialController\launcher.py
+uv run --frozen python .\SerialController\Window.py --profile switch1
+uv run --frozen python .\SerialController\Window.py --profile switch1 --transport switch-bcon
 ```
 
-組み込みの通信方式は以下の 2 種類です（`--transport` を省略した場合は設定ファイルの `[Transport] name` を使用します）。
+### 3. 通信方式の選択
 
-- `legacy_text`: 本家 Arduino Leonardo 向けの従来方式
-- `switch-bcon`: Raspberry Pi Pico 2 W 向けのバイナリ通信方式（別プロセス送受信が標準。旧設定名 `bcon` / `switch-bcon-proc` も互換別名として読み込み時に `switch-bcon` へ解決されます）
+`--transport` を省略すると、設定ファイルの `[Transport] name` が使われます。
 
-通信方式の詳細は [`docs/BCON_TRANSPORT.md`](docs/BCON_TRANSPORT.md) をご覧ください。
+- `legacy_text`: 本家 Arduino Leonardo 向けの従来テキスト方式
+- `switch-bcon`: Raspberry Pi Pico 2 W 向けのバイナリ方式（別プロセス送受信が標準。旧名 `bcon` / `switch-bcon-proc` も互換別名として解決）
 
-### 不具合の報告
+詳細は [docs/BCON_TRANSPORT.md](docs/BCON_TRANSPORT.md) を参照してください。
 
-エラーが発生したときは、メニューの「ヘルプ → エラー報告をコピー...」を開いてください。実行環境・エラー内容・ログ末尾をまとめた文面が出力されるため、そのままコピーして [Issue](https://github.com/Moi-poke/Poke-Controller-Re/issues) に貼り付けられます。なお、`settings.ini` の中身や Discord の Webhook URL などの機密情報は含まれません。
+## 画面構成と操作
 
-- ログファイル本体は `log/` 直下（`log_日時.log`）に起動ごとに作成されます。Issue に添えていただくと原因を追跡しやすくなります。
-- `log/` 内のファイルが増えてきた場合は、古いものから手動で削除してかまいません（自動削除は行いません）。
+### メイン画面
 
-### 外部 AI でスクリプトを作る
+- **ヘッダ**: プロファイル識別、`Ctrl+K` コマンド検索、実行状態／開始・一時停止、`🧩 Blockly`、`ツール ▾`、`◱ コンパクト`
+- **左ペイン**: 16:9 プレビュー（表示サイズ・表示専用フィルタ・範囲保存）とログ欄（`出力ログ` / `問題・重要` / `入力ログ`）
+- **右ペイン（4 タブ）**:
+  - `▶ コマンド`: スクリプト一覧・実行履歴・タグ絞り込み・検索・`POKECON_INPUTS` 入力欄
+  - `🎮 操作`: 仮想コントローラ（フローティング表示可）・キーボード／ゲームパッド切替・HidHide セットアップ
+  - `🔌 接続`: 通信方式・COM ポート・接続／切断・一覧更新（BCON で Bluetooth 未確立時は Switch 再接続も要求）
+  - `⚙ 機器`: カメラ・音声デバイス・外観テーマなどの設定
+- **下部ステータスバー**: 実行状態、接続先と方式、手動入力 ON/OFF、選択中コマンド、BCON プレイヤー LED（1P–8P）、カメラ、音声モニター
 
-ご自身の clone を Codex や Claude Code などのワークスペースとして開き、既存の Blockly CLI を使って作品を作成・編集できます。追加の前提条件や依頼例については、[外部 AI の利用手順](docs/AI_AUTOMATION.md) をご覧ください。
+従来のメニュー項目（ファイル／コマンド／表示／接続／ツール／ヘルプ）はヘッダ右上の **`ツール ▾`** にまとめています。
 
-Poke-Controller Re: 本体への LLM 組込みや、利用者ごとの skill の別途インストールは不要です。
+### プレビュー上の操作
 
-### 開発する方
-
-開発用コマンドはタスクランナー `task` にまとめています。`task` 本体を別途導入（`winget install Task.Task`）したうえで、`task setup_dev` を実行して Git フックを有効化してください。開発時の規約や設計方針は [AGENTS.md](AGENTS.md) をご覧ください。
-
-- `task app`: 本体を起動します（`task app PROFILE=switch1` でプロファイルを指定できます）。
-- `task test`: 単体テストを実行します。
-- `task ci`: 一通りの検査を実行します（ruff・整形確認・mypy・境界検査・公開 API 検査・公開 API 面検査・参照検査・単体テスト）。
-
-`task` が無い環境では、[`taskfile.yml`](taskfile.yml) に記載されている `uv run ...` コマンドを直接実行してください。
-
-## 使い方・主要機能
-
-詳しいセットアップ手順や画面ごとの使い方は、**[Poke-Controller Re: Wiki](https://github.com/Moi-poke/Poke-Controller-Re/wiki)** を中心にご案内しています。また、本リポジトリ内のドキュメントでも各機能の詳細を解説しています。
-
-- [Blockly エディタ（ビジュアルプログラミング）](docs/BLOCKLY_EDITOR.md)
-- [BCON 通信（Pico 2 W 接続・設定）](docs/BCON_TRANSPORT.md)
-- [HidHide 設定（Switch Pro コントローラ HID 直結）](docs/HIDHIDE.md)
-- [ログ欄の見方と出力機能](docs/LOG_VIEW.md)
-- [外部 AI でのスクリプト作成](docs/AI_AUTOMATION.md)
-- [ver4.0.0 の主な変更点](docs/V4_CHANGES.md)
-
-本アプリの不具合報告や改善要望は [Poke-Controller Re: の Issue](https://github.com/Moi-poke/Poke-Controller-Re/issues) へお寄せください。また、本家 Poke-Controller の [GitHub Wiki](https://github.com/KawaSwitch/Poke-Controller/wiki)・[Q&A](https://github.com/KawaSwitch/Poke-Controller/wiki/Q&A)・[解決済み Issue](https://github.com/KawaSwitch/Poke-Controller/issues?q=is%3Aissue+is%3Aclosed) も過去の参考資料としてご覧いただけます。
-
-### コマンド作成と主な機能
-
-Python スクリプトによる自動化では、以下のような入力操作や画像認識・音声認識ライブラリを利用できます。
-
-- **通常のボタン押下**
-
-  ```python
-  self.press(Button.A)  # Aボタンを押して離す
-  self.press(Button.A, 0.1, 1)  # Aボタンを0.1秒間押して離した後、1秒待機
-  self.pressEvery(Button.A, 0.09, 0.05)  # 0.09秒間隔で0.05秒間押す（連打の周期指定）
-  ```
-
-- **左右スティック・十字キー（HAT）**
-
-  ```python
-  self.press(Direction.RIGHT, 5)  # 左スティックを右に5秒間倒す
-  self.press(Hat.LEFT)  # 十字キー左を押して離す
-  ```
-
-  スティックの可動範囲を単位円とみなし、傾きの強さ（半径 `r`）を `0` 以上 `1` 以下で指定できます。たとえば `Direction(Stick.LEFT, θ, r)` は、左スティックの座標が `x = r * cosθ`、`y = r * sinθ` となるように入力します（`r` を省略した `Direction(Stick.LEFT, θ)` は既定値 `r = 1.0` として認識されます）。詳しくは [`SerialController/Commands/PythonCommands/`](SerialController/Commands/PythonCommands) に同梱されているサンプルコード（`Stick_Sample1.py` / `Stick-Sample2.py` など）と、Switch 本体の「スティックの補正」画面をあわせてご確認ください。
-
-- **同時押し・ホールド**
-
-  ```python
-  self.press([Button.A, Button.B])  # AボタンとBボタンを同時に押して離す
-  self.hold([Direction.UP, Direction.R_DOWN], wait=1)  # 左スティックを上、右スティックを下に倒して1秒待つ
-  self.press(Button.A)  # スティックを倒した状態でAボタンを押して離す
-  ```
-
-- **Python ファイル管理・コマンド切替・リロード**
-  - 自作コマンドのクラスは [`SerialController/Commands/PythonCommands/`](SerialController/Commands/PythonCommands) 配下に配置します。1 つの Python ファイル内に複数クラスを記述できるほか、サブフォルダを作成して自由に整理できます。
-  - 配置したコマンド群は GUI 上からマウス操作で簡単に切り替えられます。また、Poke-Controller Re: を起動したままリロード機能でファイルの変更を再読み込みできるため、試行錯誤しながらデバッグしたい場合にも便利です。
-  - 詳しい作成方法は同梱のサンプルや本家の [Python コマンド作成 How-to](https://github.com/KawaSwitch/Poke-Controller/wiki/Python%E3%82%B3%E3%83%9E%E3%83%B3%E3%83%89_%E4%BD%9C%E6%88%90How_to) も参考になります。作成したコマンドや改善案は、ぜひ [本リポジトリのプルリクエスト](https://github.com/Moi-poke/Poke-Controller-Re/pulls) や [Issue](https://github.com/Moi-poke/Poke-Controller-Re/issues) へお寄せください。
-
-- **画像認識・音声認識・範囲キャプチャ**
-  - キャプチャボードで Switch の画面を取り込むことで、`self.isContainTemplate('status.png')` などのテンプレートマッチングによる画像認識を行えます。認識した箇所はプレビュー上に青枠で表示されます（引数に `show_position=False` を渡すと非表示にできます）。
-  - プレビュー画面上で `Ctrl+Shift+左クリック` しながらドラッグすると、指定した範囲を画像としてキャプチャできます。保存した範囲と保存先（失敗時は失敗した旨）は画面下のログ欄に表示されます。また、`Ctrl+左クリック` でクリック点の座標を確認できます。
-  - `AudioPythonCommand` による音声認識・音声トーン検知にも対応しています。
-
-- **Blockly エディタ・マクロ記録・通知**
-  - ブラウザ上でブロックを組み合わせて Python コマンドを生成・試し実行できる **Blockly エディタ**（[`docs/BLOCKLY_EDITOR.md`](docs/BLOCKLY_EDITOR.md)）、ボタン操作を録画して Python コマンドとして保存・再実行できる **マクロ記録**、**Discord 通知**機能も備えています。
+- **`Ctrl+左クリック`**: クリック位置の座標を表示します。
+- **`Ctrl+Shift+左クリック` ドラッグ**: 指定範囲を画像として保存します（保存先と結果はログ欄に表示されます）。
+- **OBS などの配信・録画**: **`ツール ▾ → 表示 → 16:9 に固定`** を ON にすると、タイトルバーを含むウィンドウ外枠が 16:9 になります。OBS のウィンドウキャプチャでは「クライアント領域のみ」を OFF にしてください。
 
 ### キーボード操作
 
-キーボードを Switch のコントローラとして使用できます。
+割り当ては **`ツール ▾ → ツール → キーコンフィグ...`** から変更できます（テンキー数字の区別とプロファイル別保存に対応）。
 
-| Switch コントローラ | キーボード |
-| ---- | ---- |
-| A, B, X, Y, L, R | `'a'`, `'b'`, ... キー |
-| ZL | `'k'` キー |
-| ZR | `'e'` キー |
-| MINUS | `'m'` キー |
-| PLUS | `'p'` キー |
-| LCLICK | `'q'` キー |
-| RCLICK | `'w'` キー |
-| HOME | `'h'` キー |
-| CAPTURE | `'c'` キー |
+| Switch コントローラ | 既定キー |
+| --- | --- |
+| A / B / X / Y / L / R | `a` / `b` / `x` / `y` / `l` / `r` |
+| ZL / ZR | `k` / `e` |
+| MINUS / PLUS | `m` / `p` |
+| LCLICK / RCLICK | `q` / `w` |
+| HOME / CAPTURE | `h` / `c` |
 | 左スティック | 矢印キー |
-
-割り当てはメニューの「キーコンフィグ」から変更できます（テンキー数字の区別やプロファイル別の保存に対応しています）。
 
 ### ゲームパッド操作（Windows のみ）
 
-PC に接続したコントローラを Switch のコントローラとして使用できます。コントローラタブの「ゲームパッドで操作」にチェックを入れると、シリアル接続中にパッドの入力がそのまま Switch へ届きます。Xbox 系（XInput）に加え、Switch Pro コントローラなどの XInput 非対応品も使用できます。
+**`🎮 操作`** タブの「ゲームパッドで操作」を ON にすると、PC に接続したコントローラの入力が Switch へ届きます。Xbox 系（XInput）と、Switch Pro コントローラなどの XInput 非対応品の両方に対応しています。
 
-> **Switch Pro コントローラの HID 直結（ジャイロ含む）を使う場合**
-> Steam / SDL との HID 競合を避けるため、[HidHide の設定](docs/HIDHIDE.md) が必要です。HidHide をインストールしたあと、`ツール > HidHide 設定...` で `セットアップ` を押すと、接続中の Pro Controller をそのまま使えるようになります（コントローラタブの「HidHide セットアップ」からも開けます。再起動は不要です）。HidHide が未設定のときは、「ゲームパッドで操作」のチェック自体が無効になります。通常の入力経路は HID 直結だけで、SDL はデバッグ用（`POKECON_SDL_DEBUG`）です。
+> **Switch Pro コントローラを HID 直結（ジャイロ含む）で使う場合**
+> Steam / SDL との競合を防ぐため、[HidHide の設定](docs/HIDHIDE.md) が必要です。HidHide を導入後、**`ツール ▾ → ツール → HidHide 設定...`**（または `🎮 操作` タブの「HidHide セットアップ」）でセットアップしてください。再起動は不要です。HidHide 未設定のときはチェック自体が無効になります。通常経路は HID 直結のみで、SDL はデバッグ用（`POKECON_SDL_DEBUG`）です。
 
 | Switch コントローラ | ゲームパッド |
-| ---- | ---- |
-| A, B, X, Y | A, B, X, Y ボタン |
-| L, R | LB, RB ボタン |
-| ZL, ZR | LT, RT トリガー（押し込みで入力） |
-| MINUS, PLUS | BACK, START ボタン |
-| LCLICK, RCLICK | 左・右スティック押し込み |
-| 十字キー | 十字キー |
-| 左・右スティック | 左・右スティック |
+| --- | --- |
+| A / B / X / Y | A / B / X / Y ボタン |
+| L / R | LB / RB ボタン |
+| ZL / ZR | LT / RT トリガー |
+| MINUS / PLUS | BACK / START ボタン |
+| LCLICK / RCLICK | 左・右スティック押し込み |
+| 十字キー / 左右スティック | 十字キー / 左右スティック |
 
-### 画面を配信・録画する（OBS など）
+## スクリプト作成と自動化
 
-メニューの「16:9 に固定」を ON にすると、タイトルバー・メニューを含む**ウィンドウの外枠**が 16:9 になります。OBS の「ウィンドウキャプチャ」で「クライアント領域のみ」を ON にしている場合は中身だけが切り出されて 16:9 にならないため、OFF にしてご使用ください。
+自作コマンドは [`SerialController/Commands/PythonCommands/`](SerialController/Commands/PythonCommands) 配下に配置します。サブフォルダでの整理や 1 ファイル複数クラスに対応し、起動したままリロードで再読込できます。
 
-## おまけ
+```python
+# ボタン押下
+self.press(Button.A)                       # A を押して離す
+self.press(Button.A, 0.1, 1)               # 0.1 秒押した後、1 秒待機
+self.pressEvery(Button.A, 0.09, 0.05)      # 0.09 秒周期で 0.05 秒押下
 
-- **表示サイズ・FPS の変更**: 好みの表示サイズや FPS がある場合は、Camera 欄のドロップダウンから変更できます（`settings*.ini` に保存されます）。
-- **Pokémon HOME 連携のフォルム対応**: フォルム別の名前があるポケモン（ロトムなど）は標準では第 7 世代までに対応していますが、[`SerialController/db/poke_form_name.csv`](SerialController/db/poke_form_name.csv) に追記することで追加のフォルムにも対応できます。
-- **OpenCV の NVIDIA GPU（CUDA）対応**: OpenCV で行う画像認識を NVIDIA GPU（CUDA）で動かしたい場合、CUDA 対応版の OpenCV が導入されていれば自動で使用します（`isContainTemplateGPU` 系。見つからない場合は CPU に切り替わります）。ただし、`pip install` で入る通常版の OpenCV には CUDA が含まれていないため、利用するにはお使いの GPU に対応したオプションで Python 用の OpenCV をソースからビルドする必要があります。それなりに手間のかかる作業になりますが、余裕のある方は「`OpenCV + CUDA (+ Windows)`」などで検索して解説ページを参照してみてください。
-- **SciPy による文字入力の最適化**: SciPy は最短経路の算出に使用しています。具体的には、Switch のソフトウェアキーボードを有向グラフに見立てて文字入力の最適化を試みており、サンプルコードを同梱しています。興味のある方はぜひお試しください。
-- **スクリプト内のログ出力**: マクロプログラム中でのログ出力（`print` / `print2` / 警告・エラーの書き方 / `logger` の使い分け）については、[`SerialController/Commands/PythonCommands/LoggingSample.py`](SerialController/Commands/PythonCommands/LoggingSample.py) および [`docs/LOG_VIEW.md`](docs/LOG_VIEW.md) をご覧ください。
+# スティック・十字キー（r は 0〜1 の傾き。省略時は 1.0）
+self.press(Direction.RIGHT, 5)             # 左スティックを右へ 5 秒
+self.press(Hat.LEFT)                       # 十字キー左
+
+# 同時押し・ホールド
+self.press([Button.A, Button.B])
+self.hold([Direction.UP, Direction.R_DOWN], wait=1)
+self.press(Button.A)
+```
+
+- **画像認識**: `self.isContainTemplate("status.png")` などで判定でき、一致箇所はプレビュー上に青枠で表示されます（`show_position=False` で非表示）。CUDA 対応 OpenCV が導入されていれば `isContainTemplateGPU` 系が自動で GPU を使用します（通常版 OpenCV には CUDA が含まれないため CPU で動作します）。
+- **音声認識・モニタ**: `AudioPythonCommand` によるトーン・音声検知に対応しています（[docs/AUDIO.md](docs/AUDIO.md)）。
+- **ログ出力の使い分け**: `print` / `print2` / 警告・エラー / `logger` の例は [`SerialController/Commands/PythonCommands/LoggingSample.py`](SerialController/Commands/PythonCommands/LoggingSample.py) と [docs/LOG_VIEW.md](docs/LOG_VIEW.md) を参照してください。
+- **Blockly / 外部 AI**: ヘッダ右上の **`🧩 Blockly`** からエディタを開けます（[docs/BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md)）。Codex や Claude Code などから Blockly CLI で作品を作る手順は [docs/AI_AUTOMATION.md](docs/AI_AUTOMATION.md) にまとめています（本体への LLM 組込みは不要）。
+- **その他の同梱機能**: ソフトウェアキーボード入力の最短経路サンプル（SciPy 利用）、Pokémon HOME 連携のフォルム CSV（[`SerialController/db/poke_form_name.csv`](SerialController/db/poke_form_name.csv)）、マクロ記録、Discord 通知も利用できます。
+
+## 設定・ログ・不具合報告
+
+- **不具合の報告**: ヘッダ右上の **`ツール ▾ → ヘルプ → エラー報告をコピー...`** から、実行環境・エラー内容・ログ末尾をまとめた文面をコピーして [Issue](https://github.com/Moi-poke/Poke-Controller-Re/issues) へ貼り付けられます。`settings.ini` の中身や Discord Webhook URL などの機密情報は含まれません。
+- **ログファイル**: 起動ごとに `log/` 直下へ `log_日時.log` が保存されます。古いファイルは自動削除しないため、不要なものは手動で削除してください。
+- **破損した設定ファイルの保護**: `settings*.ini` を文字コード・構文エラーで読めない場合は、元の内容を `settings*.ini.invalid-<識別子>.bak` に退避してから既定値で起動します。退避できない場合は元ファイルを保護するため起動を中止します。
+
+## 開発する方へ
+
+開発用タスクは [`taskfile.yml`](taskfile.yml) に定義しています。`task` 本体（`winget install Task.Task`）を導入し、`task setup_dev` で Git フックを有効化してください。規約と層境界は [AGENTS.md](AGENTS.md)、全体構造は [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) にまとめています。
+
+| コマンド | 用途 |
+| --- | --- |
+| `task app` | 本体を起動（`task app PROFILE=switch1` でプロファイル指定） |
+| `task launcher` | プロファイル選択ランチャーを起動 |
+| `task test` | 単体テストを実行（`task test -- -k <式> -q` で絞り込み） |
+| `task ci` | `ruff check` / `format --check` / `mypy` / 層境界・公開 API・参照検査 / `pytest` を一括実行 |
+| `task clean` | キャッシュや一時生成物を削除 |
+
+`task` が無い環境では [`taskfile.yml`](taskfile.yml) の各 `uv run --frozen ...` コマンドを直接実行してください。
 
 ## 変更点
 
-### Re:への移行
+### ver0.1.0（開発中 / main）
 
-- Modified 版の `release/v4.0` から開発履歴を継承し、開発先を新リポジトリの `main` へ移しました。
-- アプリ・ランチャーの表示名、ヘルプおよび不具合報告の案内先を更新しました。
-- 通信方式、自作スクリプトの公開 API、設定ファイル・作品ファイルの形式は従来どおりです。
-- CI の Python も [`.python-version`](.python-version) を正本として `uv` で用意し、Windows 用インストーラーの提供状況に依存しない構成にしました。
+- 旧 Modified 版から引き継いでいたバージョン番号（`4.0.2`）を、Re: として `0.1.0` に変更しました。transport プラグインとスクリプトパックの `min_app_version` / `minAppVersion` の基準も `0.1.0` に揃えました。
+- Modified 版 `release/v4.0` から履歴を継承し、開発先を `main` へ移しました。CI の Python も [`.python-version`](.python-version)（`3.12.15`）を正本として `uv` で用意する構成にしています。
+- メイン画面をライト／ダーク両対応の 4 タブ構成（`▶ コマンド` / `🎮 操作` / `🔌 接続` / `⚙ 機器`）、単一ヘッダ（`Ctrl+K` コマンド検索、実行操作、`🧩 Blockly`、`ツール ▾`）、下部ステータスバーへ刷新しました。
+- ログ欄に `UDEV Gothic`（OFL 1.1）を同梱し、Windows では Win32 GDI 仮想コンソールを標準バックエンドとして採用しました（非 Windows やエラー時は `tk.Text` にフォールバック）。`Ctrl+ホイール` 拡大縮小と `✕`/`▲` のフィルタ切替・解除に対応しています。
+- プレビュー時計・描画基盤（GDI / SDL）と BCON 通信（JSON IPC 別プロセス版）を再実装しました。
+- 実行前入力（`POKECON_INPUTS`）の型と UI を拡張し（`float` / `bool` / `str`、`詳細...` ダイアログ、セッション内の前回値記憶）、タグ 2 行超過時の `+N 個 ▾` 折りたたみ、仮想コントローラのフローティング表示、操作ログの間引き設定を追加しました。
+- 接続済み BCON のプレイヤー LED（1P–8P）を下部ステータスバーに表示し、Bluetooth タイムアウト時の消灯と「一覧更新」からの Switch 再接続要求に対応しました。
+- 破損した設定ファイルの退避と、ランチャーのプロファイル複製時の文字コード・改行保持に対応しました。
 
-### 開発中（main）
-
-- 読み込めない設定ファイルを既定値で上書きする前に、元の内容を退避するようにしました。
-- ランチャーのプロファイル複製で文字コードと改行を保持するようにしました。UTF-8 として読めない設定も、元の内容を変えずに複製できます（設定内容の修復は行いません）。
-
-- レイアウトに「タブを右（全高）」を追加し、新規プロファイルの既定にしました。既存の設定は従来の「ログを右」を保持します。
-- プレビューとログの配分を映像優先にし、16:9 の映像が必要な高さで止まるよう調整しました。
-- ログ欄を「ログ / 入力 / 結果とエラー」に分離しました（`tabs_right` 時。件数表示から結果タブへ移動できます）。
-- 実行バーをカメラ枠の外へ出し、標準レイアウトでも待機中・実行中・停止を確認できるようにしました。
-- BCON タブを 1 列化し、「状態 → 操作 → 折りたたみ」の順に整理しました。無効理由、表記、LED の未取得表示も統一しています。
+<details>
+<summary>旧 Poke-Controller Modified 時代（ver4.0.2 以前）の変更履歴</summary>
 
 ### ver4.0.2
 
-- BCON 設定を別ウィンドウから設定タブへ移しました。通信方式が `switch-bcon` / `switch-bcon-proc` のときだけ「シリアル」の隣に「BCON」タブが出ます（メニューの「BCON 設定」はこのタブを前面に出します）。
-- 起動直後に画面全体が固まることがある不具合を修正しました（プレビュー描画の更新ループが他の定期処理を止めていました）。
-- photo 描画のとき、プレビュー上のマウスによるスティック操作が効かない不具合を修正しました。
-- `Ctrl+Shift+左クリック` ドラッグの範囲キャプチャで、保存した範囲と保存先（失敗時は失敗した旨）をログ欄へ表示するようにしました。
-- Switch-bcon への再接続要求・BOOTSEL 要求を、ACK が返るまで再送する形に変更しました。
-- 新しいフレームが来なくてもオーバーレイ（スティック表示など）だけを描き直せるようにしました。
+- BCON 設定を別ウィンドウから設定タブへ統合しました（`switch-bcon` / `switch-bcon-proc` 選択時）。
+- 起動直後に画面全体が固まる不具合と、photo 描画時のマウススティック操作不具合を修正しました。
+- `Ctrl+Shift+左クリック` ドラッグの範囲キャプチャで、保存結果と保存先をログ欄に表示するようにしました。
+- Switch-bcon への再接続要求・BOOTSEL 要求を ACK が返るまで再送するようにしました。
+- 新フレーム到着なしでもオーバーレイだけ再描画できるようにしました。
 
 ### ver4.0.1
 
-- Blockly エディタの機能を拡充しました（詳細は [`docs/BLOCKLY_EDITOR.md`](docs/BLOCKLY_EDITOR.md) をご覧ください）。
-  - サブルーチン（引数・戻り値）、スティック内蔵パッド、表示・スクショ・Discord 通知に対応しました。
-  - 保持・終了・連打、音声トーン検知（2 帯域・画像音声併用）、画像認識の複合操作・件数取得に対応しました。
-  - 経過時間、実行前設定ダイアログ、プログラムのタグ、動作確認用サンプル 11 種を追加しました。
-- BCON 通信方式を追加しました（詳細は [`docs/BCON_TRANSPORT.md`](docs/BCON_TRANSPORT.md) をご覧ください）。
-- キーコンフィグを修正し、テンキー数字をメイン行と区別して「テンキー0」〜「テンキー9」と表示するとともに、プロファイル別の保存に対応しました。
-- マクロ記録機能を追加し、ボタン操作を録画して Python コマンドとして保存・再実行できるようにしました。
-- BCON 設定画面を拡充し、BOOTSEL 再起動・RUMBLE 表示・baud 切替・プレイヤーランプ表示・取込の保存確認（「取込を保存しました。」）に対応しました。
-- 取込・BEACON の前提表示を追加し、有線接続中は拒否される旨を表示して「無線にする」での切替を案内するようにしました。
-- スクリプト配布の依存導入で、不足する依存は確認ダイアログで承認してから導入するようにしました。
+- Blockly エディタを拡充しました（サブルーチン、スティック内蔵パッド、表示・スクショ・Discord 通知、保持・終了・連打、音声トーン検知、画像認識の複合操作・件数取得、経過時間、実行前設定ダイアログ、タグ、サンプル 11 種）。
+- BCON 通信方式を追加しました（[docs/BCON_TRANSPORT.md](docs/BCON_TRANSPORT.md)）。
+- キーコンフィグでテンキー数字を区別し、プロファイル別保存に対応しました。
+- マクロ記録機能と、スクリプト配布時の不足依存承認ダイアログを追加しました。
+- BCON 設定画面を拡充しました（BOOTSEL 再起動、RUMBLE・プレイヤーランプ表示、baud 切替、取込保存確認、有線接続中の拒否案内）。
 
 ### ver4.0.0
 
-主な変更点は以下のとおりです（詳細は [`docs/V4_CHANGES.md`](docs/V4_CHANGES.md) をご覧ください）。
+詳細は [docs/V4_CHANGES.md](docs/V4_CHANGES.md) を参照してください。
 
-- 内部構造を大きく整理しました（[`pokecon/runtime/`](SerialController/pokecon/runtime)・[`pokecon/ui/`](SerialController/pokecon/ui)・[`pokecon/domain/serial/`](SerialController/pokecon/domain/serial)・[`pokecon/domain/transport/`](SerialController/pokecon/domain/transport) に分割し、[`Window.py`](SerialController/Window.py) は組立専用にしました）。
-- Blockly エディタ・音声対応・シリアルモニタ・スクリプトの zip 配布・表示フィルタを追加しました。
-- シリアル通信の堅牢化と Pico 連携（有線／無線）、並列起動、起動高速化を行いました。
-- 動作に Python 3.12 以降が必要になりました（当時は `3.12.10` 固定）。
-- 自作スクリプト（`Commands.*`）と `settings.ini` の形式はそのまま使えます。
-- 内部整理などの実装には AI によるコーディング補助を利用しています。
-
-<details>
-<summary>ver3.6.0 以前の変更履歴</summary>
+- 内部構造を `pokecon/runtime/`・`pokecon/ui/`・`pokecon/domain/serial/`・`pokecon/domain/transport/` に整理しました。
+- Blockly エディタ、音声対応、シリアルモニタ、スクリプト zip 配布、表示フィルタを追加しました。
+- シリアル通信の堅牢化、Pico 連携（有線／無線）、並列起動、起動高速化を行いました。
+- 動作要件を Python 3.12 以降（当時は `3.12.10` 固定）へ引き上げました。
 
 ### ver3.6.0
 
-- 開発基盤を整備しました（`task` + ruff + mypy、型付け、コード整理）。
-- GUI 非依存部を [`SerialController/pokecon/domain/`](SerialController/pokecon/domain) へ分離しました（既存の自作スクリプトはそのまま動きます）。
-- LINE 通知を削除しました（LINE Notify サービス終了のため。通知には Discord 連携をご利用ください）。
-- Pico ファーム連携に対応しました（当時は pico-wakeCon、現在の Pico 2 W ファームウェアは Switch-bcon です）。
-- 複数台の並列起動に対応しました（ランチャー / `--profile`）。
-- `requirements.txt` を廃止し、`uv` 管理に一本化しました。
+- 開発基盤を整備し（`task` / ruff / mypy）、GUI 非依存部を `SerialController/pokecon/domain/` へ分離しました。
+- LINE 通知を削除し Discord 連携へ移行、`requirements.txt` を廃止して `uv` に一本化しました。
+- 複数台の並列起動と Pico ファーム連携に対応しました。
 
-### 2025/3/29 ver3.1.0 公開
+### ver3.1.0（2025/03/29）
 
-- `uv` を利用したパッケージ管理方式を採用しました。
-- 不要なファイルを削除しました。
-- カメラからの映像取得を都度 `read` するのではなく、キューにある最新フレームを取得する方式に変更しました。
-- `loguru` を使ったロギングへ移行を進めました（移行途中）。
-- Discord 連携を追加しました（通知先の設定はメニューバーから行えます。使い方はサンプルスクリプトをご参照ください）。
-- ログ欄へのテキスト出力をキューを用いた方式に変更し、描画を若干高速化しました。
-- スクリプト実行中に例外が発生した際の出力を変更しました。
-- Python 3.12 以降が必要になりました（現在の環境構築・起動手順は上の [Installation](#installation) をご参照ください）。
+- `uv` によるパッケージ管理、最新フレーム取得キュー、Discord 連携、`loguru` 導入、キュー経由のログ描画、Python 3.12 移行を行いました。
 
-### ~ver3.0 の追加・変更点
+### ver3.0 以前
 
-- ログ機能を追加し、ボタン入力をメインウィンドウに表示するほか、各関数のログをコンソール画面への表示およびファイル出力を行うようにしました（一通りの確認は行っていますが、ボタン入力表示にはバグが残っている可能性があります）。
-- 画像認識時に該当部分を青枠で表示する機能を追加しました（`isContainTemplate` 関数に引数 `show_position=False` を渡すと非表示にできます）。
-- サンプルスクリプトを追加しました。
-  - `InputSwitchKeyboard.py`: Switch のソフトウェアキーボード自動入力サンプルコード
-  - `InputSerial.py`: シリアルコード入力の自動化サンプルコード
-  - `LoggingSample.py`: マクロプログラム中でのログ出力サンプルコード（`print` / `print2` / 警告・エラーの書き方 / `logger` の使い分け。詳細は [`docs/LOG_VIEW.md`](docs/LOG_VIEW.md) をご参照ください）
-
-### ~ver2.8 の追加・変更点
-
-- 当時は開発の都合により動作確認バージョンを Python 3.7.x としていました（現行版は Python 3.12 以降が必要です）。
-- FPS の設定および画面表示サイズの変更オプションを追加しました。
-- ログエリアがウィンドウサイズの変更に応じて横方向に伸縮するようにしました。
-- スティック周りの機能を追加しました。
-  - **スティックの傾きの強さの設定**: スティックの移動可能な範囲を単位円の内部として、傾き度合いを `0` 以上 `1` 以下で設定できるようにしました。たとえば `Direction(Stick.LEFT, θ, r)` は左スティックの座標が `x = r * cosθ`、`y = r * sinθ` となる入力を行います（`r = 1.0` が既定値のため、`Direction(Stick.LEFT, θ)` は `r = 1` として認識されます）。詳細は同梱のサンプルコードと Switch 本体の「スティックの補正」画面をご確認ください。
-  - **マウスでスティック操作機能**: マウスで直感的にスティック操作を行えるようにしました（操作円の半径は変更可能です。なお、タッチパネル対応モニタ使用時などの挙動は未確認です）。あわせて、`Ctrl+左クリック` がクリック点座標の表示に対応しました。
-- 画面キャプチャ機能を追加しました。
-  - キャプチャしている画面部分を `Ctrl+Shift+左クリック` しながらドラッグして範囲をキャプチャできるようにしました。保存できたか（保存した範囲と保存先）や失敗した旨は、画面下のログ欄に表示されます。
-- メニュー機能を追加しました。
-  - LINE 連携機能を追加しました（後に LINE Notify の 2025/3/31 サービス終了に伴い削除し、Discord 連携へ移行しました）。
-  - Pokémon Home 連携を追加しました（当時は今後仕様が大きく変わる場合があるとしていました。フォルム別の名前があるポケモンは第 7 世代までに対応しており、[`SerialController/db/poke_form_name.csv`](SerialController/db/poke_form_name.csv) に追記することで対応可能になります）。
-  - キーコンフィグを追加しました（主要なキーの割り当て設定に対応しました。これに伴い設定ファイルの書式を変更し、手動での書き換えに対応しています。複数キーを同時割り当てした場合の同時入力には非対応です。既定値に戻したい場合は設定ファイルを削除するか `Settings.py` を確認してください）。
-- ボタン入力関数表示機能を組み込みました（ver3.0 以降は独自の入力表示機能実装へ変更しています）。
-- その他 GUI のブラッシュアップおよびコードのリファクタリング（PEP8 準拠寄せ、スペース 4 つインデントへの統一、不要な `import` の整理など）を行いました。
+- ボタン入力・関数ログの画面表示とファイル出力、画像認識枠表示、サンプルスクリプト（ソフトウェアキーボード／シリアルコード／ログ出力）、FPS・表示サイズ変更、スティックの傾き強さ・マウス操作、範囲キャプチャ、キーコンフィグ、Pokémon HOME 連携（第 7 世代までのフォルム対応）を追加しました。
 
 </details>
 
-## リリースと開発
+## 関連リンク
 
-- [Poke-Controller Re: のリリース](https://github.com/Moi-poke/Poke-Controller-Re/releases)
-- [不具合・改善要望](https://github.com/Moi-poke/Poke-Controller-Re/issues)
+- [Poke-Controller Re: Wiki](https://github.com/Moi-poke/Poke-Controller-Re/wiki) / [リリース](https://github.com/Moi-poke/Poke-Controller-Re/releases) / [Issue](https://github.com/Moi-poke/Poke-Controller-Re/issues) / [Pull Requests](https://github.com/Moi-poke/Poke-Controller-Re/pulls)
 - [旧 Modified 版のリリース](https://github.com/Moi-poke/Poke-Controller-Modified/releases)
-- [本家 Poke-Controller の過去リリース](https://github.com/KawaSwitch/Poke-Controller/releases)
+- [本家 Poke-Controller Wiki](https://github.com/KawaSwitch/Poke-Controller/wiki) / [Q&A](https://github.com/KawaSwitch/Poke-Controller/wiki/Q&A) / [過去リリース](https://github.com/KawaSwitch/Poke-Controller/releases)
 
 ## 貢献
 
@@ -305,9 +249,8 @@ PC に接続したコントローラを Switch のコントローラとして使
 <!-- prettier-ignore-end -->
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
-このプロジェクトは [all-contributors](https://github.com/all-contributors/all-contributors) 仕様に準拠しています。どのような貢献も歓迎します！
+このプロジェクトは [all-contributors](https://github.com/all-contributors/all-contributors) 仕様に準拠しています。どのような貢献も歓迎します。
 
 ## ライセンス
 
-本プロジェクトは MIT ライセンスのもとで公開されています。
-詳細は [LICENSE](LICENSE) をご参照ください。
+本プロジェクトは MIT ライセンスのもとで公開されています。詳細は [LICENSE](LICENSE) を参照してください。

@@ -28,7 +28,7 @@ MANIFEST = {
     "author": "tester",
     "description": "blockly同梱の検証",
     "entry": "MyEntry.py",
-    "minAppVersion": "4.0.0",
+    "minAppVersion": "0.1.0",
     "templates": ["my-pack/a.png"],
 }
 

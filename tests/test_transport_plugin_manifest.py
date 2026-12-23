@@ -39,7 +39,7 @@ def _manifest(**overrides: object) -> dict[str, object]:
         "name": "test",
         "version": "1.0.0",
         "api_version": transports.API_VERSION,
-        "min_app_version": "4.0.0",
+        "min_app_version": "0.1.0",
     }
     base.update(overrides)
     return base

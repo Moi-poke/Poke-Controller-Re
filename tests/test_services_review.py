@@ -55,7 +55,7 @@ def test_uninstall_skips_traversal_rels(tmp_path: Path) -> None:
 
     app = tmp_path / "app"
     app.mkdir()
-    src = _make_pack_src(tmp_path / "v1", "1.0.0", "4.0.0")
+    src = _make_pack_src(tmp_path / "v1", "1.0.0", "0.1.0")
     out = tmp_path / "p.zip"
     pack_zip.create_pack(src, out)
     assert script_pack.install_zip(app, out).status == "installed"
@@ -82,7 +82,7 @@ def test_install_rolls_back_on_mid_copy_failure(tmp_path: Path) -> None:
 
     app = tmp_path / "app"
     app.mkdir()
-    src1 = _make_pack_src(tmp_path / "v1", "1.0.0", "4.0.0")
+    src1 = _make_pack_src(tmp_path / "v1", "1.0.0", "0.1.0")
     z1 = tmp_path / "p1.zip"
     pack_zip.create_pack(src1, z1)
     assert script_pack.install_zip(app, z1).status == "installed"
@@ -92,7 +92,7 @@ def test_install_rolls_back_on_mid_copy_failure(tmp_path: Path) -> None:
     tpl_dir = app / "Template" / "my-pack"
     shutil.rmtree(tpl_dir)
     tpl_dir.write_text("ふさぎ", encoding="utf-8")
-    src2 = _make_pack_src(tmp_path / "v2", "2.0.0", "4.0.0")
+    src2 = _make_pack_src(tmp_path / "v2", "2.0.0", "0.1.0")
     (src2 / "Commands" / "PythonCommands" / "MyPack.py").write_text(
         "new-entry", encoding="utf-8"
     )
@@ -474,7 +474,7 @@ def test_install_rejects_escape_rel(
         author="alice",
         description="sample",
         entry="../../../outside.txt",
-        minAppVersion="4.0.0",
+        minAppVersion="0.1.0",
         templates=[],
     )
     entry_rel = "Commands/PythonCommands/" + PurePosixPath(manifest.entry).as_posix()
