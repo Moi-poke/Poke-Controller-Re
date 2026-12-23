@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import random
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from os import path
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,15 @@ import cv2
 import numpy as np
 from loguru import logger
 from pokecon.domain.Camera import BASE_DIR, imwrite
+from pokecon.domain.preview_renderer import colorref_from_name
+from pokecon.domain.vision.crop import (
+    apply_bgr_range,
+    apply_binary_threshold,
+    normalize_crop,
+    parse_bgr_range,
+    parse_binary_threshold,
+    resolve_rect_colors,
+)
 from pokecon.domain.vision.template_cache import (
     _imread_or_raise,
 )
@@ -51,6 +61,7 @@ class VisionTemplateMatchingMixin:
         def _readTemplateWithRecovery(
             self, template_path: str, flags: int
         ) -> np.ndarray: ...
+        def _readImageOrArray(self, source: Any, flags: int) -> np.ndarray: ...
         def _readFrameOrRaise(self) -> np.ndarray: ...
         def _cropOrRaise(self, frame: np.ndarray, crop: Any) -> np.ndarray: ...
         def _checkThreshold(
@@ -60,10 +71,89 @@ class VisionTemplateMatchingMixin:
             self, src: np.ndarray, template: Any, mask: Any = None
         ) -> None: ...
         def _cropKey(self, crop: Any) -> Any: ...
-        def _templateMtime(self, template_path: str) -> int | None: ...
+        def _templateMtime(self, template_path: str) -> float: ...
+        def _templateReadArg(self, template_path: str | os.PathLike[str]) -> str: ...
+        def get_filespec(
+            self, filename: str | os.PathLike[str], mode: str = "t"
+        ) -> str: ...
         def _prepareSrc(
             self, crop: Any = None, use_gray: bool = True, retain: bool = False
         ) -> np.ndarray: ...
+
+    @staticmethod
+    def _describeImageSource(source: Any) -> str:
+        """show_value ログ出力用にパスまたは ndarray の表示名を返す。"""
+        if isinstance(source, np.ndarray):
+            return f"<ndarray shape={source.shape}>"
+        return str(source)
+
+    @staticmethod
+    def _toBgrCopy(image: np.ndarray) -> np.ndarray:
+        """デバッグ表示用に任意の Gray/BGR 画像を 3ch BGR コピーへ揃える。"""
+        if image.ndim == 2:
+            return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        return np.array(image, copy=True)
+
+    @staticmethod
+    def _bgrTupleFromColorName(
+        color: str, default: tuple[int, int, int]
+    ) -> tuple[int, int, int]:
+        """Tk 色名等を OpenCV BGR タプルへ変換する。"""
+        default_cref = (default[0] << 16) | (default[1] << 8) | default[2]
+        cref = colorref_from_name(color, default=default_cref)
+        return ((cref >> 16) & 0xFF, (cref >> 8) & 0xFF, cref & 0xFF)
+
+    def _showDebugImage(self, image: np.ndarray, title: str = "image") -> None:
+        """show_image=True 時のデバッグ画像を GUI へ表示する（ヘッドレス安全）。"""
+        gui = getattr(self, "gui", None)
+        popup_fn = getattr(gui, "popupImage", None) if gui is not None else None
+        if callable(popup_fn):
+            popup_fn(self._toBgrCopy(image), title=title)
+        else:
+            logger.info(f"GUI が無いため show_image({title!r}) の表示を省略しました。")
+
+    def _prepareMatchSource(
+        self,
+        norm_crop: list[int],
+        *,
+        use_gray: bool,
+        bgr_bounds: tuple[np.ndarray, np.ndarray] | None,
+        bin_params: tuple[float, float] | None,
+    ) -> np.ndarray:
+        """照合ソース画像を準備し、BGR 色抽出・二値化を適用する。"""
+        if bgr_bounds is not None:
+            raw_bgr = self._prepareSrc(norm_crop, use_gray=False)
+            src = apply_bgr_range(raw_bgr, bgr_bounds, as_gray=bool(use_gray))
+        elif bin_params is not None:
+            src = self._prepareSrc(norm_crop, use_gray=True)
+        else:
+            return self._prepareSrc(norm_crop, use_gray)
+        if bin_params is not None:
+            src = apply_binary_threshold(src, bin_params)
+        return src
+
+    def _prepareMatchTemplate(
+        self,
+        template_path: Any,
+        *,
+        use_gray: bool,
+        bgr_bounds: tuple[np.ndarray, np.ndarray] | None,
+        bin_params: tuple[float, float] | None,
+        crop_template: Any,
+        crop_fmt: Any,
+    ) -> np.ndarray:
+        """テンプレート画像（パスまたは ndarray）を読み込み、切り抜き・BGR 色抽出・二値化を適用する。"""
+        need_color = bgr_bounds is not None or (not use_gray and bin_params is None)
+        flags = cv2.IMREAD_COLOR if need_color else cv2.IMREAD_GRAYSCALE
+        template = self._readImageOrArray(template_path, flags)
+        norm_t_crop = normalize_crop(crop_template, crop_fmt)
+        if norm_t_crop:
+            template = self._cropOrRaise(template, norm_t_crop)
+        if bgr_bounds is not None:
+            template = apply_bgr_range(template, bgr_bounds, as_gray=bool(use_gray))
+        if bin_params is not None:
+            template = apply_binary_threshold(template, bin_params)
+        return template
 
     def isContainTemplate(
         self,
@@ -76,40 +166,103 @@ class VisionTemplateMatchingMixin:
         ms=2000,
         crop=None,
         mask_path=None,
+        crop_fmt="",
+        BGR_range=None,
+        threshold_binary=None,
+        crop_template=None,
+        color=None,
+        not_show_false=None,
+        use_gpu=False,
+        show_image=False,
     ):
         self._checkThreshold(threshold)
-        crop = crop or []
-        src = self._prepareSrc(crop, use_gray)
-
-        template = self._readTemplateWithRecovery(
-            template_path,
-            cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
+        norm_crop = normalize_crop(crop, crop_fmt)
+        bgr_bounds = parse_bgr_range(BGR_range)
+        bin_params = parse_binary_threshold(threshold_binary)
+        hit_color, miss_color = resolve_rect_colors(color)
+        only_true_rect = (
+            bool(show_only_true_rect)
+            if not_show_false is None
+            else bool(not_show_false)
         )
 
-        # mask用画像読み込み
+        # use_gpu=True かつ GPU 対応条件を満たすときのみ CUDA 経路を使う。
+        # CUDA 無効環境では CPU 経路へフォールバックしてスクリプトを落とさない。
+        if (
+            use_gpu
+            and use_gray
+            and mask_path is None
+            and bgr_bounds is None
+            and bin_params is None
+            and not crop_template
+        ):
+            if self._ensure_cuda():
+                return self.isContainTemplateGPU(
+                    template_path,
+                    threshold=threshold,
+                    use_gray=True,
+                    show_value=show_value,
+                    not_show_false=only_true_rect,
+                    show_position=show_position,
+                    show_only_true_rect=only_true_rect,
+                    ms=ms,
+                    crop_fmt="",
+                    crop=norm_crop,
+                    color=(hit_color, miss_color),
+                    show_image=show_image,
+                )
+            logger.warning(
+                "use_gpu=True が指定されましたが CUDA を利用できないため CPU で照合します。"
+            )
+
+        src = self._prepareMatchSource(
+            norm_crop,
+            use_gray=bool(use_gray),
+            bgr_bounds=bgr_bounds,
+            bin_params=bin_params,
+        )
+        template = self._prepareMatchTemplate(
+            template_path,
+            use_gray=bool(use_gray),
+            bgr_bounds=bgr_bounds,
+            bin_params=bin_params,
+            crop_template=crop_template,
+            crop_fmt=crop_fmt,
+        )
+
+        # mask用画像読み込み（パスまたは ndarray）
         if mask_path is None:
             mask = None
             method = cv2.TM_CCOEFF_NORMED
         else:
-            mask = self._readTemplateWithRecovery(mask_path, 0)
+            mask = self._readImageOrArray(mask_path, cv2.IMREAD_GRAYSCALE)
+            norm_t_crop = normalize_crop(crop_template, crop_fmt)
+            if norm_t_crop:
+                mask = self._cropOrRaise(mask, norm_t_crop)
             method = cv2.TM_CCORR_NORMED
 
         self._checkTemplate(src, template, mask)
         w, h = template.shape[1], template.shape[0]
 
-        res = cv2.matchTemplate(src, template, method, mask)
+        if mask is None:
+            res = cv2.matchTemplate(src, template, method)
+        else:
+            res = cv2.matchTemplate(src, template, method, mask=mask)
         # マスク併用の TM_CCORR_NORMED は分母0の領域で NaN を返しうる。
         # NaN が混じると minMaxLoc の結果が不定になるため潰しておく。
         res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
 
         if show_value:
-            print(template_path + " ZNCC value: " + str(max_val))
+            print(f"{self._describeImageSource(template_path)} ZNCC value: {max_val}")
+
+        if show_image:
+            self._showDebugImage(src, title="isContainTemplate")
 
         # crop したときは切り出した中の座標なので、画面全体の座標へ戻す。
         # 足さないと矩形が crop の左上ぶん左上へずれて描かれる。
-        dx = crop[0] if len(crop) == 4 else 0
-        dy = crop[1] if len(crop) == 4 else 0
+        dx = norm_crop[0] if len(norm_crop) == 4 else 0
+        dy = norm_crop[1] if len(norm_crop) == 4 else 0
         top_left = (max_loc[0] + dx, max_loc[1] + dy)
         bottom_right = (top_left[0] + w + 1, top_left[1] + h + 1)
         tag = str(time.perf_counter()) + str(random.random())
@@ -117,16 +270,116 @@ class VisionTemplateMatchingMixin:
             if self.gui is not None and show_position:
                 # self.gui.delete("ImageRecRect")
                 self.gui.ImgRect(
-                    *top_left, *bottom_right, outline="blue", tag=tag, ms=ms
+                    *top_left, *bottom_right, outline=hit_color, tag=tag, ms=ms
                 )
             return True
         else:
-            if self.gui is not None and show_position and not show_only_true_rect:
+            if self.gui is not None and show_position and not only_true_rect:
                 # self.gui.delete("ImageRecRect")
                 self.gui.ImgRect(
-                    *top_left, *bottom_right, outline="red", tag=tag, ms=ms
+                    *top_left, *bottom_right, outline=miss_color, tag=tag, ms=ms
                 )
             return False
+
+    def isContainedImage(
+        self,
+        image_path,
+        threshold=0.7,
+        use_gray=True,
+        show_value=False,
+        show_position=True,
+        show_only_true_rect=True,
+        ms=2000,
+        crop_fmt="",
+        crop=None,
+        mask_path=None,
+        BGR_range=None,
+        threshold_binary=None,
+        crop_template=None,
+        color=None,
+        not_show_false=None,
+        show_image=False,
+    ) -> bool:
+        """事前画像の中に現在のカメラ画像が含まれるかを判定する（ext 互換逆方向照合）.
+
+        - ``image_path``: 検索対象となる事前画像（ファイルパスまたは ``np.ndarray``）。
+          ``crop`` / ``crop_fmt`` はこちら（事前画像側）のトリミング範囲。
+        - カメラ画像がテンプレート側となる。``crop_template`` / ``crop_fmt`` は
+          カメラ画像側のトリミング範囲。
+        - ``show_image=True`` で事前画像（検出枠つき）を別窓デバッグ表示する。
+        """
+        self._checkThreshold(threshold)
+        norm_src_crop = normalize_crop(crop, crop_fmt)
+        norm_tmpl_crop = normalize_crop(crop_template, crop_fmt)
+        bgr_bounds = parse_bgr_range(BGR_range)
+        bin_params = parse_binary_threshold(threshold_binary)
+        hit_color, miss_color = resolve_rect_colors(color)
+        only_true_rect = (
+            bool(show_only_true_rect)
+            if not_show_false is None
+            else bool(not_show_false)
+        )
+        _ = ms  # シグネチャ互換のため受理
+
+        # 検索対象（事前画像）の前処理
+        src = self._prepareMatchTemplate(
+            image_path,
+            use_gray=bool(use_gray),
+            bgr_bounds=bgr_bounds,
+            bin_params=bin_params,
+            crop_template=norm_src_crop,
+            crop_fmt="",
+        )
+        # テンプレート（現在のカメラ画像）の前処理
+        template = self._prepareMatchSource(
+            norm_tmpl_crop,
+            use_gray=bool(use_gray),
+            bgr_bounds=bgr_bounds,
+            bin_params=bin_params,
+        )
+
+        if mask_path is None:
+            mask = None
+            method = cv2.TM_CCOEFF_NORMED
+        else:
+            mask = self._readImageOrArray(mask_path, cv2.IMREAD_GRAYSCALE)
+            if norm_tmpl_crop and (
+                mask.shape[0] > template.shape[0] or mask.shape[1] > template.shape[1]
+            ):
+                mask = self._cropOrRaise(mask, norm_tmpl_crop)
+            method = cv2.TM_CCORR_NORMED
+
+        self._checkTemplate(src, template, mask)
+        w, h = template.shape[1], template.shape[0]
+
+        if mask is None:
+            res = cv2.matchTemplate(src, template, method)
+        else:
+            res = cv2.matchTemplate(src, template, method, mask=mask)
+        res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        matched = bool(max_val >= threshold)
+
+        if show_value:
+            print(f"{self._describeImageSource(image_path)} ZNCC value: {max_val}")
+
+        if show_image:
+            debug_img = self._toBgrCopy(src)
+            if show_position and (matched or not only_true_rect):
+                rect_bgr = self._bgrTupleFromColorName(
+                    hit_color if matched else miss_color,
+                    default=(255, 0, 0) if matched else (0, 0, 255),
+                )
+                cv2.rectangle(
+                    debug_img,
+                    (int(max_loc[0]), int(max_loc[1])),
+                    (int(max_loc[0] + w), int(max_loc[1] + h)),
+                    rect_bgr,
+                    2,
+                )
+            self._showDebugImage(debug_img, title="isContainedImage")
+
+        return matched
 
     # 現在のスクリーンショットと指定した複数の画像のテンプレートマッチングを行います
     # 相関値が最も大きい値となった画像のインデックス、各画像のテンプレートマッチングの閾値、閾値判定結果を返します。
@@ -142,6 +395,14 @@ class VisionTemplateMatchingMixin:
         ms=2000,
         crop=None,
         break_on_hit=False,
+        crop_fmt="",
+        mask_path=None,
+        BGR_range=None,
+        threshold_binary=None,
+        crop_template=None,
+        color=None,
+        not_show_false=None,
+        show_image=False,
     ):
         """複数テンプレートのうち相関が最大のものを返す。
 
@@ -154,26 +415,82 @@ class VisionTemplateMatchingMixin:
         if not template_path_list:
             raise ValueError("template_path_list が空です。")
         self._checkThreshold(threshold)
+        norm_crop = normalize_crop(crop, crop_fmt)
+        bgr_bounds = parse_bgr_range(BGR_range)
+        bin_params = parse_binary_threshold(threshold_binary)
+        hit_color, miss_color = resolve_rect_colors(color)
+        only_true_rect = (
+            bool(show_only_true_rect)
+            if not_show_false is None
+            else bool(not_show_false)
+        )
 
-        crop = crop or []
-        src = self._prepareSrc(crop, use_gray)
+        # mask_path は単一（パスまたは ndarray）またはリスト/タプル指定に対応
+        mask_paths: list[Any]
+        if mask_path is None:
+            mask_paths = [None] * len(template_path_list)
+        elif isinstance(mask_path, np.ndarray):
+            mask_paths = [mask_path] * len(template_path_list)
+        elif isinstance(mask_path, (str, os.PathLike)):
+            mask_paths = [os.fspath(mask_path)] * len(template_path_list)
+        elif isinstance(mask_path, Sequence):
+            if len(mask_path) != len(template_path_list):
+                raise ValueError(
+                    "mask_path の件数が template_path_list と一致しません"
+                    f"（{len(mask_path)} != {len(template_path_list)}）。"
+                )
+            mask_paths = [
+                m if (m is None or isinstance(m, np.ndarray)) else os.fspath(m)
+                for m in mask_path
+            ]
+        else:
+            raise ValueError(
+                f"mask_path は文字列・ndarray またはシーケンスで指定してください: {mask_path!r}"
+            )
+
+        src = self._prepareMatchSource(
+            norm_crop,
+            use_gray=bool(use_gray),
+            bgr_bounds=bgr_bounds,
+            bin_params=bin_params,
+        )
+        if show_image:
+            self._showDebugImage(src, title="isContainTemplate_max")
         # crop したときは切り出した中の座標になるので、矩形を描く前に
         # 画面全体の座標へ戻す。足さないと crop の左上ぶんずれる。
-        dx = crop[0] if len(crop) == 4 else 0
-        dy = crop[1] if len(crop) == 4 else 0
+        dx = norm_crop[0] if len(norm_crop) == 4 else 0
+        dy = norm_crop[1] if len(norm_crop) == 4 else 0
 
         max_val_list = []
         judge_threshold_list = []
-        for template_path in template_path_list:
-            template = self._readTemplateWithRecovery(
+        for template_path, current_mask_path in zip(
+            template_path_list, mask_paths, strict=True
+        ):
+            template = self._prepareMatchTemplate(
                 template_path,
-                cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
+                use_gray=bool(use_gray),
+                bgr_bounds=bgr_bounds,
+                bin_params=bin_params,
+                crop_template=crop_template,
+                crop_fmt=crop_fmt,
             )
-            self._checkTemplate(src, template)
+            if current_mask_path is None:
+                mask = None
+                method = cv2.TM_CCOEFF_NORMED
+            else:
+                mask = self._readImageOrArray(current_mask_path, cv2.IMREAD_GRAYSCALE)
+                norm_t_crop = normalize_crop(crop_template, crop_fmt)
+                if norm_t_crop:
+                    mask = self._cropOrRaise(mask, norm_t_crop)
+                method = cv2.TM_CCORR_NORMED
+
+            self._checkTemplate(src, template, mask)
             w, h = template.shape[1], template.shape[0]
 
-            method = cv2.TM_CCOEFF_NORMED
-            res = cv2.matchTemplate(src, template, method)
+            if mask is None:
+                res = cv2.matchTemplate(src, template, method)
+            else:
+                res = cv2.matchTemplate(src, template, method, mask=mask)
             # 他の照合と同じく NaN を潰す。TM_CCOEFF_NORMED は分母に
             # 「テンプレートの平均からの偏差の二乗和」を持つため、真っ白・
             # 真っ黒など定数のテンプレートでは分母が 0 になり NaN が出る。
@@ -184,7 +501,9 @@ class VisionTemplateMatchingMixin:
             _, max_val, _, max_loc = cv2.minMaxLoc(res)
 
             if show_value:
-                print(template_path + " ZNCC value: " + str(max_val))
+                print(
+                    f"{self._describeImageSource(template_path)} ZNCC value: {max_val}"
+                )
 
             top_left = (max_loc[0] + dx, max_loc[1] + dy)
             bottom_right = (top_left[0] + w + 1, top_left[1] + h + 1)
@@ -196,13 +515,13 @@ class VisionTemplateMatchingMixin:
                 if self.gui is not None and show_position:
                     # self.gui.delete("ImageRecRect")
                     self.gui.ImgRect(
-                        *top_left, *bottom_right, outline="blue", tag=tag, ms=ms
+                        *top_left, *bottom_right, outline=hit_color, tag=tag, ms=ms
                     )
             else:
-                if self.gui is not None and show_position and not show_only_true_rect:
+                if self.gui is not None and show_position and not only_true_rect:
                     # self.gui.delete("ImageRecRect")
                     self.gui.ImgRect(
-                        *top_left, *bottom_right, outline="red", tag=tag, ms=ms
+                        *top_left, *bottom_right, outline=miss_color, tag=tag, ms=ms
                     )
 
             if break_on_hit and judge_threshold_list[-1]:
@@ -222,6 +541,13 @@ class VisionTemplateMatchingMixin:
         use_gray=True,
         show_value=False,
         not_show_false=True,
+        show_position=True,
+        show_only_true_rect=True,
+        ms=2000,
+        crop_fmt="",
+        crop=None,
+        color=None,
+        show_image=False,
     ):
         """CUDA を使ったテンプレートマッチング（グレースケール専用）。
 
@@ -230,8 +556,6 @@ class VisionTemplateMatchingMixin:
         非対応で、dtype を変えるだけでは解決しない手法側の制約のため、
         use_gray=False はここで断る。黙って誤った結果を返すより、
         「この関数では出来ない」と言い切って CPU 版へ誘導する。
-
-        not_show_false は本体で参照していない（互換のため残置）。
         """
         self._checkThreshold(threshold)
         if not use_gray:
@@ -240,13 +564,19 @@ class VisionTemplateMatchingMixin:
                 "カラーで照合する場合は isContainTemplate() を"
                 "使ってください。"
             )
+        norm_crop = normalize_crop(crop, crop_fmt)
+        hit_color, miss_color = resolve_rect_colors(color)
+        only_true_rect = bool(show_only_true_rect) and bool(not_show_false)
+
         if not self._ensure_cuda():
             raise RuntimeError(
                 "CUDA 対応の OpenCV が見つかりません。"
                 "isContainTemplate() を使ってください。"
             )
 
-        src = self._prepareSrc(None, use_gray)
+        src = self._prepareSrc(norm_crop, use_gray)
+        if show_image:
+            self._showDebugImage(src, title="isContainTemplateGPU")
 
         self.gsrc.upload(src)
 
@@ -255,11 +585,12 @@ class VisionTemplateMatchingMixin:
         # メッセージだけが出て、原因が crop なのか画像なのか分からない。
         # 検証には CPU 上のテンプレートが要るので、キャッシュと同じ
         # 読み方でもう一度読む（lru_cache が効くので実費は無い）。
-        template = self._readTemplateWithRecovery(
+        template = self._readImageOrArray(
             template_path,
             cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
         )
         self._checkTemplate(src, template)
+        w, h = template.shape[1], template.shape[0]
         gtmpl = self._cudaTemplate(template_path, use_gray)
 
         method = cv2.TM_CCOEFF_NORMED
@@ -272,9 +603,24 @@ class VisionTemplateMatchingMixin:
         _, max_val, _, max_loc = cv2.minMaxLoc(resultg)
 
         if show_value:
-            print(template_path + " ZNCC value: " + str(max_val))
+            print(f"{self._describeImageSource(template_path)} ZNCC value: {max_val}")
 
-        return bool(max_val >= threshold)
+        dx = norm_crop[0] if len(norm_crop) == 4 else 0
+        dy = norm_crop[1] if len(norm_crop) == 4 else 0
+        top_left = (max_loc[0] + dx, max_loc[1] + dy)
+        bottom_right = (top_left[0] + w + 1, top_left[1] + h + 1)
+        tag = str(time.perf_counter()) + str(random.random())
+        if max_val >= threshold:
+            if self.gui is not None and show_position:
+                self.gui.ImgRect(
+                    *top_left, *bottom_right, outline=hit_color, tag=tag, ms=ms
+                )
+            return True
+        if self.gui is not None and show_position and not only_true_rect:
+            self.gui.ImgRect(
+                *top_left, *bottom_right, outline=miss_color, tag=tag, ms=ms
+            )
+        return False
 
     # Get interframe difference binarized image
     # フレーム間差分により2値化された画像を取得
@@ -308,17 +654,20 @@ class VisionTemplateMatchingMixin:
         src = self._prepareSrc(crop, use_gray)
         seq = getattr(self, "_cached_seq", None)
 
-        tmpl_mtime = self._templateMtime(template_path)
-        mask_mtime = self._templateMtime(mask_path) if mask_path else 0
+        is_array_input = isinstance(template_path, np.ndarray) or isinstance(
+            mask_path, np.ndarray
+        )
         match_key = None
         cache: dict[Any, Any] | None = None
-        if seq is not None:
+        if seq is not None and not is_array_input:
+            tmpl_mtime = self._templateMtime(template_path)
+            mask_mtime = self._templateMtime(mask_path) if mask_path else 0
             match_key = (
                 seq,
                 self._cropKey(crop),
                 bool(use_gray),
-                str(template_path),
-                str(mask_path) if mask_path else "",
+                self._templateReadArg(template_path),
+                self._templateReadArg(mask_path) if mask_path else "",
                 float(tmpl_mtime or 0),
                 float(mask_mtime or 0),
             )
@@ -335,7 +684,7 @@ class VisionTemplateMatchingMixin:
                 center = (int(max_loc[0] + dx + w / 2), int(max_loc[1] + dy + h / 2))
                 return bool(max_val >= threshold), float(max_val), center
 
-        template = self._readTemplateWithRecovery(
+        template = self._readImageOrArray(
             template_path,
             cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
         )
@@ -343,17 +692,20 @@ class VisionTemplateMatchingMixin:
             mask = None
             method = cv2.TM_CCOEFF_NORMED
         else:
-            mask = self._readTemplateWithRecovery(mask_path, 0)
+            mask = self._readImageOrArray(mask_path, cv2.IMREAD_GRAYSCALE)
             method = cv2.TM_CCORR_NORMED
 
         self._checkTemplate(src, template, mask)
         h, w = template.shape[0], template.shape[1]
-        res = cv2.matchTemplate(src, template, method, mask)
+        if mask is None:
+            res = cv2.matchTemplate(src, template, method)
+        else:
+            res = cv2.matchTemplate(src, template, method, mask=mask)
         res = np.nan_to_num(res, nan=0.0, posinf=0.0, neginf=0.0)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
 
         if show_value:
-            print(f"{template_path} ZNCC value: {max_val}")
+            print(f"{self._describeImageSource(template_path)} ZNCC value: {max_val}")
 
         if match_key is not None and cache is not None:
             try:
@@ -516,12 +868,49 @@ class VisionTemplateMatchingMixin:
         missing = []
         for template_path in template_paths:
             try:
-                _imread_or_raise(template_path, flags)
+                _imread_or_raise(self._templateReadArg(template_path), flags)
             except FileNotFoundError:
                 missing.append(template_path)
         if missing:
             logger.warning(f"読み込めないテンプレート: {missing}")
         return missing
+
+    def saveCapture(
+        self,
+        filename: str | os.PathLike[str] | None = None,
+        crop_fmt: Any = "",
+        crop: Any = None,
+        mode: bool = True,
+    ) -> bool:
+        """現在のカメラ画面（任意で切り抜き）を Captures フォルダへ保存する（ext 互換）.
+
+        - ``filename=None`` / 空文字: 日時ベース ``YYYY-MM-DD_HH-MM-SS.png`` で保存。
+        - ``filename`` 指定時: 拡張子が無ければ ``.png`` を補完。
+          ``mode=True``（既定）は指定名そのまま、``mode=False`` は末尾に日時を付与して
+          上書きを避ける。
+        - 相対パスは ``Captures/`` 基準、絶対パスはそのまま使う（非 ASCII パス対応）。
+        """
+        norm_crop = normalize_crop(crop, crop_fmt)
+        frame = self._cropOrRaise(self._readFrameOrRaise(), norm_crop)
+
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        raw_name = "" if filename is None else str(os.fspath(filename)).strip()
+        if not raw_name:
+            target_name = f"{stamp}.png"
+        else:
+            stem, ext = path.splitext(raw_name)
+            ext = ext or ".png"
+            target_name = f"{stem}{ext}" if mode else f"{stem}_{stamp}{ext}"
+
+        filespec = self.get_filespec(target_name, mode="c")
+        parent = path.dirname(filespec)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if not imwrite(filespec, frame):
+            logger.warning(f"キャプチャを保存できませんでした: {filespec}")
+            return False
+        logger.info(f"Capture succeeded: {filespec}")
+        return True
 
     # -- 記録・複数検出・色 -------------------------------------------------
 

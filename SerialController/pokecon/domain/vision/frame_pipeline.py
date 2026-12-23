@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 import traceback
 from collections.abc import Callable
@@ -11,14 +12,18 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import cv2
 import numpy as np
 from loguru import logger
+from pokecon.domain.Camera import BASE_DIR, imread
 from pokecon.domain.recovery import (
     CameraUnavailableError,
     RecoveryAdvice,
+    TemplateImageError,
     retry_with_recovery,
 )
+from pokecon.domain.vision.crop import normalize_crop
 from pokecon.domain.vision.template_cache import (
     _get_template_filespec,
     _imread_or_raise,
+    _resolve_template_path,
     clear_template_cache,
 )
 
@@ -67,6 +72,8 @@ class VisionFramePipelineMixin:
         self._src_cache: dict[tuple[Any, ...], Any] = {}
         self._match_cache: dict[tuple[Any, ...], Any] = {}
         self._cached_seq: int | None = None
+        self._template_dir: str | None = None
+        self.template_path_name: str = _resolve_template_path()
         self._gemini_decision_client: GeminiDecisionClient | None = None
 
     def _ensure_cuda(self) -> bool:
@@ -100,9 +107,18 @@ class VisionFramePipelineMixin:
             self._cuda_matchers[key] = matcher
         return matcher
 
-    def _cudaTemplate(self, template_path: str, use_gray: bool) -> Any:
+    def _cudaTemplate(self, template_path: Any, use_gray: bool) -> Any:
         """テンプレートを GpuMat にしてキャッシュする（転送を1度だけにする）。"""
-        key = (template_path, bool(use_gray))
+        if isinstance(template_path, np.ndarray):
+            template = self._readImageOrArray(
+                template_path,
+                cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
+            )
+            gtmpl = cv2.cuda_GpuMat()  # type: ignore[attr-defined]
+            gtmpl.upload(template)
+            return gtmpl
+        resolved = self._templateReadArg(template_path)
+        key = (resolved, bool(use_gray))
         gtmpl = self._cuda_templates.get(key)
         if gtmpl is None:
             template = self._readTemplateWithRecovery(
@@ -189,10 +205,151 @@ class VisionFramePipelineMixin:
                         "回復ダイアログの後に再開できませんでした", exc_info=True
                     )
 
+    def _resolveBaseDir(self) -> str:
+        facade = sys.modules.get("pokecon.domain.CommandVision")
+        if facade is not None and hasattr(facade, "BASE_DIR"):
+            return str(facade.BASE_DIR)
+        return BASE_DIR
+
+    def _resolveCaptureDir(self) -> str:
+        return os.path.normpath(os.path.join(self._resolveBaseDir(), "Captures"))
+
+    def _resolveTemplatePath(self, template_path: str | os.PathLike[str]) -> str:
+        """テンプレートパスを実パスへ解決する（setTemplateDir を反映）。"""
+        raw = os.fspath(template_path)
+        if os.path.isabs(raw):
+            return os.path.normpath(raw)
+        custom_dir = getattr(self, "_template_dir", None)
+        if custom_dir:
+            return os.path.normpath(os.path.join(custom_dir, raw))
+        return _get_template_filespec(raw)
+
+    def _templateReadArg(self, template_path: str | os.PathLike[str]) -> str:
+        """_imread_or_raise へ渡すパス引数。setTemplateDir 設定時のみ絶対パス化する。"""
+        raw = os.fspath(template_path)
+        if getattr(self, "_template_dir", None):
+            return self._resolveTemplatePath(raw)
+        return raw
+
+    def setTemplateDir(self, path: str | os.PathLike[str] | None) -> str:
+        """テンプレート探索ディレクトリをインスタンス単位で切り替える（ext 互換）.
+
+        - ``None`` または空文字を渡すと既定の ``Template/`` へ戻す。
+        - 相対パスは既定の ``Template/`` を基準に解決し、絶対パスはそのまま使う。
+        """
+        if path is None or str(os.fspath(path)).strip() == "":
+            self._template_dir = None
+            resolved = _resolve_template_path()
+        else:
+            raw = os.fspath(path)
+            if os.path.isabs(raw):
+                resolved = os.path.normpath(raw)
+            else:
+                resolved = os.path.normpath(os.path.join(_resolve_template_path(), raw))
+            self._template_dir = resolved
+        self.template_path_name = resolved
+
+        # 同名相対ファイルで旧ディレクトリの照合結果・GPU テンプレートを返さないよう掃除する
+        cuda_templates = getattr(self, "_cuda_templates", None)
+        if isinstance(cuda_templates, dict):
+            cuda_templates.clear()
+        lock = getattr(self, "_vision_cache_lock", None)
+        if lock is not None:
+            with lock:
+                match_cache = getattr(self, "_match_cache", None)
+                if isinstance(match_cache, dict):
+                    match_cache.clear()
+        return resolved
+
+    def get_filespec(self, filename: str | os.PathLike[str], mode: str = "t") -> str:
+        """Template('t') または Captures('c') 基準の実ファイルパスを返す（ext 互換）."""
+        raw = os.fspath(filename)
+        mode_key = str(mode).strip().lower()
+        if mode_key not in ("t", "c"):
+            raise ValueError(
+                f"mode は 't'（Template）または 'c'（Captures）を指定してください: {mode!r}"
+            )
+        if os.path.isabs(raw):
+            return os.path.normpath(raw)
+        if mode_key == "t":
+            return self._resolveTemplatePath(raw)
+        return os.path.normpath(os.path.join(self._resolveCaptureDir(), raw))
+
+    def openImage(
+        self,
+        filename: str | os.PathLike[str],
+        mode: str = "t",
+        flags: int = cv2.IMREAD_COLOR,
+    ) -> np.ndarray:
+        """画像ファイルを非 ASCII パス対応で読み込んで返す（ext 互換）."""
+        filespec = self.get_filespec(filename, mode=mode)
+        facade = sys.modules.get("pokecon.domain.CommandVision")
+        reader = getattr(facade, "imread", imread) if facade is not None else imread
+        image: Any = reader(filespec, flags)
+        if image is None:
+            root = (
+                self._resolveTemplatePath("")
+                if str(mode).strip().lower() == "t"
+                else self._resolveCaptureDir()
+            )
+            if not os.path.isfile(filespec):
+                reason = "ファイルがありません"
+                hint = "Template または Captures 配下の相対パス、または実在する絶対パスを指定してください。"
+            else:
+                reason = "ファイルはありますが画像として読めません（破損・形式違い）"
+                hint = "別の画像ビューアで開けるか確かめてから再実行してください。"
+            raise TemplateImageError(
+                f"画像を読み込めませんでした（{reason}）: {filespec}"
+                f"（指定: {filename!r}, mode={mode!r}）",
+                hint=hint,
+                path=filespec,
+                root=root,
+                reason=reason,
+            )
+        return np.array(image, copy=True)
+
+    def getCameraImage(self, crop_fmt: Any = "", crop: Any = None) -> np.ndarray:
+        """最新のカメラフレーム（BGR）を取得し、必要なら切り抜いてコピーを返す（ext 互換）."""
+        norm_crop = normalize_crop(crop, crop_fmt)
+        frame = self._readFrameOrRaise()
+        cropped = self._cropOrRaise(frame, norm_crop)
+        return cropped.copy()
+
+    @staticmethod
+    def _coerceArrayImage(image: np.ndarray, flags: int) -> np.ndarray:
+        """直接渡された numpy.ndarray を要求チャンネル形式（Gray/BGR）のコピーへ揃える."""
+        if image.size == 0:
+            raise ValueError("画像データ（numpy.ndarray）が空です。")
+        if flags == cv2.IMREAD_GRAYSCALE:
+            if image.ndim == 2:
+                return np.array(image, copy=True)
+            if image.ndim == 3 and image.shape[2] == 3:
+                return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            if image.ndim == 3 and image.shape[2] == 4:
+                return cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
+            raise ValueError(
+                f"グレースケール変換できない画像形状です: shape={image.shape}"
+            )
+        # カラー（BGR 3ch）
+        if image.ndim == 3 and image.shape[2] == 3:
+            return np.array(image, copy=True)
+        if image.ndim == 3 and image.shape[2] == 4:
+            return cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+        if image.ndim == 2:
+            return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        raise ValueError(f"カラー変換できない画像形状です: shape={image.shape}")
+
+    def _readImageOrArray(self, source: Any, flags: int) -> np.ndarray:
+        """パス（str/PathLike）または numpy.ndarray から画像を読み込む（ext 互換）."""
+        if isinstance(source, np.ndarray):
+            return self._coerceArrayImage(source, flags)
+        return self._readTemplateWithRecovery(os.fspath(source), flags)
+
     def _readTemplateWithRecovery(self, template_path: str, flags: int) -> np.ndarray:
         """テンプレートを読む。失敗したら人が直してから同じ読みをやり直す。"""
+        read_arg = self._templateReadArg(template_path)
         return retry_with_recovery(
-            lambda: _imread_or_raise(template_path, flags),
+            lambda: _imread_or_raise(read_arg, flags),
             ask=self._askRecoveryMidOperation,
             sleep=self._recoverySleep,
         )
@@ -373,11 +530,10 @@ class VisionFramePipelineMixin:
             tls.gray_buf = buf
         return buf
 
-    @staticmethod
-    def _templateMtime(template_path: Any) -> float:
+    def _templateMtime(self, template_path: Any) -> float:
         """照合 cache 鍵用の mtime。取れなければ 0。"""
         try:
-            filespec = _get_template_filespec(str(template_path))
+            filespec = self._resolveTemplatePath(str(template_path))
             return float(os.path.getmtime(filespec))
         except Exception:
             return 0.0
