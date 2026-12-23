@@ -28,8 +28,13 @@ import tkinter.ttk as ttk
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from loguru import logger
 from pokecon.domain.log_model import LEVELS, LEVEL_MARKS, LogEntry, format_time
 from pokecon.ui.font_loader import resolve_log_font_family
+from pokecon.ui.log_console_win32 import (
+    GdiLogConsole,
+    is_win32_console_supported,
+)
 
 #: 欄に残す行数の既定。Text は行数に比例して重くなる（README!C63）。
 DEFAULT_MAX_LINES = 5000
@@ -88,7 +93,7 @@ class LogView(ttk.Frame):
         #: 行をクリックしたときに呼ぶ（引数は通し行番号）。下の欄で使う。
         self.on_activate = on_activate
         #: Text の1行目の通し行番号。先頭を捨てるたびに増える。
-        self._base = 1
+        self._tk_base = 1
         #: 直前の行（まとめる判定用）と、その繰り返し回数。
         self._last_key: tuple[str, str] | None = None
         self._last_count = 0
@@ -99,13 +104,14 @@ class LogView(ttk.Frame):
         #: スクロール通知（_on_yscroll）で覚えておく。
         self._following = True
         #: 下の欄の各行が指す、上の欄の通し行番号。
-        self.anchors: dict[int, int] = {}
+        self._tk_anchors: dict[int, int] = {}
         self._hits: list[str] = []
         self._hit_index = -1
         self._hit_pattern = ""
         self._hit_version = -1
         self._content_version = 0
         self._jump_after: str | None = None
+        self._console: GdiLogConsole | None = None
 
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
@@ -117,6 +123,47 @@ class LogView(ttk.Frame):
             family=fixed_family,
             size=DEFAULT_LOG_FONT_SIZE,
         )
+        self._wrap_enabled = bool(wrap)
+        self._empty_visible: bool | None = None
+
+        if is_win32_console_supported():
+            try:
+                self._console = GdiLogConsole(
+                    self,
+                    font_family=fixed_family,
+                    font_size=DEFAULT_LOG_FONT_SIZE,
+                    max_lines=max_lines,
+                    empty_hint=empty_hint,
+                    show_time=show_time,
+                    wrap=wrap,
+                    group_similar=group_similar,
+                    on_activate=on_activate,
+                    on_yscroll=self._on_yscroll,
+                    on_xscroll=self._on_xscroll,
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"Win32 仮想コンソール作成に失敗したため tk.Text へ戻ります: {exc!r}"
+                )
+                self._console = None
+
+        if self._console is not None:
+            self.text: Any = self._console.host
+            self.vbar = ttk.Scrollbar(
+                self, orient="vertical", command=self._console.yview
+            )
+            self.hbar = ttk.Scrollbar(
+                self, orient="horizontal", command=self._console.xview
+            )
+            self.text.grid(row=0, column=0, sticky="nsew")
+            self.vbar.grid(row=0, column=1, sticky="ns")
+            # 子 HWND の上に Tk Label を重ねないよう、空表示は GdiLogConsole 側で描く。
+            self.new_button = ttk.Button(self, command=self.scroll_to_end)
+            self.empty_label = ttk.Label(self, text=empty_hint)
+            self.set_wrap(wrap)
+            self.set_show_time(show_time)
+            return
+
         self.text = tk.Text(
             self,
             wrap="word",
@@ -168,11 +215,40 @@ class LogView(ttk.Frame):
         self.text.bind("<ButtonRelease-1>", self._on_click, add="+")
         # タブを開いた・欄の高さが変わった直後も、追従中なら末尾を見せる。
         self.text.bind("<Configure>", self._on_resize, add="+")
-        self._empty_visible: bool | None = None
         self._update_empty()
 
+    @property
+    def _base(self) -> int:
+        if self._console is not None:
+            return self._console._base
+        return self._tk_base
+
+    @_base.setter
+    def _base(self, value: int) -> None:
+        if self._console is not None:
+            self._console._base = value
+        else:
+            self._tk_base = value
+
+    @property
+    def anchors(self) -> dict[int, int]:
+        if self._console is not None:
+            return self._console._anchors
+        return self._tk_anchors
+
+    @property
+    def using_win32_console(self) -> bool:
+        """Win32 GDI 仮想コンソールバックエンドで動いているか。"""
+        return self._console is not None
+
+    def _on_xscroll(self, first: float | str, last: float | str) -> None:
+        self.hbar.set(first, last)
+
     def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
-        """テーマパレットを Text 本体・水準タグ・空表示ラベルへ反映する。"""
+        """テーマパレットを本体・水準タグ・空表示ラベルへ反映する。"""
+        if self._console is not None:
+            self._console.apply_theme(palette)
+            return
         try:
             self.text.configure(
                 background=palette["log_bg"],
@@ -230,27 +306,39 @@ class LogView(ttk.Frame):
 
     def at_bottom(self) -> bool:
         """末尾を見ているか（＝新しい行に追従するか）。"""
+        if self._console is not None:
+            return self._console._following
         return self._following
 
     def line_count(self) -> int:
         """中身の行数（末尾の空行は数えない）。"""
+        if self._console is not None:
+            return self._console.line_count()
         return int(self.text.index("end-1c").split(".")[0]) - 1
 
     def abs_of(self, line: int) -> int:
+        if self._console is not None:
+            return self._console.abs_of(line)
         return self._base + line - 1
 
     def line_of(self, abs_line: int) -> int | None:
         """通し行番号を今の行番号へ。捨てた・消した行なら None。"""
+        if self._console is not None:
+            return self._console.line_of(abs_line)
         line = abs_line - self._base + 1
         if line < 1 or line > self.line_count():
             return None
         return line
 
     def line_at(self, x: int, y: int) -> int:
+        if self._console is not None:
+            return self._console.line_at(x, y)
         return int(self.text.index(f"@{x},{y}").split(".")[0])
 
     def line_text(self, line: int) -> str:
         """1行の本文（時刻・記号・回数を除いた、写して使う形）。"""
+        if self._console is not None:
+            return self._console.line_text(line)
         start, end = f"{line}.0", f"{line}.0 lineend"
         parts: list[str] = []
         # 時刻・記号・回数の tag が付いた部分を飛ばす。dump は tag の
@@ -266,6 +354,8 @@ class LogView(ttk.Frame):
         return "".join(parts).rstrip("\n")
 
     def all_text(self) -> str:
+        if self._console is not None:
+            return self._console.all_text()
         return self.text.get("1.0", "end-1c")
 
     def is_empty(self) -> bool:
@@ -275,7 +365,11 @@ class LogView(ttk.Frame):
 
     def set_wrap(self, wrap: bool) -> None:
         """折り返す/折り返さない。折り返さないときだけ横バーを出す。"""
-        self.text.configure(wrap="word" if wrap else "none")
+        self._wrap_enabled = bool(wrap)
+        if self._console is not None:
+            self._console.set_wrap(wrap)
+        else:
+            self.text.configure(wrap="word" if wrap else "none")
         if wrap:
             self.hbar.grid_remove()
         else:
@@ -283,12 +377,16 @@ class LogView(ttk.Frame):
 
     def set_show_time(self, show: bool) -> None:
         self.show_time = show
+        if self._console is not None:
+            self._console.set_show_time(show)
+            self._content_version += 1
+            return
         self._update_hanging_indent()
         # 表示するときは elide を「未指定」に戻す。False を明示すると、
         # 優先度の高い ts が水準 tag の elide=True に勝ち、絞り込みで
         # 隠した行の時刻だけが残ってしまう。
         # 型スタブは bool しか受けないが、Tk は "" を「未指定」として扱う。
-        self.text.tag_configure("ts", elide="" if show else True)  # type: ignore[arg-type]
+        self.text.tag_configure("ts", elide="" if show else True)
         self._content_version += 1
 
     @property
@@ -300,6 +398,9 @@ class LogView(ttk.Frame):
         """ログ本文フォントサイズを範囲内で更新し、ぶら下げ幅も揃え直す。"""
         clamped = max(MIN_LOG_FONT_SIZE, min(MAX_LOG_FONT_SIZE, int(size)))
         self._log_font.configure(size=clamped)
+        if self._console is not None:
+            self._console.set_font_size(clamped)
+            return clamped
         self._update_hanging_indent()
         return clamped
 
@@ -318,15 +419,21 @@ class LogView(ttk.Frame):
 
     def set_hidden_levels(self, hidden: set[str]) -> None:
         """指定の水準の行を隠す。中身は残すので戻せば元どおり。"""
+        if self._console is not None:
+            self._console.set_hidden_levels(hidden)
+            self._content_version += 1
+            return
         for level in LEVELS:
             # 型スタブは bool しか受けないが、Tk は "" を「未指定」として扱う。
             self.text.tag_configure(
                 level_tag(level),
-                elide=True if level in hidden else "",  # type: ignore[arg-type]
+                elide=True if level in hidden else "",
             )
         self._content_version += 1
 
     def is_line_hidden(self, line: int) -> bool:
+        if self._console is not None:
+            return self._console.is_line_hidden(line)
         for tag in self.text.tag_names(f"{line}.0 lineend"):
             if tag.startswith("lv_") and self.text.tag_cget(tag, "elide") in (
                 "1",
@@ -347,6 +454,15 @@ class LogView(ttk.Frame):
         """
         if not entries:
             return []
+        if self._console is not None:
+            win_abs_lines, added, bumped = self._console.append(
+                entries, anchors=anchors
+            )
+            if not self._console._following and (added or bumped):
+                self.new_count += added
+                self._show_new_button()
+            self._content_version += 1
+            return win_abs_lines
         text = self.text
         follow = self.at_bottom()
         next_line = self.line_count() + 1
@@ -451,6 +567,12 @@ class LogView(ttk.Frame):
 
     def clear(self) -> None:
         """中身を消す。通し行番号は続きから振る（古い番地が別の行を指さない）。"""
+        if self._console is not None:
+            self._console.clear()
+            self._content_version += 1
+            self.new_count = 0
+            self._hide_new_button()
+            return
         self._base += self.line_count()
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
@@ -484,6 +606,12 @@ class LogView(ttk.Frame):
             self.text.see("end")
 
     def scroll_to_end(self) -> None:
+        if self._console is not None:
+            self._console.scroll_to_end()
+            self._following = True
+            self.new_count = 0
+            self._hide_new_button()
+            return
         self.text.see("end")
         self._following = True
         self.new_count = 0
@@ -493,13 +621,22 @@ class LogView(ttk.Frame):
         if self.new_count <= 0:
             return
         self.new_button.configure(text=f"↓ 新着 {self.new_count} 行")
-        self.new_button.place(relx=1.0, rely=1.0, x=-22, y=-8, anchor="se")
-        self.new_button.lift()
+        if self._console is not None:
+            # Win32 子 HWND の上に place すると Z オーダーで隠れるため下部行に出す。
+            self.new_button.grid(row=2, column=0, columnspan=2, sticky="ew")
+        else:
+            self.new_button.place(relx=1.0, rely=1.0, x=-22, y=-8, anchor="se")
+            self.new_button.lift()
 
     def _hide_new_button(self) -> None:
-        self.new_button.place_forget()
+        if self._console is not None:
+            self.new_button.grid_remove()
+        else:
+            self.new_button.place_forget()
 
     def _update_empty(self, *, empty: bool | None = None) -> None:
+        if self._console is not None:
+            return
         is_empty = self.is_empty() if empty is None else empty
         should_show = bool(is_empty and str(self.empty_label.cget("text")))
         if should_show == self._empty_visible:
@@ -511,6 +648,9 @@ class LogView(ttk.Frame):
             self.empty_label.place_forget()
 
     def set_empty_hint(self, hint: str) -> None:
+        if self._console is not None:
+            self._console.set_empty_hint(hint)
+            return
         self.empty_label.configure(text=hint)
         self._update_empty()
 
@@ -518,6 +658,16 @@ class LogView(ttk.Frame):
 
     def jump_to_line(self, line: int) -> None:
         """その行を見える位置へ出し、しばらく目印を付ける。"""
+        if self._console is not None:
+            self._console.set_jump_line(line)
+            self._console.scroll_to_line(line)
+            if self._jump_after is not None:
+                try:
+                    self.after_cancel(self._jump_after)
+                except (tk.TclError, ValueError):
+                    pass
+            self._jump_after = self.after(2500, self._clear_jump)
+            return
         text = self.text
         text.tag_remove("jump", "1.0", "end")
         text.tag_add("jump", f"{line}.0", f"{line}.0 lineend +1c")
@@ -533,6 +683,9 @@ class LogView(ttk.Frame):
 
     def _clear_jump(self) -> None:
         self._jump_after = None
+        if self._console is not None:
+            self._console.set_jump_line(None)
+            return
         try:
             self.text.tag_remove("jump", "1.0", "end")
         except tk.TclError:
@@ -540,6 +693,12 @@ class LogView(ttk.Frame):
 
     def next_tagged(self, tag: str) -> int | None:
         """次（末尾まで行ったら先頭から）の tag 付きの行へ飛ぶ。行番号を返す。"""
+        if self._console is not None:
+            line = self._console.next_tagged(tag)
+            if line is None:
+                return None
+            self.jump_to_line(line)
+            return line
         text = self.text
         start = text.index("jump.last") if text.tag_ranges("jump") else None
         if start is None:
@@ -569,9 +728,10 @@ class LogView(ttk.Frame):
     def find(self, pattern: str, backwards: bool = False) -> tuple[int, int]:
         """一致を全部塗り、次（前）の一致へ移る。(何件目, 全件) を返す。
 
-        隠れている行（絞り込み・時刻）は Text.search が既定で飛ばすので、
-        数えるのは見えている一致だけになる。
+        隠れている行（絞り込み・時刻）は飛ばすので、数えるのは見えている一致だけになる。
         """
+        if self._console is not None:
+            return self._console.find(pattern, backwards)
         text = self.text
         if not pattern:
             self.clear_find()
@@ -639,6 +799,9 @@ class LogView(ttk.Frame):
         return pick + 1, len(self._hits)
 
     def clear_find(self) -> None:
+        if self._console is not None:
+            self._console.clear_find()
+            return
         self.text.tag_remove("hit", "1.0", "end")
         self.text.tag_remove("hit_cur", "1.0", "end")
         self._hits = []
