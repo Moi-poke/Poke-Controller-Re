@@ -1306,9 +1306,8 @@ class CameraPanel:
             return
         layout = self._current_preview_layout()
         width, height = layout.request_size
-        preview.setShowsize(height, width)
         if getattr(self, "_clean_chrome", False):
-            # クリーンルーム時は常に暗色枠いっぱいに展開または中央配置し、左上寄せ余白を出さない
+            # sticky を先に決めてから setShowsize し、fit 時の実寸受け皿を縮めない
             self.camera_lf.rowconfigure(2, weight=1)
             self.camera_lf.columnconfigure(0, weight=1)
             preview.grid_configure(
@@ -1319,7 +1318,9 @@ class CameraPanel:
                 padx=0,
                 pady=0,
             )
+            preview.setShowsize(height, width)
             return
+        preview.setShowsize(height, width)
         if layout.stretch:
             preview.grid_configure(sticky="nsew")
             self.camera_lf.rowconfigure(2, weight=1)

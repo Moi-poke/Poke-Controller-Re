@@ -988,7 +988,14 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         self.show_height = int(show_height)
         self.show_size = (self.show_width, self.show_height)
         self.config(width=self.show_width, height=self.show_height)
-        self._viewport = (self.show_width, self.show_height)
+        # fit（stretch=nsew）時は要求最小サイズで実寸の受け皿を縮めない。
+        actual_w = int(self.winfo_width())
+        actual_h = int(self.winfo_height())
+        sticky = str(self.grid_info().get("sticky", ""))
+        if actual_w > 1 and actual_h > 1 and set(sticky) >= {"n", "s", "e", "w"}:
+            self._viewport = (actual_w, actual_h)
+        else:
+            self._viewport = (self.show_width, self.show_height)
         self._surface.resize(self._viewport)
         pump = getattr(self, "_pump", None)
         if pump is not None:

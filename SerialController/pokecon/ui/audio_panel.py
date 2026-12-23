@@ -197,11 +197,11 @@ class AudioPanel:
                 x0, 1, x0 + 5, 11, fill="#CBD5E1", outline=""
             )
             self._meter_bars.append(bar_id)
-        ttk.Label(measure, textvariable=self.audio_level, width=6).grid(
+        ttk.Label(measure, textvariable=self.audio_level, width=5).grid(
             row=0, column=1, sticky="e"
         )
-        ttk.Label(measure, textvariable=self.audio_latency).grid(
-            row=0, column=2, sticky="e", padx=(6, 0)
+        ttk.Label(self.audio_lf, textvariable=self.audio_latency).grid(
+            row=9, column=0, sticky="e", pady=(2, 0)
         )
         self._audio_tab_fit = TabFit(
             tab_audio, self.audio_lf, viewport, min_height=min_height

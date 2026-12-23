@@ -36,10 +36,12 @@ class HeaderBar(tk.Frame):
             parent,
             bg=pal["bg_card"],
             height=40,
-            highlightthickness=1,
-            highlightbackground=pal["border"],
+            bd=0,
+            highlightthickness=0,
         )
         self.pack_propagate(False)
+        self._bottom_div = tk.Frame(self, bg=pal["border"], height=1)
+        self._bottom_div.pack(fill="x", side="bottom")
         self._pal = pal
         self._profile_name = profile_name or "既定"
         self._profile_color = profile_color or pal["accent"]
@@ -245,7 +247,8 @@ class HeaderBar(tk.Frame):
 
     def apply_theme(self, pal: dict[str, str]) -> None:
         self._pal = pal
-        self.configure(bg=pal["bg_card"], highlightbackground=pal["border"])
+        self.configure(bg=pal["bg_card"])
+        self._bottom_div.configure(bg=pal["border"])
         for f in (self._left, self._mid, self._right):
             f.configure(bg=pal["bg_card"])
         self.profile_pill.configure(
@@ -281,10 +284,12 @@ class StatusBar(tk.Frame):
             parent,
             bg=pal["bg_card"],
             height=26,
-            highlightthickness=1,
-            highlightbackground=pal["border"],
+            bd=0,
+            highlightthickness=0,
         )
         self.pack_propagate(False)
+        self._top_div = tk.Frame(self, bg=pal["border"], height=1)
+        self._top_div.pack(fill="x", side="top")
         self._pal = pal
         self._seps: list[tk.Label] = []
 
@@ -349,7 +354,8 @@ class StatusBar(tk.Frame):
 
     def apply_theme(self, pal: dict[str, str]) -> None:
         self._pal = pal
-        self.configure(bg=pal["bg_card"], highlightbackground=pal["border"])
+        self.configure(bg=pal["bg_card"])
+        self._top_div.configure(bg=pal["border"])
         for lbl in (
             self.sb_run,
             self.sb_conn,

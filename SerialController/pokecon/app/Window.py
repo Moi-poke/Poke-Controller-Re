@@ -541,6 +541,15 @@ class PokeControllerApp:
         self.root.bind("<Control-Shift-M>", lambda _e: self.toggle_compact_mode())
         self.root.bind("<Control-Shift-m>", lambda _e: self.toggle_compact_mode())
         self.root.bind("<Configure>", self._on_shell_configure, add="+")
+        # プレビュー初期モードを実設定へ同期（既定は fit = 自動 (16:9)）
+        cur_mode = str(self.camera_panel.show_mode.get() or "fit")
+        if cur_mode == "fixed":
+            cur_sz = str(self.camera_panel.show_size.get() or "640x360").replace(
+                "x", "×"
+            )
+            self.preview_card.size_var.set(cur_sz)
+        else:
+            self.preview_card.size_var.set("自動 (16:9)")
         self.layout_panel._apply_layout()
         self._apply_content_minsize()
         self.root.geometry("1280x760")
@@ -902,7 +911,7 @@ class PokeControllerApp:
 
     def _on_preview_size_selected(self, label: str) -> None:
         if label.startswith("自動"):
-            self.camera_panel.applyDisplaySettings(mode="auto")
+            self.camera_panel.applyDisplaySettings(mode="fit")
         else:
             size = label.replace("×", "x")
             self.camera_panel.applyDisplaySettings(mode="fixed", size=size)
