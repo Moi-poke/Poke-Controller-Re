@@ -139,6 +139,9 @@ def build_state_group(self: Any, col_info: Any) -> None:
         height=16,
         highlightthickness=0,
     )
+    from pokecon.ui.shell.widgets import register_role
+
+    register_role(self._lamp_canvas, "card_bg")
     self._lamp_canvas.grid(row=1, column=1, sticky=tk.W, padx=2, pady=2)
     self._lamp_items = []
     for index in range(4):

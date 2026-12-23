@@ -24,6 +24,7 @@ from collections.abc import Callable
 from tkinter import font as tkfont, ttk
 from typing import Any
 
+from loguru import logger
 from pokecon.domain.controller_preview import PreviewControls, controls_from_pad
 from pokecon.runtime import imu_service
 from pokecon.runtime.imu_service import (
@@ -1138,6 +1139,7 @@ class ImuPanel:
             preview.start()
         except Exception as exc:
             preview.close()
+            logger.warning(f"3Dプレビューを開けません: {exc!r}")
             self._queue.put(("log", f"3Dプレビューを開けません: {exc!r}"))
             return
         self._motion_preview = preview
@@ -1489,6 +1491,7 @@ class ImuPanel:
                 error = preview.last_error
                 preview.close()
                 if error:
+                    logger.warning(f"3Dプレビューを停止しました: {error}")
                     self._log(f"3Dプレビューを停止しました: {error}")
             while True:
                 try:
@@ -1503,6 +1506,7 @@ class ImuPanel:
                 elif kind == "preview_error":
                     preview, exc = payload
                     preview.close()
+                    logger.warning(f"3Dプレビューを停止しました: {exc!r}")
                     self._log(f"3Dプレビューを停止しました: {exc!r}")
                 elif kind == "mouse_capture":
                     capture, enabled, reason = payload

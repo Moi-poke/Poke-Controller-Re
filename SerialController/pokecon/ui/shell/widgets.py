@@ -16,8 +16,18 @@ from pokecon.ui.shell.tokens import FONT_UI, FONT_UI_BOLD, FONT_UI_SM
 
 # 動的属性代入と type: ignore を避けるため、ウィジェットの役割は WeakKeyDictionary で管理する。
 _ROLES: WeakKeyDictionary[tk.Misc, str] = WeakKeyDictionary()
+_CARD_BODIES: WeakKeyDictionary[tk.Misc, bool] = WeakKeyDictionary()
 _VARIANTS: WeakKeyDictionary[tk.Button, str] = WeakKeyDictionary()
 _CHECK_KEYS: WeakKeyDictionary[tk.Checkbutton, tuple[str, str]] = WeakKeyDictionary()
+
+# カード本文（bg_card）内の既定 ttk 部品を白抜き（bg_panel）にしない対応表。
+_CARD_TTK_MAP: dict[str, tuple[str, str]] = {
+    "TFrame": ("TFrame", "Card.TFrame"),
+    "TLabel": ("TLabel", "Card.TLabel"),
+    "TCheckbutton": ("TCheckbutton", "Card.TCheckbutton"),
+    "TRadiobutton": ("TRadiobutton", "Card.TRadiobutton"),
+    "TScale": ("Horizontal.TScale", "Card.Horizontal.TScale"),
+}
 
 
 def register_role(widget: tk.Misc, role: str) -> None:
@@ -199,6 +209,7 @@ def mk_card(
     body = tk.Frame(outer, bg=pal["bg_card"])
     body.pack(fill="x", padx=10, pady=(0, 8))
     register_role(body, "card_bg")
+    _CARD_BODIES[body] = True
     return outer, body
 
 
@@ -281,15 +292,47 @@ def _apply_role_style(w: tk.Misc, role: str, pal: dict[str, str]) -> None:
         cfg = {"bg": pal["bg_inset"], "fg": pal["text_muted"]}
     elif role == "list_wrap":
         cfg = {"bg": pal["bg_input"], "highlightbackground": pal["border"]}
-    if cfg is not None and isinstance(w, (tk.Frame, tk.Label)):
-        w.configure(**cfg)
+    elif role == "danger_banner":
+        cfg = {
+            "bg": pal["danger_bg"],
+            "fg": pal["danger_fg"],
+            "highlightbackground": pal["danger"],
+        }
+    if cfg is not None:
+        if isinstance(w, (tk.Frame, tk.Label)):
+            w.configure(**cfg)
+        elif isinstance(w, tk.Canvas) and "bg" in cfg:
+            w.configure(bg=cfg["bg"])
+
+
+def _apply_card_ttk_style(w: tk.Misc) -> None:
+    """カード本文内の既定 ttk スタイルだけを Card.* へ揃える。"""
+    try:
+        cls = w.winfo_class()
+    except tk.TclError:
+        return
+    mapping = _CARD_TTK_MAP.get(cls)
+    if mapping is None:
+        return
+    default_name, card_style = mapping
+    try:
+        current = str(w.cget("style"))
+        if current in ("", default_name):
+            w.configure(style=card_style)  # type: ignore[call-arg]
+    except tk.TclError:
+        pass
 
 
 def retheme_tree(root_widget: tk.Misc, pal: dict[str, str]) -> None:
     """登録済みの役割・バリアント情報に従ってウィジェット群を再配色する。"""
-    stack: list[tk.Misc] = [root_widget]
+    stack: list[tuple[tk.Misc, bool]] = [(root_widget, root_widget in _CARD_BODIES)]
     while stack:
-        w = stack.pop()
+        w, in_card = stack.pop()
+        role = _ROLES.get(w)
+        if w in _CARD_BODIES:
+            in_card = True
+        elif role in ("panel_bg", "inset", "inset_bg"):
+            in_card = False
         try:
             if isinstance(w, tk.Button) and w in _VARIANTS:
                 apply_btn_variant(w, pal, _VARIANTS[w])
@@ -302,12 +345,15 @@ def retheme_tree(root_widget: tk.Misc, pal: dict[str, str]) -> None:
                     activebackground=pal[bg_k],
                     activeforeground=pal["text_primary"],
                 )
-            elif w in _ROLES:
-                _apply_role_style(w, _ROLES[w], pal)
+            elif role is not None:
+                _apply_role_style(w, role, pal)
+            elif in_card:
+                _apply_card_ttk_style(w)
         except tk.TclError:
             pass
         try:
-            stack.extend(w.winfo_children())
+            for child in w.winfo_children():
+                stack.append((child, in_card))
         except tk.TclError:
             pass
 
@@ -321,6 +367,7 @@ class ScrollableFrame(tk.Frame):
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
         self._pal = pal
+        self._sync_vbar_pending = False
 
         self.canvas = tk.Canvas(
             self,
@@ -360,11 +407,17 @@ class ScrollableFrame(tk.Frame):
         elif self.vbar.winfo_ismapped():
             self.vbar.grid_remove()
 
+    def _schedule_sync_vbar(self) -> None:
+        if not self._sync_vbar_pending:
+            self._sync_vbar_pending = True
+            self.after_idle(self._sync_vbar)
+
     def _on_body_configure(self, _event: Any) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-        self.after_idle(self._sync_vbar)
+        self._schedule_sync_vbar()
 
     def _sync_vbar(self) -> None:
+        self._sync_vbar_pending = False
         try:
             first, last = self.canvas.yview()
             self._on_yscroll(str(first), str(last))
@@ -374,7 +427,7 @@ class ScrollableFrame(tk.Frame):
     def _on_canvas_configure(self, event: Any) -> None:
         if event.width > 1:
             self.canvas.itemconfigure(self._win_id, width=event.width)
-        self.after_idle(self._sync_vbar)
+        self._schedule_sync_vbar()
 
     def _on_mousewheel(self, event: Any) -> None:
         if self.canvas.bbox("all") is None:

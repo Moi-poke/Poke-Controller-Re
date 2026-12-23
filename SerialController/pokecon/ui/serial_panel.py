@@ -268,12 +268,6 @@ class SerialPanel:
         # 1 列で「状態 → 主要操作 → 詳細」の順に並べる。項目名は入力欄の
         # 上へ置く（左に並べると視線移動が長く、狭い幅で入力欄が痩せる。
         # Penzo 2006 の視線計測 / デジタル庁デザインシステム）。
-        try:
-            ttk.Style(self.root).configure(
-                "Accent.TButton", foreground="#0B57D0", font=("", 9, "bold")
-            )
-        except tk.TclError:
-            pass
         self.serial_lf = ttk.Frame(
             self.tab_serial,
             style="Card.TFrame",
@@ -297,6 +291,9 @@ class SerialPanel:
             pady=5,
             font=("Yu Gothic UI", 8),
         )
+        from pokecon.ui.shell.widgets import register_role
+
+        register_role(self.com_port_notice, "danger_banner")
         self.com_port_notice.grid(row=1, column=0, sticky="ew", pady=(0, 6))
         self.com_port_notice.grid_remove()
 

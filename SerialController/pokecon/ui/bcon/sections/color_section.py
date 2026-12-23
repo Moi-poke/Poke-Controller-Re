@@ -54,6 +54,9 @@ def build_color_group(self: Any, col_info: Any) -> None:
         height=20,
         highlightthickness=0,
     )
+    from pokecon.ui.shell.widgets import register_role
+
+    register_role(self._color_canvas, "card_bg")
     self._color_canvas.grid(row=1, column=0, sticky=tk.W, padx=2, pady=2)
     self._color_items = []
     for index in range(4):

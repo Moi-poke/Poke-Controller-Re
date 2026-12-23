@@ -462,7 +462,11 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         if pump is not None:
             # 新しい配置で 1 枚描き直させる（カメラが止まっていても効く）。
             pump.notify()
-        self._refreshSelftestMirror()
+        if (
+            getattr(getattr(self, "surface_selftest", None), "outcome", "")
+            != "sentinel_matched"
+        ):
+            self._refreshSelftestMirror()
 
     def startCapture(self) -> None:
         """描画ループを開始する。"""

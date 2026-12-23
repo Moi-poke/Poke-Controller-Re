@@ -266,21 +266,6 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
     )
 
     style.configure(
-        "TLabelframe",
-        background=p["bg_panel"],
-        foreground=p["text_primary"],
-        bordercolor=p["border"],
-        lightcolor=p["border"],
-        darkcolor=p["border"],
-    )
-    style.configure(
-        "TLabelframe.Label",
-        background=p["bg_panel"],
-        foreground=p["text_secondary"],
-        font=FONT_UI_BOLD,
-    )
-
-    style.configure(
         "TNotebook",
         background=p["bg_root"],
         bordercolor=p["border"],
@@ -689,6 +674,14 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["bg_card"],
         troughcolor=p["bg_card_alt"],
         bordercolor=p["border"],
+    )
+    style.configure(
+        "Card.Horizontal.TScale",
+        background=p["bg_card"],
+        troughcolor=p["bg_card_alt"],
+        bordercolor=p["border"],
+        lightcolor=p["accent"],
+        darkcolor=p["accent"],
     )
     style.configure(
         "Card.TRadiobutton",

@@ -73,7 +73,19 @@ class TabFit:
                         return max(160, width - self.padding)
                     right = canvas.winfo_rootx() + width
                     avail = right - self.tab.winfo_rootx() - self.padding
-                    return max(160, min(width, avail))
+                    best = min(width, avail)
+                    # カード本文など Notebook 以外の親に埋め込まれた場合は、
+                    # 親の内幅（カード余白・罫線控除済み）を上限にする。
+                    parent = getattr(self.tab, "master", None)
+                    if parent is not None:
+                        try:
+                            if str(parent.winfo_class()) != "TNotebook":
+                                parent_w = int(parent.winfo_width())
+                                if parent_w > 1:
+                                    best = min(best, parent_w)
+                        except tk.TclError:
+                            pass
+                    return max(160, best)
             except (tk.TclError, AttributeError, TypeError):
                 pass
         try:

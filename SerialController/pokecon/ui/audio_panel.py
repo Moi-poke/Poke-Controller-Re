@@ -215,6 +215,9 @@ class AudioPanel:
         if canvas is not None:
             try:
                 canvas.configure(background=palette["meter_bg"])
+                empty = palette["meter_empty"]
+                for bar_id in self._meter_bars:
+                    canvas.itemconfigure(bar_id, fill=empty)
             except tk.TclError:
                 pass
 

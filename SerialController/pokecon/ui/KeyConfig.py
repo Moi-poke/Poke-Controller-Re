@@ -244,13 +244,14 @@ class PokeKeycon:
     # ------------------------------------------------------------------
 
     def _init_style(self) -> None:
+        # 親画面のグローバル ttk スタイルを汚さないよう専用プレフィックスを使う。
         style = ttk.Style()
-        style.configure("TFrame", background="white")
-        style.configure("Hint.TLabel", font=FONT_HINT, foreground="#555555")
-        style.configure("Status.TLabel", font=FONT_HINT)
+        style.configure("KeyConfig.TFrame", background="white")
+        style.configure("KeyConfig.Hint.TLabel", font=FONT_HINT, foreground="#555555")
+        style.configure("KeyConfig.Status.TLabel", font=FONT_HINT)
 
     def _build_ui(self) -> None:
-        self.frame = ttk.Frame(self.kc, padding=10)
+        self.frame = ttk.Frame(self.kc, padding=10, style="KeyConfig.TFrame")
         self.frame.pack(fill="both", expand=True)
 
         self.notebook = ttk.Notebook(self.frame)
@@ -263,9 +264,9 @@ class PokeKeycon:
 
     def _build_tab(self, spec: TabSpec) -> ttk.Frame:
         """タブ1枚を組み立てる。項目は2列に並べる。"""
-        tab = ttk.Frame(self.notebook)
+        tab = ttk.Frame(self.notebook, style="KeyConfig.TFrame")
 
-        hint = ttk.Label(tab, text=spec.hint, style="Hint.TLabel")
+        hint = ttk.Label(tab, text=spec.hint, style="KeyConfig.Hint.TLabel")
         hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
         # 縦に長くなりすぎないよう2列（ラベル+入力欄で4カラム）に分ける
@@ -313,12 +314,12 @@ class PokeKeycon:
         """操作の説明と、重複などの警告を出す欄。"""
         self.status = tk.StringVar(value="")
         self.status_label = ttk.Label(
-            self.frame, textvariable=self.status, style="Status.TLabel"
+            self.frame, textvariable=self.status, style="KeyConfig.Status.TLabel"
         )
         self.status_label.pack(fill="x", pady=(8, 0))
 
     def _build_buttons(self) -> None:
-        bar = ttk.Frame(self.frame)
+        bar = ttk.Frame(self.frame, style="KeyConfig.TFrame")
         bar.pack(fill="x", pady=(8, 0))
 
         ttk.Button(bar, text="既定に戻す", command=self.reset_to_default).pack(

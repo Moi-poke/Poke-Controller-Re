@@ -130,6 +130,7 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
         )
         # コード版の写し（走行開始行に付ける）。初回だけgitへ聞く。
         self._code_version_cache: str | None = None
+        self._code_version_prefetching = False
         # 起動引数で指定された通信方式。設定より優先する（一時的な指定で、
         # 画面から選び直したら効かせない）。
         self.transport_override = ""
@@ -163,19 +164,31 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
         self._log_dir = str(path)
         self._run_recorder.set_log_dir(path)
 
-    def code_version(self) -> str:
-        """コード版（git短縮ハッシュ）。取れなければ空文字。
+    def prefetch_code_version(self) -> None:
+        """git短縮ハッシュを裏スレッドで先読みし、初回実行時の停止を防ぐ。"""
+        if self._code_version_cache is not None or self._code_version_prefetching:
+            return
+        self._code_version_prefetching = True
 
-        ビルド違いの混線防止用。重いので初回だけ聞いて覚える。
-        失敗は握る（記録の欠落は実行を止めない）。
-        """
-        if self._code_version_cache is not None:
-            return self._code_version_cache
+        def _worker() -> None:
+            try:
+                self._fetch_code_version()
+            finally:
+                self._code_version_prefetching = False
+
+        threading.Thread(
+            target=_worker, name="CodeVersionPrefetch", daemon=True
+        ).start()
+
+    def _fetch_code_version(self) -> str:
         version = ""
         try:
             import subprocess
 
             repo = os.path.dirname(os.path.abspath(self._base_dir))
+            kwargs: dict[str, Any] = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             done = subprocess.run(
                 ["git", "rev-parse", "--short", "HEAD"],
                 cwd=repo,
@@ -183,6 +196,7 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
                 encoding="utf-8",
                 errors="replace",
                 timeout=5,
+                **kwargs,
             )
             if done.returncode == 0:
                 version = done.stdout.strip()
@@ -190,6 +204,19 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
             version = ""
         self._code_version_cache = version
         return version
+
+    def code_version(self) -> str:
+        """コード版（git短縮ハッシュ）。取れなければ空文字。
+
+        ビルド違いの混線防止用。重いので初回だけ聞いて覚える。
+        先読み中は主スレッドを止めないよう空文字を返す。
+        失敗は握る（記録の欠落は実行を止めない）。
+        """
+        if self._code_version_cache is not None:
+            return self._code_version_cache
+        if self._code_version_prefetching:
+            return ""
+        return self._fetch_code_version()
 
     # -- 選択の解決（純粋な手続き） ------------------------------------------
 

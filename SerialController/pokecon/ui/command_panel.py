@@ -129,6 +129,8 @@ class CommandPanel:
         self.pauseButton: Any = None
         self._command_tab_fit: Any = None
         self._tooltips: list[Tooltip] = []
+        self._tag_choices_key: tuple[tuple[str, ...], str] | None = None
+        self._last_chip_width: int = -1
 
     @property
     def root(self) -> Any:
@@ -500,6 +502,7 @@ class CommandPanel:
         self._palette_colors = palette
         self._apply_run_card_border()
         self._sync_search_hint()
+        self._tag_choices_key = None
         self._rebuild_tag_chips()
         tv = getattr(self, "command_tv", None)
         if tv is not None:
@@ -587,6 +590,11 @@ class CommandPanel:
         if self.tag_name.get() not in choices:
             self.tag_name.set(TAG_ALL)
         self._tag_choices_cache = list(choices)
+        active = self.tag_name.get() or TAG_ALL
+        key = (tuple(choices), active)
+        if key == self._tag_choices_key and self._tag_chip_buttons:
+            return
+        self._tag_choices_key = key
         self._rebuild_tag_chips()
 
     def _rebuild_tag_chips(self) -> None:
@@ -646,6 +654,7 @@ class CommandPanel:
 
     def _select_tag_chip(self, tag: str) -> None:
         self.tag_name.set(tag)
+        self._tag_choices_key = (tuple(self._tag_choices_cache), tag or TAG_ALL)
         self._rebuild_tag_chips()
         self.applyCommandFilter()
 
@@ -656,6 +665,9 @@ class CommandPanel:
         width = int(getattr(event, "width", 0) or frame.winfo_width() or 0)
         if width < 60:
             width = 360
+        if event is not None and abs(width - self._last_chip_width) < 4:
+            return
+        self._last_chip_width = width
         for child in frame.winfo_children():
             child.place_forget()
         x = 0

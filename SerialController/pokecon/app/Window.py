@@ -599,9 +599,13 @@ class PokeControllerApp:
         # 窓のフォーカス有無（キーボード操作の門）。pynput は OS 全体の
         # 打鍵を拾うため、Listener 側では窓内外を区別できない。別スレッド
         # から Tk を触れないので、GUI 側が Event へ写し、述語だけ渡す。
+        # ControllerPanel は _init_state より先に作られるため、ここで実体を共有する。
         self._kb_window_active = self.controller.kb_window_active
         self._gamepad_active = self.controller.gamepad_active
+        self.controller_panel._kb_window_active = self._kb_window_active
+        self.controller_panel._gamepad_active = self._gamepad_active
         self.serial = self.controller.serial
+        self.serial.prefetch_code_version()
         # いま使っている通信方式の名前（画面表示と保存に使う）
         self.transport_name = tk.StringVar()
         self.serial_panel.transport_name = self.transport_name
@@ -786,7 +790,6 @@ class PokeControllerApp:
             profile_color=prof_color,
             on_toggle_render=self._toggle_preview_render,
             on_size_selected=self._on_preview_size_selected,
-            on_mouse_mode_selected=self._on_mouse_stick_mode_selected,
             on_open_filter=self.camera_panel.openFilterDialog,
             on_disable_filter=self.camera_panel._disable_preview_filter,
             on_save_capture=self.camera_panel.saveCapture,
@@ -876,6 +879,9 @@ class PokeControllerApp:
         self.camera_panel.apply_theme(pal, self.theme_manager.mode)
         self.log_panel.apply_theme(pal, self.theme_manager.mode)
         self.audio_panel.apply_theme(pal, self.theme_manager.mode)
+        self._control_scroll.apply_theme(pal)
+        self._connect_scroll.apply_theme(pal)
+        self._device_scroll.apply_theme(pal)
         self.root.configure(bg=pal["bg_root"])
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
 
@@ -917,13 +923,6 @@ class PokeControllerApp:
             size = label.replace("×", "x")
             self.camera_panel.applyDisplaySettings(mode="fixed", size=size)
 
-    def _on_mouse_stick_mode_selected(self, label: str) -> None:
-        lf = self.camera_panel.camera_lf
-        if lf is None:
-            return
-        lf.is_use_left_stick_mouse.set(label == "左スティック")
-        lf.is_use_right_stick_mouse.set(label == "右スティック")
-
     def _toggle_audio_monitor_mute(self) -> None:
         var = getattr(self.audio_panel, "audio_monitor", None)
         if var is not None:
@@ -961,6 +960,7 @@ class PokeControllerApp:
             if state_key == "running"
             else (pal["warn"] if state_key == "paused" else pal["text_secondary"]),
         )
+        self.status_bar.set_selected_command(selected_command)
         conn_fg = (
             pal["success"]
             if getattr(connection, "opened", False)
@@ -1073,7 +1073,13 @@ class PokeControllerApp:
         self.header_bar.set_narrow(event.width < 1060)
         if abs(event.width - getattr(self, "_last_shell_w", 0)) >= 120:
             self._last_shell_w = event.width
-            self.root.after(40, self._apply_initial_sashes)
+            old_id = getattr(self, "_sash_after_id", None)
+            if old_id is not None:
+                try:
+                    self.root.after_cancel(old_id)
+                except tk.TclError:
+                    pass
+            self._sash_after_id = self.root.after(40, self._apply_initial_sashes)
 
     def _apply_clean_theme(self, pal: dict[str, str], mode: str) -> None:
         self.root.configure(bg=pal["bg_root"])
@@ -1188,7 +1194,9 @@ class PokeControllerApp:
         self._control_scroll = ScrollableFrame(self.tab_controller, pal)
         self._control_scroll.pack(fill="both", expand=True)
         body = self._control_scroll.body
-        tk.Frame(body, bg=pal["bg_panel"], height=8).pack(fill="x")
+        sp = tk.Frame(body, bg=pal["bg_panel"], height=8)
+        register_role(sp, "panel_bg")
+        sp.pack(fill="x")
         _outer, card_body = mk_card(
             body, "手動入力 & 仮想コントローラ", pal, right_text="Pro / Joy-Con"
         )
@@ -1200,7 +1208,9 @@ class PokeControllerApp:
         self._connect_scroll = ScrollableFrame(self.tab_serial, pal)
         self._connect_scroll.pack(fill="both", expand=True)
         body = self._connect_scroll.body
-        tk.Frame(body, bg=pal["bg_panel"], height=8).pack(fill="x")
+        sp = tk.Frame(body, bg=pal["bg_panel"], height=8)
+        register_role(sp, "panel_bg")
+        sp.pack(fill="x")
         _s_outer, s_body = mk_card(body, "シリアル通信・Switch-bcon 接続", pal)
         self.serial_panel.build(s_body)
         self.bcon_embedded_host = self.serial_panel.bcon_host
@@ -1214,7 +1224,9 @@ class PokeControllerApp:
         self._device_scroll = ScrollableFrame(self.tab_device, pal)
         self._device_scroll.pack(fill="both", expand=True)
         body = self._device_scroll.body
-        tk.Frame(body, bg=pal["bg_panel"], height=8).pack(fill="x")
+        sp = tk.Frame(body, bg=pal["bg_panel"], height=8)
+        register_role(sp, "panel_bg")
+        sp.pack(fill="x")
 
         _c_outer, cam_body = mk_card(body, "カメラ・映像キャプチャ", pal)
         self.camera_panel.build_tab(

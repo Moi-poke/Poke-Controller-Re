@@ -13,6 +13,7 @@ from typing import Any
 
 from pokecon.ui.shell.tokens import FONT_UI, FONT_UI_BOLD, FONT_UI_SM
 from pokecon.ui.shell.widgets import apply_btn_variant, mk_btn
+from pokecon.ui.widgets.tooltip import Tooltip
 
 
 class HeaderBar(tk.Frame):
@@ -322,6 +323,17 @@ class StatusBar(tk.Frame):
         )
         self.sb_input.pack(side="left", padx=6)
 
+        self.sb_script = tk.Label(
+            self,
+            text="",
+            bg=pal["bg_card"],
+            fg=pal["text_secondary"],
+            font=FONT_UI_SM,
+        )
+        self.sb_script.pack(side="left", padx=(10, 6))
+        self._sb_script_tip = Tooltip(self.sb_script, "")
+        self._last_selected_cmd = ""
+
         self.sb_audio = tk.Label(
             self,
             text="🔊 モニター OFF",
@@ -352,6 +364,20 @@ class StatusBar(tk.Frame):
         sep.pack(side=side)  # type: ignore[arg-type]
         self._seps.append(sep)
 
+    def set_selected_command(self, name: str) -> None:
+        """選択中コマンド名をステータスバーへ短く表示する（全文はツールチップ）。"""
+        raw = str(name or "").strip()
+        if raw == self._last_selected_cmd:
+            return
+        self._last_selected_cmd = raw
+        if not raw:
+            self.sb_script.configure(text="")
+            self._sb_script_tip.text = ""
+            return
+        shown = f"{raw[:23]}…" if len(raw) > 24 else raw
+        self.sb_script.configure(text=f"次: {shown}")
+        self._sb_script_tip.text = raw
+
     def apply_theme(self, pal: dict[str, str]) -> None:
         self._pal = pal
         self.configure(bg=pal["bg_card"])
@@ -360,11 +386,13 @@ class StatusBar(tk.Frame):
             self.sb_run,
             self.sb_conn,
             self.sb_input,
+            self.sb_script,
             self.sb_audio,
             self.sb_cam,
         ):
             lbl.configure(bg=pal["bg_card"])
         self.sb_input.configure(fg=pal["text_primary"])
+        self.sb_script.configure(fg=pal["text_secondary"])
         self.sb_audio.configure(fg=pal["text_secondary"])
         self.sb_cam.configure(fg=pal["text_secondary"])
         for sep in self._seps:

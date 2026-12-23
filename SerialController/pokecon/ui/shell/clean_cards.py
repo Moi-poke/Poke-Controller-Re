@@ -26,7 +26,6 @@ PREVIEW_SIZE_CHOICES: tuple[str, ...] = (
     "1280×720",
     "1920×1080",
 )
-MOUSE_STICK_CHOICES: tuple[str, ...] = ("OFF", "左スティック", "右スティック")
 
 
 class PreviewCard(tk.Frame):
@@ -41,7 +40,6 @@ class PreviewCard(tk.Frame):
         profile_color: str,
         on_toggle_render: Callable[[], Any],
         on_size_selected: Callable[[str], Any],
-        on_mouse_mode_selected: Callable[[str], Any],
         on_open_filter: Callable[[], Any],
         on_disable_filter: Callable[[], Any],
         on_save_capture: Callable[[], Any],
@@ -65,6 +63,7 @@ class PreviewCard(tk.Frame):
         self._compact = False
         self._run_state = "idle"
         self._muted = False
+        self._narrow: bool | None = None
 
         # --- 標準モード上部ツールバー (33px) ---
         self.toolbar = tk.Frame(self, bg=pal["bg_panel"], height=33)
@@ -97,31 +96,6 @@ class PreviewCard(tk.Frame):
         self.size_combo.bind(
             "<<ComboboxSelected>>",
             lambda _e: on_size_selected(self.size_var.get()),
-        )
-
-        self.mouse_lbl = tk.Label(
-            self.toolbar,
-            text="マウス:",
-            bg=pal["bg_panel"],
-            fg=pal["text_secondary"],
-            font=FONT_UI_SM,
-        )
-        self.mouse_lbl.pack(side="left", padx=(4, 2))
-
-        self.mouse_var = tk.StringVar(value=MOUSE_STICK_CHOICES[0])
-        self.mouse_combo = ttk.Combobox(
-            self.toolbar,
-            textvariable=self.mouse_var,
-            values=list(MOUSE_STICK_CHOICES),
-            state="readonly",
-            width=10,
-            style="App.TCombobox",
-            font=FONT_UI_SM,
-        )
-        self.mouse_combo.pack(side="left", pady=4)
-        self.mouse_combo.bind(
-            "<<ComboboxSelected>>",
-            lambda _e: on_mouse_mode_selected(self.mouse_var.get()),
         )
 
         self.open_dir_btn = mk_btn(
@@ -313,14 +287,13 @@ class PreviewCard(tk.Frame):
 
     def _adapt_toolbar(self, event: Any) -> None:
         narrow = event.width < 560
-        self.mouse_lbl.configure(text="" if narrow else "マウス:")
+        if narrow == self._narrow:
+            return
+        self._narrow = narrow
         if narrow:
-            self.mouse_lbl.pack_forget()
             self.filter_btn.configure(text="🎨 ON" if self._filter_on else "🎨")
             self.snap_btn.configure(text="📷")
         else:
-            if not self.mouse_lbl.winfo_ismapped():
-                self.mouse_lbl.pack(side="left", padx=(4, 2), before=self.mouse_combo)
             self.filter_btn.configure(
                 text="🎨 フィルタ: ON" if self._filter_on else "🎨 フィルタ: OFF"
             )
@@ -408,7 +381,6 @@ class PreviewCard(tk.Frame):
         self.configure(bg=pal["bg_card"], highlightbackground=pal["border"])
         self.toolbar.configure(bg=pal["bg_panel"])
         self.toolbar_div.configure(bg=pal["border"])
-        self.mouse_lbl.configure(bg=pal["bg_panel"], fg=pal["text_secondary"])
         self.body.configure(bg=pal["preview_backdrop"])
         self.filter_banner.configure(
             bg=pal["filter_bg"], highlightbackground=pal["filter"]

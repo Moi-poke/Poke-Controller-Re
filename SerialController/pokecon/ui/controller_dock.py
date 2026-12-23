@@ -15,6 +15,7 @@ import tkinter.ttk as ttk
 from collections.abc import Callable
 from typing import Any
 
+from loguru import logger
 from pokecon.domain.pad_layout import PROCON, normalize_layout
 from pokecon.ui.controller_pad import ControllerGUI
 
@@ -62,6 +63,7 @@ class ControllerDock:
         self.floating_companion: Any = None
         self._theme_palette: dict[str, str] | None = None
         self._theme_mode: str = "light"
+        self._refit_pending = False
         self.frame = ttk.Frame(holder)
         # タブの残りの高さまで伸ばし、操作盤をそこいっぱいに描く。
         self.frame.pack(fill="both", expand=True)
@@ -101,7 +103,8 @@ class ControllerDock:
                     options["before"] = before
                 pack(**options)
             return part
-        except Exception:
+        except Exception as exc:
+            logger.warning(f"操作盤の連れ部品の作成に失敗しました: {exc!r}")
             return None
 
     @staticmethod
@@ -191,11 +194,13 @@ class ControllerDock:
             pass
 
     def _refit_embedded(self, _event: Any = None) -> None:
-        if self.embedded is not None:
+        if self.embedded is not None and not self._refit_pending:
+            self._refit_pending = True
             # 欄の配置が決まりきってから測る（並べ直しの途中の値を拾わない）。
             self.root.after_idle(self._refit_now)
 
     def _refit_now(self) -> None:
+        self._refit_pending = False
         if self.embedded is not None:
             self.embedded.refit()
 
