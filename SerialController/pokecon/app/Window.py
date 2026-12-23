@@ -144,6 +144,7 @@ class PokeControllerApp:
             ),
             on_apply_layout=lambda: self.layout_panel.applyLayout(),
             on_apply_content_minsize=self._apply_content_minsize,
+            on_select_device_tab=lambda: self.select_tab("device"),
         )
         self.audio_panel = AudioPanel(
             audio_service_provider=lambda: self.audio_service,
@@ -714,6 +715,12 @@ class PokeControllerApp:
         # 揃った後に作る（コンパクトバーはカメラ欄の子として載せる）。
         self.layout_panel.build()
 
+        self.theme_manager.subscribe(self.camera_panel.apply_theme)
+        self.theme_manager.subscribe(self.log_panel.apply_theme)
+        self.camera_panel.apply_theme(
+            self.theme_manager.palette, self.theme_manager.mode
+        )
+        self.log_panel.apply_theme(self.theme_manager.palette, self.theme_manager.mode)
         self.frame_1.config(height=720, padding=4, relief="flat", width=1280)
         self.frame_1.pack(expand=True, fill="both", side="top")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)

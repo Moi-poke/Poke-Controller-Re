@@ -94,6 +94,7 @@ class CameraPanel:
         on_apply_profile_color: Callable[[str], Any] = lambda _color: None,
         on_apply_layout: Callable[[], Any] = lambda: None,
         on_apply_content_minsize: Callable[[], Any] = lambda: None,
+        on_select_device_tab: Callable[[], Any] = lambda: None,
     ) -> None:
         self._root_provider = root_provider
         self._frame_provider = frame_provider
@@ -112,6 +113,8 @@ class CameraPanel:
         self._on_apply_profile_color_cb = on_apply_profile_color
         self._on_apply_layout_cb = on_apply_layout
         self._on_apply_content_minsize_cb = on_apply_content_minsize
+        self._on_select_device_tab_cb = on_select_device_tab
+        self._theme_palette: dict[str, str] | None = None
 
         self.camera: Camera | None = None
         self.camera_dic: dict[int, str] | None = None
@@ -345,9 +348,36 @@ class CameraPanel:
         )
         self.camera_notice_label.pack(side="left")
         self.camera_notice_button = ttk.Button(
-            self.camera_notice, text="カメラタブを開く", command=self.selectCameraTab
+            self.camera_notice, text="機器タブを開く", command=self.selectCameraTab
         )
         self.camera_notice_button.pack(side="left", padx=(6, 0))
+
+        # 表示専用フィルタ ON 警告バナー（紫）。画像処理には影響しないことを
+        # 常に視認させ、1 クリックで解除できるようにする。
+        self.filt_banner = tk.Frame(
+            self.camera_lf,
+            bd=0,
+            highlightthickness=1,
+            background="#F3E8FF",
+            highlightbackground="#7C3AED",
+            highlightcolor="#7C3AED",
+        )
+        self.filt_banner_label = tk.Label(
+            self.filt_banner,
+            text="⚠ 表示専用フィルタ ON（画像認識の入力には影響しません）",
+            background="#F3E8FF",
+            foreground="#5B21B6",
+            padx=8,
+            pady=3,
+        )
+        self.filt_banner_label.pack(side="left", fill="x", expand=True)
+        self.filt_banner_off_btn = ttk.Button(
+            self.filt_banner,
+            text="解除",
+            style="FilterActive.TButton",
+            command=self._disable_preview_filter,
+        )
+        self.filt_banner_off_btn.pack(side="right", padx=(6, 6), pady=2)
 
         # -- キャプチャ操作（右端）
         self.capture_f = ttk.Frame(self.camera_toolbar)
@@ -410,6 +440,9 @@ class CameraPanel:
             self.camera_empty, text="", command=self.selectCameraTab
         )
         self.camera_empty_button.pack(pady=(6, 0))
+        self.camera_empty_retry_button = ttk.Button(
+            self.camera_empty, text="再接続", command=self.reloadCameraFromTab
+        )
 
         self.camera_lf.config(height=200, text="カメラ", width=200)
         # 置き場所は仕切り（ui/pane_layout.py）が決める。ここでは grid しない。
@@ -487,11 +520,59 @@ class CameraPanel:
         )
 
     def selectCameraTab(self) -> None:
-        """カメラタブを開く（カメラを開けないときの近道）。"""
+        """機器タブ（またはカメラタブ）を開く（カメラを開けないときの近道）。"""
+        if self._on_select_device_tab_cb is not None:
+            try:
+                self._on_select_device_tab_cb()
+                return
+            except (tk.TclError, AttributeError):
+                pass
         try:
             self.setting_nb.select(self.tab_camera)
         except (tk.TclError, AttributeError):
             pass
+
+    def _disable_preview_filter(self) -> None:
+        """バナーから表示専用フィルタをワンクリックで解除する。"""
+        if self.filt_enabled is not None:
+            self.filt_enabled.set(False)
+        self.applyPreviewFilter()
+
+    def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
+        """テーマパレットをカメラ枠の非 ttk 部品へ反映する。"""
+        self._theme_palette = palette
+        banner = getattr(self, "filt_banner", None)
+        if banner is not None:
+            try:
+                banner.configure(
+                    background=palette["filter_bg"],
+                    highlightbackground=palette["filter"],
+                    highlightcolor=palette["filter"],
+                )
+                self.filt_banner_label.configure(
+                    background=palette["filter_bg"],
+                    foreground=palette["filter_fg"],
+                )
+            except tk.TclError:
+                pass
+        indicator = getattr(self, "filt_indicator", None)
+        if indicator is not None:
+            try:
+                indicator.configure(foreground=palette["filter"])
+            except tk.TclError:
+                pass
+        notice = getattr(self, "camera_notice_label", None)
+        if notice is not None:
+            try:
+                notice.configure(foreground=palette["danger"])
+            except tk.TclError:
+                pass
+        hint = getattr(self, "camera_empty_hint", None)
+        if hint is not None:
+            try:
+                hint.configure(foreground=palette["text_secondary"])
+            except tk.TclError:
+                pass
 
     def reloadCameraFromTab(self) -> None:
         """カメラタブの再読み込み。一覧を取り直してから開き直す。
@@ -548,30 +629,44 @@ class CameraPanel:
                 if disabled:
                     title, hint, color = (
                         "カメラ: 無効",
-                        "カメラタブで選び直してください",
-                        "#6B6B6B",
+                        "機器タブで選び直してください",
+                        "#64748B",
                     )
                     command = self.selectCameraTab
-                    button = "カメラタブを開く"
+                    button = "機器タブで選び直す"
+                    show_retry = False
                 elif failed:
+                    err_color = (
+                        self._theme_palette["danger"]
+                        if self._theme_palette
+                        else "#DC2626"
+                    )
                     title, hint, color = (
                         "カメラ: 開けません",
-                        "カメラタブで選び直してください",
-                        "#A0001C",
+                        "機器タブで選び直すか、再接続してください",
+                        err_color,
                     )
                     command = self.selectCameraTab
-                    button = "カメラタブを開く"
+                    button = "機器タブで選び直す"
+                    show_retry = True
                 else:
                     title, hint, color = (
                         "プレビュー: オフ",
                         "プレビュー表示をオンにします",
-                        "#6B6B6B",
+                        "#64748B",
                     )
                     command = self._show_preview_from_empty
                     button = "プレビューを表示"
+                    show_retry = False
                 self.camera_empty_title.config(text=title, foreground=color)
                 self.camera_empty_hint.config(text=hint)
                 self.camera_empty_button.config(text=button, command=command)
+                retry_btn = getattr(self, "camera_empty_retry_button", None)
+                if retry_btn is not None:
+                    if show_retry:
+                        retry_btn.pack(pady=(4, 0))
+                    else:
+                        retry_btn.pack_forget()
                 if preview is not None:
                     preview.grid_remove()
                 empty.grid(
@@ -1208,12 +1303,27 @@ class CameraPanel:
 
     def applyPreviewFilter(self) -> None:
         """表示専用フィルタのON/OFFをプレビューへ反映する。"""
+        enabled = bool(self.filt_enabled.get())
         indicator = getattr(self, "filt_indicator", None)
         if indicator is not None:
             try:
-                indicator.config(
-                    text="フィルタ ON" if bool(self.filt_enabled.get()) else ""
-                )
+                indicator.config(text="フィルタ ON" if enabled else "")
+            except (tk.TclError, AttributeError):
+                pass
+        banner = getattr(self, "filt_banner", None)
+        if banner is not None:
+            try:
+                if enabled:
+                    banner.grid(
+                        row=1,
+                        column=0,
+                        columnspan=9,
+                        sticky="ew",
+                        padx=4,
+                        pady=(0, 2),
+                    )
+                else:
+                    banner.grid_remove()
             except (tk.TclError, AttributeError):
                 pass
         if self.preview is None:

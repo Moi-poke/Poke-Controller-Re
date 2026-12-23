@@ -249,9 +249,10 @@ class LogPanel:
         self._pin_title = ttk.Label(head, text="結果とエラー")
         self._pin_title.pack(side="left", padx=(4, 0))
         self.log_status_var = tk.StringVar(master=self.root, value="")
-        ttk.Label(head, textvariable=self.log_status_var, foreground="#7A4A00").pack(
-            side="left", padx=(8, 0)
+        self._log_status_label = ttk.Label(
+            head, textvariable=self.log_status_var, foreground="#7A4A00"
         )
+        self._log_status_label.pack(side="left", padx=(8, 0))
         clear_pins = ttk.Button(
             head, text="消去", width=5, command=self._clear_pins, takefocus=False
         )
@@ -280,26 +281,26 @@ class LogPanel:
             self.pinTabView.text,
             "行をクリックすると、ログのその時点へ移動します",
         )
-        self.log_nb.add(self.pin_tab_frame, text="結果とエラー")
+        self.log_nb.add(self.pin_tab_frame, text="問題・重要")
         self.log_nb.hide(self.pin_tab_frame)
         self._log_pin_tab_mode = False
         # 既定は畳む。件数（✖/⚠）を押したときだけ出す。狭いログ欄で
         # 上下 2 段に分けると、どちらも読めない高さになるため。
         self._pin_frame = pin_frame
         self._pin_visible = False
-        self.log_nb.add(self.log_pane, text="ログ")
+        self.log_nb.add(self.log_pane, text="出力ログ")
 
         # 入力ログは書式（InputLogConfig）が時刻を持つので、ここでは出さない。
         # 押下ごとの行は回数より時刻の並びが大事なのでまとめない。
         self.inputView = LogView(
             self.log_nb, empty_hint=_INPUT_HINT, show_time=False, group_similar=False
         )
-        self.log_nb.add(self.inputView, text="入力")
-        # タブ順は ログ → 入力 → 結果とエラー。作成順の都合で先頭に
+        self.log_nb.add(self.inputView, text="入力ログ")
+        # タブ順は 出力ログ → 入力ログ → 問題・重要。作成順の都合で先頭に
         # 入っている結果タブを、入力の後ろへ移す。
         try:
             self.log_nb.forget(self.pin_tab_frame)
-            self.log_nb.add(self.pin_tab_frame, text="結果とエラー")
+            self.log_nb.add(self.pin_tab_frame, text="問題・重要")
             self.log_nb.hide(self.pin_tab_frame)
         except tk.TclError:
             pass
@@ -376,9 +377,10 @@ class LogPanel:
         next_btn.grid(row=0, column=2)
         Tooltip(prev_btn, "前の一致へ（Shift+Enter）")
         Tooltip(next_btn, "次の一致へ（Enter）")
-        ttk.Label(bar, textvariable=self.log_find_status, foreground="#6B6B6B").grid(
-            row=0, column=3, sticky="w", padx=(4, 0)
+        self._log_find_status_label = ttk.Label(
+            bar, textvariable=self.log_find_status, foreground="#6B6B6B"
         )
+        self._log_find_status_label.grid(row=0, column=3, sticky="w", padx=(4, 0))
 
         style = ttk.Style(self.root)
         style.configure("LogError.TButton", foreground="#A0001C")
@@ -407,6 +409,49 @@ class LogPanel:
         # パレット）と同じく root に結ぶ。
         self.root.bind("<Control-f>", self._focus_log_search, add="+")
         self.root.bind("<Control-F>", self._focus_log_search, add="+")
+
+    def apply_theme(self, palette: dict[str, str], mode: str) -> None:
+        """テーマパレットをログ 4 ビューと件数バッジへ反映する。"""
+        for view in (self.logView, self.pinView, self.inputView, self.pinTabView):
+            if view is not None:
+                view.apply_theme(palette, mode)
+        try:
+            style = ttk.Style(self.root)
+            style.configure(
+                "LogError.TButton",
+                foreground=palette["danger_fg"],
+                background=palette["danger_bg"],
+                bordercolor=palette["danger"],
+            )
+            style.configure(
+                "LogWarning.TButton",
+                foreground=palette["warn_fg"],
+                background=palette["warn_bg"],
+                bordercolor=palette["warn"],
+            )
+        except tk.TclError:
+            pass
+        hint = getattr(self, "_log_search_hint", None)
+        if hint is not None:
+            try:
+                hint.configure(
+                    background=palette["bg_input"],
+                    foreground=palette["text_muted"],
+                )
+            except tk.TclError:
+                pass
+        status_lbl = getattr(self, "_log_status_label", None)
+        if status_lbl is not None:
+            try:
+                status_lbl.configure(foreground=palette["warn"])
+            except tk.TclError:
+                pass
+        find_lbl = getattr(self, "_log_find_status_label", None)
+        if find_lbl is not None:
+            try:
+                find_lbl.configure(foreground=palette["text_secondary"])
+            except tk.TclError:
+                pass
 
     def _build_log_view_menu(self, owner: Any) -> tk.Menu:
         menu = tk.Menu(owner, tearoff=False)

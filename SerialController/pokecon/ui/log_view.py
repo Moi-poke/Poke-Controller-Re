@@ -158,6 +158,61 @@ class LogView(ttk.Frame):
         self._empty_visible: bool | None = None
         self._update_empty()
 
+    def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
+        """テーマパレットを Text 本体・水準タグ・空表示ラベルへ反映する。"""
+        try:
+            self.text.configure(
+                background=palette["log_bg"],
+                foreground=palette["log_info"],
+                selectbackground=palette["log_hi_bg"],
+                selectforeground=palette["log_hi_fg"],
+            )
+            styles: dict[str, dict[str, Any]] = {
+                "debug": {"foreground": palette["log_time"]},
+                "system": {"foreground": palette["log_input"]},
+                "info": {"foreground": palette["log_info"]},
+                "success": {"foreground": palette["log_ok"]},
+                "result": {
+                    "foreground": palette["log_pin"],
+                    "background": palette["log_pin_bg"],
+                },
+                "warning": {
+                    "foreground": palette["log_warn"],
+                    "background": palette["log_warn_bg"],
+                },
+                "error": {
+                    "foreground": palette["log_err"],
+                    "background": palette["log_err_bg"],
+                },
+                "input": {"foreground": palette["log_input"]},
+            }
+            for level in LEVELS:
+                cfg = styles.get(level, {})
+                self.text.tag_configure(
+                    level_tag(level),
+                    foreground=cfg.get("foreground", palette["log_info"]),
+                    background=cfg.get("background", ""),
+                )
+            self.text.tag_configure("ts", foreground=palette["log_time"])
+            self.text.tag_configure(
+                "badge", foreground="#FFFFFF", background=palette["text_muted"]
+            )
+            self.text.tag_configure(
+                "hit", background=palette["warn_bg"], foreground=palette["warn_fg"]
+            )
+            self.text.tag_configure(
+                "hit_cur", background=palette["warn"], foreground="#FFFFFF"
+            )
+            self.text.tag_configure(
+                "jump", background=palette["log_hi_bg"], foreground=palette["log_hi_fg"]
+            )
+            self.empty_label.configure(
+                background=palette["log_bg"],
+                foreground=palette["text_muted"],
+            )
+        except tk.TclError:
+            pass
+
     # -- 状態 ----------------------------------------------------------------
 
     def at_bottom(self) -> bool:
