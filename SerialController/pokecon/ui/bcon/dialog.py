@@ -97,6 +97,13 @@ class BconSetup(BconController):
         except Exception:
             pass
         self._busy = False
+        for dlg in getattr(self, "_detail_dialogs", {}).values():
+            try:
+                if dlg.winfo_exists():
+                    dlg.destroy()
+            except Exception:
+                pass
+        self._detail_dialogs: dict[str, tk.Toplevel] = {}
         target = self._body if getattr(self, "_embedded", False) else self.window
         try:
             if target.winfo_exists():

@@ -221,13 +221,22 @@ class ImuPanel:
         ttk.Button(controls, text="3Dプレビュー", command=self._on_motion_preview).pack(
             side=tk.LEFT, padx=(0, px(frame, GAP_ITEM))
         )
+        self._btn_detail = ttk.Button(
+            controls, text="詳細設定...", command=self._open_detail_dialog
+        )
+        self._btn_detail.pack(side=tk.LEFT, padx=(0, px(frame, GAP_ITEM)))
         self._btn_toggle = ttk.Button(controls, text="開始", command=self._on_toggle)
         self._btn_toggle.pack(side=tk.LEFT)
 
-        self._settings = CollapsibleSection(frame, "ジャイロ設定")
-        self._settings.grid(
-            row=1, column=0, columnspan=3, sticky=tk.EW, pady=(px(frame, GAP_ITEM), 0)
-        )
+        # 低頻度のジャイロ詳細（入力源・反転・倍率・感度・キャリブレーション・
+        # 記録/再生・手動値）は別ダイアログ（Toplevel）へ分離して操作タブを簡潔に保つ。
+        self._detail_win: tk.Toplevel | None = tk.Toplevel(frame)
+        self._detail_win.title("ジャイロ詳細設定")
+        self._detail_win.protocol("WM_DELETE_WINDOW", self._hide_detail_dialog)
+        self._detail_win.withdraw()
+        self._settings = CollapsibleSection(self._detail_win, "ジャイロ設定")
+        self._settings.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self._settings.set_open(True)
         body = self._settings.body
         self._body = body
         body.columnconfigure(1, weight=1)
@@ -328,6 +337,28 @@ class ImuPanel:
         except Exception:
             pass
         self._poll()
+
+    def _open_detail_dialog(self) -> None:
+        """ジャイロ詳細設定ダイアログを表示する。"""
+        win = getattr(self, "_detail_win", None)
+        if win is None:
+            return
+        try:
+            win.deiconify()
+            win.lift()
+            win.focus_set()
+        except tk.TclError:
+            pass
+
+    def _hide_detail_dialog(self) -> None:
+        """ダイアログを破棄せず非表示にして入力値を保持する。"""
+        win = getattr(self, "_detail_win", None)
+        if win is None:
+            return
+        try:
+            win.withdraw()
+        except tk.TclError:
+            pass
 
     def pack(self, **kwargs: Any) -> None:
         """外枠を配置する。"""
@@ -1625,6 +1656,14 @@ class ImuPanel:
     def close(self) -> None:
         """送出を止めて予約を消す。例外は投げない。"""
         self._stop = True
+        detail_win = getattr(self, "_detail_win", None)
+        self._detail_win = None
+        if detail_win is not None:
+            try:
+                if detail_win.winfo_exists():
+                    detail_win.destroy()
+            except tk.TclError:
+                pass
         preview, self._motion_preview = self._motion_preview, None
         if preview is not None:
             preview.close()

@@ -203,6 +203,12 @@ class PokeControllerApp:
             on_disable_manual_inputs=lambda: (
                 self.controller_panel.disable_manual_inputs()
             ),
+            on_open_serial_monitor=lambda: (
+                self.__dict__["menu"].OpenSerialMonitor()
+                if self.__dict__.get("menu") is not None
+                and callable(getattr(self.__dict__["menu"], "OpenSerialMonitor", None))
+                else None
+            ),
         )
         self.controller_panel = ControllerPanel(
             root_provider=lambda: self.__dict__.get("root"),
@@ -717,10 +723,21 @@ class PokeControllerApp:
 
         self.theme_manager.subscribe(self.camera_panel.apply_theme)
         self.theme_manager.subscribe(self.log_panel.apply_theme)
+        self.theme_manager.subscribe(self.audio_panel.apply_theme)
+        if getattr(self.controller_panel, "controller_dock", None) is not None:
+            self.theme_manager.subscribe(
+                self.controller_panel.controller_dock.apply_theme
+            )
+            self.controller_panel.controller_dock.apply_theme(
+                self.theme_manager.palette, self.theme_manager.mode
+            )
         self.camera_panel.apply_theme(
             self.theme_manager.palette, self.theme_manager.mode
         )
         self.log_panel.apply_theme(self.theme_manager.palette, self.theme_manager.mode)
+        self.audio_panel.apply_theme(
+            self.theme_manager.palette, self.theme_manager.mode
+        )
         self.frame_1.config(height=720, padding=4, relief="flat", width=1280)
         self.frame_1.pack(expand=True, fill="both", side="top")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)

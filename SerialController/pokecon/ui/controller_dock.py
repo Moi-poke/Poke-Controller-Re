@@ -60,6 +60,8 @@ class ControllerDock:
         self.floating: ControllerGUI | None = None
         self.embedded_companion: Any = None
         self.floating_companion: Any = None
+        self._theme_palette: dict[str, str] | None = None
+        self._theme_mode: str = "light"
         self.frame = ttk.Frame(holder)
         # タブの残りの高さまで伸ばし、操作盤をそこいっぱいに描く。
         self.frame.pack(fill="both", expand=True)
@@ -176,6 +178,18 @@ class ControllerDock:
         # 下端に枠の線と余白の分だけ空ける（欄の縁に貼り付けない）。
         return int(viewport.canvas.winfo_height()) - top - _BOTTOM_GAP
 
+    def apply_theme(self, palette: dict[str, str], mode: str) -> None:
+        """保持中のパレットを更新し、表示中の操作盤へ適用する。"""
+        self._theme_palette = palette
+        self._theme_mode = mode
+        for pad in (self.embedded, self.floating):
+            if pad is not None:
+                pad.apply_theme(palette, mode)
+        try:
+            self._away.configure(foreground=palette["text_secondary"])
+        except tk.TclError:
+            pass
+
     def _refit_embedded(self, _event: Any = None) -> None:
         if self.embedded is not None:
             # 欄の配置が決まりきってから測る（並べ直しの途中の値を拾わない）。
@@ -207,6 +221,8 @@ class ControllerDock:
         self._away.pack(anchor="w", padx=8, pady=4)
         self.pop_button.config(text=BACK_TEXT)
         self.floating = ControllerGUI(self.root, self._sender, layout=self._layout)
+        if self._theme_palette is not None:
+            self.floating.apply_theme(self._theme_palette, self._theme_mode)
         self.floating.protocol("WM_DELETE_WINDOW", self.close_floating)
         floating_window = getattr(self.floating, "window", None)
         if floating_window is None:
@@ -225,6 +241,8 @@ class ControllerDock:
         self.floating_companion = None
         try:
             self._embed()
+            if self.embedded is not None and self._theme_palette is not None:
+                self.embedded.apply_theme(self._theme_palette, self._theme_mode)
         except tk.TclError:
             # 終了の途中でタブが先に消えていれば、戻す先は無い。
             self.embedded = None

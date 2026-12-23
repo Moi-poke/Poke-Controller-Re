@@ -202,16 +202,73 @@ class BconController(BconSectionDelegatesMixin):
         self._build_main_group(col_ops)
         self._build_pair_group(col_ops)
         self._build_state_group(col_info)
-        self._build_color_group(col_info)
-        self._build_diag_group(col_info, embedded=embedded)
-        self._build_keyboard_group(col_info)
-        self._build_danger_group(col_info)
+        self._detail_dialogs: dict[str, tk.Toplevel] = {}
+        if embedded:
+            # 低頻度・保守セクションは Toplevel ダイアログへ分離し、
+            # 接続タブは主要状態・操作に集中させる。
+            color_win = self._make_section_dialog("color", "BCON 色設定")
+            diag_win = self._make_section_dialog("diag", "BCON 詳細・診断")
+            kb_win = self._make_section_dialog("keyboard", "BCON USB キーボード")
+            danger_win = self._make_section_dialog("danger", "BCON 保守・初期化")
+            self._build_color_group(color_win)
+            self._build_diag_group(diag_win, embedded=False)
+            self._build_keyboard_group(kb_win)
+            self._build_danger_group(danger_win)
+            self._build_embedded_dialog_bar(body)
+        else:
+            self._build_color_group(col_info)
+            self._build_diag_group(col_info, embedded=embedded)
+            self._build_keyboard_group(col_info)
+            self._build_danger_group(col_info)
         self._bind_tooltips()
 
         if embedded:
             self._order_embedded_groups()
         self._reflow_columns()
         self._bind_release_focus()
+
+    def _make_section_dialog(self, key: str, title: str) -> tk.Toplevel:
+        """低頻度 BCON セクションを収める再利用型 Toplevel を作る。"""
+        win = tk.Toplevel(self.window)
+        win.title(title)
+        win.withdraw()
+        win.protocol("WM_DELETE_WINDOW", win.withdraw)
+        self._detail_dialogs[key] = win
+        return win
+
+    def _open_section_dialog(self, key: str) -> None:
+        win = getattr(self, "_detail_dialogs", {}).get(key)
+        if win is None:
+            return
+        try:
+            win.deiconify()
+            win.lift()
+            win.focus_set()
+        except tk.TclError:
+            pass
+
+    def _make_section_dialog_cmd(self, key: str) -> Callable[[], None]:
+        return lambda: self._open_section_dialog(key)
+
+    def _build_embedded_dialog_bar(self, parent: Any) -> None:
+        """接続タブ下部に低頻度ダイアログを開く 2×2 ボタン欄を置く。"""
+        bar = ttk.Labelframe(parent, text="詳細設定・保守", padding=(6, 4))
+        self._grp_dialogs = bar
+        bar.columnconfigure(0, weight=1, uniform="dlg")
+        bar.columnconfigure(1, weight=1, uniform="dlg")
+        items = (
+            ("color", "色設定..."),
+            ("diag", "詳細・診断..."),
+            ("keyboard", "USB キーボード..."),
+            ("danger", "保守..."),
+        )
+        for idx, (key, label) in enumerate(items):
+            r, c = divmod(idx, 2)
+            ttk.Button(
+                bar,
+                text=label,
+                command=self._make_section_dialog_cmd(key),
+            ).grid(row=r, column=c, sticky="ew", padx=2, pady=2)
 
     def _bind_tooltips(self) -> None:
         """各操作ボタンへ補足説明のツールチップを結ぶ。"""
@@ -257,15 +314,12 @@ class BconController(BconSectionDelegatesMixin):
                 widget.bind("<<ComboboxSelected>>", release, add="+")
 
     def _order_embedded_groups(self) -> None:
-        """埋め込み 1 列の並びを固定する（状態→操作→折りたたみ）。"""
+        """埋め込み 1 列の並びを固定する（状態→操作→ペアリング→詳細ダイアログ）。"""
         groups = [
             getattr(self, "_grp_state", None),
             getattr(self, "_grp_main", None),
             getattr(self, "_grp_pair", None),
-            getattr(self, "_grp_diag", None),
-            getattr(self, "_grp_color", None),
-            getattr(self, "_grp_keyboard", None),
-            getattr(self, "_grp_danger", None),
+            getattr(self, "_grp_dialogs", None),
         ]
         for group in groups:
             if group is not None:

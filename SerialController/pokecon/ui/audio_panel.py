@@ -80,6 +80,9 @@ class AudioPanel:
         self._probe_done: threading.Event | bool = False
         self._probe_after_id: Any = None
         self._last_audio_level: str | None = None
+        self._meter_canvas: tk.Canvas | None = None
+        self._meter_bars: list[int] = []
+        self._meter_palette: dict[str, str] | None = None
         self._closed = False
 
     def build(
@@ -175,11 +178,37 @@ class AudioPanel:
             row=7, column=0, sticky="w", pady=(6, 0)
         )
         measure = ttk.Frame(self.audio_lf)
-        measure.grid(row=8, column=0, sticky="w")
-        ttk.Label(measure, textvariable=self.audio_level, width=8).pack(side="left")
-        ttk.Label(measure, textvariable=self.audio_latency).pack(side="left", padx=8)
+        measure.grid(row=8, column=0, sticky="ew")
+        measure.columnconfigure(0, weight=1)
+        self._meter_canvas = tk.Canvas(
+            measure, height=12, bd=0, highlightthickness=0, background="#E2E8F0"
+        )
+        self._meter_canvas.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self._meter_bars = []
+        for idx in range(16):
+            x0 = idx * 10 + 1
+            bar_id = self._meter_canvas.create_rectangle(
+                x0, 1, x0 + 8, 11, fill="#CBD5E1", outline=""
+            )
+            self._meter_bars.append(bar_id)
+        ttk.Label(measure, textvariable=self.audio_level, width=6).grid(
+            row=0, column=1, sticky="e"
+        )
+        ttk.Label(measure, textvariable=self.audio_latency).grid(
+            row=0, column=2, sticky="e", padx=(6, 0)
+        )
         self._audio_tab_fit = TabFit(tab_audio, self.audio_lf, viewport)
         return self.audio_lf
+
+    def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
+        """テーマパレットをレベルメーター Canvas へ反映する。"""
+        self._meter_palette = palette
+        canvas = self._meter_canvas
+        if canvas is not None:
+            try:
+                canvas.configure(background=palette["meter_bg"])
+            except tk.TclError:
+                pass
 
     def _refreshAudioDevices(self) -> None:
         """入出力の候補を流し込む。速い列挙を即出しし、開ける物だけ裏で絞る。"""
@@ -510,11 +539,25 @@ class AudioPanel:
             return
         try:
             capture = self._audio_service_provider().capture
-            peak = capture.peak() if capture is not None else 0.0
+            peak = float(capture.peak() if capture is not None else 0.0)
             text = f"{peak:.2f}"
             if text != self._last_audio_level:
                 self._last_audio_level = text
                 self.audio_level.set(text)
+            canvas = self._meter_canvas
+            if canvas is not None and self._meter_bars:
+                p = self._meter_palette
+                empty = p["meter_empty"] if p else "#CBD5E1"
+                ok_c = p["success"] if p else "#15803D"
+                warn_c = p["warn"] if p else "#B45309"
+                err_c = p["danger"] if p else "#DC2626"
+                lit = round(max(0.0, min(1.0, peak)) * len(self._meter_bars))
+                for idx, bar_id in enumerate(self._meter_bars):
+                    if idx < lit:
+                        color = ok_c if idx < 10 else (warn_c if idx < 13 else err_c)
+                    else:
+                        color = empty
+                    canvas.itemconfigure(bar_id, fill=color)
         except Exception as e:
             logger.debug(f"レベル表示を更新できません: {e}")
         finally:

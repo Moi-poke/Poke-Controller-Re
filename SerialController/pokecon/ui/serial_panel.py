@@ -95,6 +95,7 @@ class SerialPanel:
         on_activate_gamepad: Callable[[], Any] = lambda: None,
         on_clear_gamepad: Callable[[], Any] = lambda: None,
         on_disable_manual_inputs: Callable[[], Any] = lambda: None,
+        on_open_serial_monitor: Callable[[], Any] = lambda: None,
     ) -> None:
         self._root_provider = root_provider
         self._settings_provider = settings_provider
@@ -119,6 +120,7 @@ class SerialPanel:
         self._on_activate_gamepad_cb = on_activate_gamepad
         self._on_clear_gamepad_cb = on_clear_gamepad
         self._on_disable_manual_inputs_cb = on_disable_manual_inputs
+        self._on_open_serial_monitor_cb = on_open_serial_monitor
 
         self.transport_name: Any = transport_name_var
         self.arbitration_mode: Any = arbitration_mode_var
@@ -425,6 +427,11 @@ class SerialPanel:
             command=self._on_setting_changed,
         )
         self.cb_show_serial.pack(anchor="w")
+        ttk.Button(
+            self.serial_diagnostics.body,
+            text="シリアルモニター...",
+            command=self._on_open_serial_monitor_cb,
+        ).pack(anchor="w", pady=(4, 0))
 
         self._player_lamp_after = None
 
@@ -527,23 +534,18 @@ class SerialPanel:
             self.tab_serial.config(height=height)
 
     def _reflow_serial_setup(self, wide: bool) -> None:
-        """通信方式とポートを、幅に応じて左右／縦に並べ替える。"""
-        if getattr(self, "_setup_wide", None) == wide:
+        """通信方式とポートは常に縦並び・全幅で表示し、ポート名の見切れを防ぐ。"""
+        _ = wide
+        if getattr(self, "_setup_wide", None) is False:
             return
-        self._setup_wide = wide
+        self._setup_wide = False
         try:
             self._transport_block.grid_forget()
             self._port_block.grid_forget()
-            if wide:
-                self._setup_row.columnconfigure(0, weight=1, uniform="setup")
-                self._setup_row.columnconfigure(1, weight=1, uniform="setup")
-                self._transport_block.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-                self._port_block.grid(row=0, column=1, sticky="ew")
-            else:
-                self._setup_row.columnconfigure(0, weight=1, uniform="")
-                self._setup_row.columnconfigure(1, weight=0, uniform="")
-                self._transport_block.grid(row=0, column=0, sticky="ew")
-                self._port_block.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+            self._setup_row.columnconfigure(0, weight=1, uniform="")
+            self._setup_row.columnconfigure(1, weight=0, uniform="")
+            self._transport_block.grid(row=0, column=0, sticky="ew")
+            self._port_block.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         except tk.TclError:
             pass
 

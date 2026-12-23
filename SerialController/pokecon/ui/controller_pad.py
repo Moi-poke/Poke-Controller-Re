@@ -282,6 +282,26 @@ class ControllerGUI:
             self._paint(name, True)
         self._paintHat()
 
+    def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
+        """テーマパレットを操作盤の色へ反映し、再描画する。"""
+        self.BODY = palette["vcon_body"]
+        self.BODY_EDGE = palette["vcon_outline"]
+        self.KEY = palette["vcon_btn"]
+        self.KEY_EDGE = palette["vcon_btn_outline"]
+        self.STICK_RING = palette["vcon_grip"]
+        self.KEY_TEXT = palette["vcon_btn_fg"]
+        self.BUTTON_ACTIVE_BG = palette["accent"]
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None:
+            try:
+                canvas.configure(background=palette["vcon_bg"])
+            except tk.TclError:
+                pass
+        try:
+            self.refit()
+        except Exception:
+            pass
+
     def _visibleHeight(self, height: int) -> int:
         """割り当てられた高さのうち、スクロールせずに見えている分。"""
         if self._height_limit is None:
