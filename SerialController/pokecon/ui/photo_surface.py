@@ -338,6 +338,46 @@ class PhotoImageSurface:
                 width=INNER_STROKE_WIDTH,
                 tags="overlay",
             )
+        for rect_item in overlay.extra_rects:
+            ox0, oy0 = self._to_display(rect_item.outer.x0, rect_item.outer.y0)
+            ox1, oy1 = self._to_display(rect_item.outer.x1, rect_item.outer.y1)
+            canvas.create_rectangle(
+                ox0,
+                oy0,
+                ox1,
+                oy1,
+                outline=hex_from_colorref(rect_item.outer_color),
+                width=OUTER_STROKE_WIDTH,
+                tags="overlay",
+            )
+            ix0, iy0 = self._to_display(rect_item.inner.x0, rect_item.inner.y0)
+            ix1, iy1 = self._to_display(rect_item.inner.x1, rect_item.inner.y1)
+            canvas.create_rectangle(
+                ix0,
+                iy0,
+                ix1,
+                iy1,
+                outline=hex_from_colorref(rect_item.color),
+                width=INNER_STROKE_WIDTH,
+                tags="overlay",
+            )
+        for text_item in overlay.extra_texts:
+            if not text_item.text:
+                continue
+            tx, ty = self._to_display(text_item.x, text_item.y)
+            _, _, dw, _ = self._dest
+            scale = dw / CAPTURE_SIZE[0] if CAPTURE_SIZE[0] > 0 else 1.0
+            font_pt = max(8, int(round(max(8, int(text_item.fontsize)) * scale * 0.75)))
+            font_face = text_item.font or BADGE_FACE
+            canvas.create_text(
+                tx,
+                ty,
+                text=text_item.text,
+                fill=hex_from_colorref(text_item.color),
+                font=(font_face, font_pt),
+                anchor=tk.NW,
+                tags="overlay",
+            )
         badge = overlay.badge
         if badge.visible and badge.text:
             self._draw_badge(canvas, badge)

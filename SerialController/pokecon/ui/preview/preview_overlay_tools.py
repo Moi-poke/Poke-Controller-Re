@@ -12,7 +12,10 @@ from pokecon.domain.preview_renderer import (
     TK_COLORREF,
     BadgeState,
     ImgRectState,
+    OverlayRectItem,
+    OverlayTextItem,
     RectState,
+    colorref_from_name,
 )
 
 
@@ -26,6 +29,12 @@ class PreviewOverlayToolsMixin:
         _guide: RectState
         _img_rect: ImgRectState
         _badge: BadgeState
+        _extra_rects: dict[str, OverlayRectItem]
+        _extra_rect_timers: dict[str, str]
+        _extra_rects_tuple: tuple[OverlayRectItem, ...]
+        _extra_texts: dict[str, OverlayTextItem]
+        _extra_text_timers: dict[str, str]
+        _extra_texts_tuple: tuple[OverlayTextItem, ...]
         _select_after_id: str | None
         _rect_after_id: str | None
         ss: Any
@@ -290,8 +299,8 @@ class PreviewOverlayToolsMixin:
             visible=True,
             # 未知の名前は白に落とす。Tk なら unknown color name で例外に
             # なっていたが、この経路は CaptureAreaProxy が debug で握り
-            # 潰すので、枠が出ない보다白で描くほうが取りこぼしが無い。
-            color=TK_COLORREF.get(outline, TK_COLORREF["white"]),
+            # 潰すので、枠が出ないより白で描くほうが取りこぼしが無い。
+            color=colorref_from_name(outline, TK_COLORREF["white"]),
         )
         if self._rect_after_id is not None:
             self.after_cancel(self._rect_after_id)
@@ -301,6 +310,189 @@ class PreviewOverlayToolsMixin:
         """ImgRect で描いた枠を隠す（状態は残すので同じ枠を使い回せる）。"""
         self._rect_after_id = None
         self._img_rect = replace(self._img_rect, visible=False)
+
+    # ------------------------------------------------------------------
+    # タグ付き矩形・テキストオーバーレイ / ポップアップ画像（ext 互換）
+    # ------------------------------------------------------------------
+    def _extra_rects_state(self) -> tuple[OverlayRectItem, ...]:
+        cached = getattr(self, "_extra_rects_tuple", None)
+        if cached is None:
+            cached = self._extra_rects_tuple = ()
+        return cached
+
+    def _extra_texts_state(self) -> tuple[OverlayTextItem, ...]:
+        cached = getattr(self, "_extra_texts_tuple", None)
+        if cached is None:
+            cached = self._extra_texts_tuple = ()
+        return cached
+
+    def _ensure_extra_overlay_stores(self) -> None:
+        if not hasattr(self, "_extra_rects"):
+            self._extra_rects = {}
+        if not hasattr(self, "_extra_rect_timers"):
+            self._extra_rect_timers = {}
+        if not hasattr(self, "_extra_rects_tuple"):
+            self._extra_rects_tuple = ()
+        if not hasattr(self, "_extra_texts"):
+            self._extra_texts = {}
+        if not hasattr(self, "_extra_text_timers"):
+            self._extra_text_timers = {}
+        if not hasattr(self, "_extra_texts_tuple"):
+            self._extra_texts_tuple = ()
+
+    def _sync_extra_rects_tuple(self) -> None:
+        self._extra_rects_tuple = tuple(self._extra_rects.values())
+
+    def _sync_extra_texts_tuple(self) -> None:
+        self._extra_texts_tuple = tuple(self._extra_texts.values())
+
+    def displayRectangle(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        *,
+        tag: str = "",
+        ms: int = 2000,
+        color: str = "blue",
+        outer_color: str = "white",
+    ) -> None:
+        """タグ付きの任意矩形をプレビューへ表示する（ms<=0 で常駐）。"""
+        self._ensure_extra_overlay_stores()
+        key = str(tag) if tag else f"rect_{id(self)}_{len(self._extra_rects)}"
+        prev_timer = self._extra_rect_timers.pop(key, None)
+        if prev_timer is not None:
+            try:
+                self.after_cancel(prev_timer)
+            except Exception:
+                pass
+        self._extra_rects[key] = OverlayRectItem(
+            tag=key,
+            outer=RectState(
+                x0=round(x1 - 1.0),
+                y0=round(y1 - 1.0),
+                x1=round(x2 + 1.0),
+                y1=round(y2 + 1.0),
+                visible=True,
+            ),
+            inner=RectState(
+                x0=round(x1),
+                y0=round(y1),
+                x1=round(x2),
+                y1=round(y2),
+                visible=True,
+            ),
+            color=colorref_from_name(color, TK_COLORREF["blue"]),
+            outer_color=colorref_from_name(outer_color, TK_COLORREF["white"]),
+        )
+        self._sync_extra_rects_tuple()
+        if int(ms) > 0:
+            self._extra_rect_timers[key] = self.after(
+                int(ms), lambda k=key: self.deleteRectangle(k)
+            )
+
+    def deleteRectangle(self, tag: str | None = None) -> None:
+        """タグ指定の矩形（None/空で全矩形）を消す。"""
+        self._ensure_extra_overlay_stores()
+        if not tag:
+            for timer_id in list(self._extra_rect_timers.values()):
+                try:
+                    self.after_cancel(timer_id)
+                except Exception:
+                    pass
+            self._extra_rect_timers.clear()
+            if self._extra_rects:
+                self._extra_rects.clear()
+                self._sync_extra_rects_tuple()
+            return
+        key = str(tag)
+        prev_timer = self._extra_rect_timers.pop(key, None)
+        if prev_timer is not None:
+            try:
+                self.after_cancel(prev_timer)
+            except Exception:
+                pass
+        if key in self._extra_rects:
+            del self._extra_rects[key]
+            self._sync_extra_rects_tuple()
+
+    def displayText(
+        self,
+        x: float,
+        y: float,
+        text: str,
+        *,
+        tag: str = "",
+        ms: int = 2000,
+        font: str = "",
+        fontsize: int = 20,
+        color: str = "black",
+    ) -> None:
+        """タグ付きの任意テキストをプレビューへ表示する（ms<=0 で常駐）。"""
+        self._ensure_extra_overlay_stores()
+        key = str(tag) if tag else f"text_{id(self)}_{len(self._extra_texts)}"
+        prev_timer = self._extra_text_timers.pop(key, None)
+        if prev_timer is not None:
+            try:
+                self.after_cancel(prev_timer)
+            except Exception:
+                pass
+        self._extra_texts[key] = OverlayTextItem(
+            tag=key,
+            x=round(x),
+            y=round(y),
+            text=str(text),
+            font=str(font or ""),
+            fontsize=max(8, int(fontsize)),
+            color=colorref_from_name(color, TK_COLORREF["black"]),
+        )
+        self._sync_extra_texts_tuple()
+        if int(ms) > 0:
+            self._extra_text_timers[key] = self.after(
+                int(ms), lambda k=key: self.deleteText(k)
+            )
+
+    def deleteText(self, tag: str | None = None) -> None:
+        """タグ指定のテキスト（None/空で全テキスト）を消す。"""
+        self._ensure_extra_overlay_stores()
+        if not tag:
+            for timer_id in list(self._extra_text_timers.values()):
+                try:
+                    self.after_cancel(timer_id)
+                except Exception:
+                    pass
+            self._extra_text_timers.clear()
+            if self._extra_texts:
+                self._extra_texts.clear()
+                self._sync_extra_texts_tuple()
+            return
+        key = str(tag)
+        prev_timer = self._extra_text_timers.pop(key, None)
+        if prev_timer is not None:
+            try:
+                self.after_cancel(prev_timer)
+            except Exception:
+                pass
+        if key in self._extra_texts:
+            del self._extra_texts[key]
+            self._sync_extra_texts_tuple()
+
+    def popupImage(self, image_bgr: Any, title: str = "image") -> Any:
+        """BGR 画像を別ウィンドウで表示する（GUI スレッド専用）。"""
+        import tkinter as tk
+
+        from PIL import Image, ImageTk
+
+        parent: Any = getattr(self, "master", None) or self
+        top = tk.Toplevel(parent)
+        top.title(str(title or "image"))
+        rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        photo = ImageTk.PhotoImage(image=Image.fromarray(rgb))
+        label = tk.Label(top, image=photo)
+        label._pokecon_photo = photo  # type: ignore[attr-defined]
+        label.pack()
+        return top
 
     # ------------------------------------------------------------------
     # 左上の状態バッジ

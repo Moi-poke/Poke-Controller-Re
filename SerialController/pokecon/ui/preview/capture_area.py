@@ -23,7 +23,9 @@ from pokecon.domain.preview_pump import (
 from pokecon.domain.preview_renderer import (
     BadgeState,
     ImgRectState,
+    OverlayRectItem,
     OverlayState,
+    OverlayTextItem,
     RectState,
     RenderResult,
     StickState,
@@ -200,6 +202,12 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
         self._stick_right = StickState()
         self._guide = RectState()
         self._img_rect = ImgRectState()
+        self._extra_rects: dict[str, OverlayRectItem] = {}
+        self._extra_rect_timers: dict[str, str] = {}
+        self._extra_rects_tuple: tuple[OverlayRectItem, ...] = ()
+        self._extra_texts: dict[str, OverlayTextItem] = {}
+        self._extra_text_timers: dict[str, str] = {}
+        self._extra_texts_tuple: tuple[OverlayTextItem, ...] = ()
         # 左上の状態バッジ。他の成分と同じ不変値で、setBadge が差し替える
         # だけ。初期値は非表示なので、状態を出さない面が黒い箱を描かない。
         self._badge = BadgeState()
@@ -402,6 +410,8 @@ class CaptureArea(PreviewStickControllerMixin, PreviewOverlayToolsMixin, tk.Fram
             guide=self._guide,
             img_rect=self._img_rect,
             badge=self._badge_state(),
+            extra_rects=self._extra_rects_state(),
+            extra_texts=self._extra_texts_state(),
         )
 
     def _badge_state(self) -> BadgeState:

@@ -49,7 +49,9 @@ from pokecon.domain.preview.overlay_spec import (
 from pokecon.domain.preview_renderer import (
     BadgeState,
     ImgRectState,
+    OverlayRectItem,
     OverlayState,
+    OverlayTextItem,
     RectState,
     RenderResult,
     SelfTestResult,
@@ -631,6 +633,8 @@ class GdiSurface:
             or overlay.guide.visible
             or overlay.img_rect.visible
             or (overlay.badge.visible and bool(overlay.badge.text))
+            or bool(overlay.extra_rects)
+            or bool(overlay.extra_texts)
         )
 
     def _select(self, pen: int, brush: int) -> None:
@@ -674,6 +678,33 @@ class GdiSurface:
             self._pen(_PS_SOLID, INNER_STROKE_WIDTH, img_rect.color), img_rect.inner
         )
 
+    def _draw_extra_rect(self, item: OverlayRectItem) -> None:
+        self._draw_rect(
+            self._pen(_PS_SOLID, OUTER_STROKE_WIDTH, item.outer_color), item.outer
+        )
+        self._draw_rect(
+            self._pen(_PS_SOLID, INNER_STROKE_WIDTH, item.color), item.inner
+        )
+
+    def _draw_extra_text(self, item: OverlayTextItem) -> None:
+        if not item.text:
+            return
+        mem = ctypes.c_void_p(self._memory_dc)
+        gdi = self._lib.gdi32
+        font_h = max(8, int(item.fontsize))
+        prev_font = gdi.SelectObject(mem, ctypes.c_void_p(self._font(font_h)))
+        gdi.SetBkMode(mem, _BKMODE_TRANSPARENT)
+        gdi.SetTextColor(mem, item.color)
+        for idx, line in enumerate(item.text.splitlines() or [item.text]):
+            gdi.TextOutW(
+                mem,
+                int(item.x),
+                int(item.y) + idx * (font_h + 2),
+                line,
+                len(line),
+            )
+        gdi.SelectObject(mem, prev_font)
+
     def _draw_badge(self, badge: BadgeState) -> None:
         dest_w = self._dest[2]
         scale = dest_w / CAPTURE_SIZE[0] if dest_w > 0 else 0.0
@@ -716,6 +747,10 @@ class GdiSurface:
             self._draw_rect(self._guide_pen, overlay.guide)
         if overlay.img_rect.visible:
             self._draw_img_rect(overlay.img_rect)
+        for rect_item in overlay.extra_rects:
+            self._draw_extra_rect(rect_item)
+        for text_item in overlay.extra_texts:
+            self._draw_extra_text(text_item)
         if overlay.badge.visible and overlay.badge.text:
             self._draw_badge(overlay.badge)
 

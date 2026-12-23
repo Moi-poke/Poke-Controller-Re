@@ -89,6 +89,26 @@ class CaptureAreaProxy:
         """枠の消去を GUI スレッドへ回す（非同期・戻り値なし）。"""
         self._marshal("deleteImageRect", *args, **kwargs)
 
+    def displayRectangle(self, *args: Any, **kwargs: Any) -> None:
+        """タグ付き矩形の描画を GUI スレッドへ回す（非同期・戻り値なし）。"""
+        self._marshal("displayRectangle", *args, **kwargs)
+
+    def deleteRectangle(self, *args: Any, **kwargs: Any) -> None:
+        """タグ付き矩形の消去を GUI スレッドへ回す（非同期・戻り値なし）。"""
+        self._marshal("deleteRectangle", *args, **kwargs)
+
+    def displayText(self, *args: Any, **kwargs: Any) -> None:
+        """タグ付きテキストの描画を GUI スレッドへ回す（非同期・戻り値なし）。"""
+        self._marshal("displayText", *args, **kwargs)
+
+    def deleteText(self, *args: Any, **kwargs: Any) -> None:
+        """タグ付きテキストの消去を GUI スレッドへ回す（非同期・戻り値なし）。"""
+        self._marshal("deleteText", *args, **kwargs)
+
+    def popupImage(self, *args: Any, **kwargs: Any) -> None:
+        """別窓での画像表示を GUI スレッドへ回す（非同期・戻り値なし）。"""
+        self._marshal("popupImage", *args, **kwargs)
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith(("_proxy_", "widget")):
             raise AttributeError(name)

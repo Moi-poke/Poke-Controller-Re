@@ -39,6 +39,7 @@ from pokecon.domain.preview.overlay_spec import (
 from pokecon.domain.preview_renderer import (
     BadgeState,
     OverlayState,
+    OverlayTextItem,
     RectState,
     RenderResult,
     SelfTestResult,
@@ -71,6 +72,7 @@ _UNIT_CIRCLE: Final[tuple[tuple[float, float], ...]] = tuple(
 )
 _DASH_PX = 4
 _BADGE_CACHE_SIZE = 4
+_TEXT_CACHE_SIZE = 32
 _BADGE_FONT_CANDIDATES: Final[tuple[str, ...]] = (
     "C:/Windows/Fonts/YuGothB.ttc",
     "C:/Windows/Fonts/meiryob.ttc",
@@ -346,6 +348,7 @@ class SdlSurface:
         self._has_frame = False
         self._overlay = OverlayState()
         self._badge_cache: dict[tuple[str, int, int], tuple[int, int, int]] = {}
+        self._text_cache: dict[tuple[str, int, int], tuple[int, int, int]] = {}
         self._self_test = SelfTestResult("not_run", None, (0, 0, 0, 0))
 
     @property
@@ -501,6 +504,10 @@ class SdlSurface:
             if tex:
                 dll.SDL_DestroyTexture(ctypes.c_void_p(tex))
         self._badge_cache.clear()
+        for tex, _, _ in self._text_cache.values():
+            if tex:
+                dll.SDL_DestroyTexture(ctypes.c_void_p(tex))
+        self._text_cache.clear()
         if self._texture:
             dll.SDL_DestroyTexture(ctypes.c_void_p(self._texture))
             self._texture = 0
@@ -571,6 +578,20 @@ class SdlSurface:
                     rgba_from_colorref(overlay.img_rect.color),
                     INNER_STROKE_WIDTH,
                 )
+            for rect_item in overlay.extra_rects:
+                self._draw_thick_rect(
+                    rect_item.outer,
+                    rgba_from_colorref(rect_item.outer_color),
+                    OUTER_STROKE_WIDTH,
+                )
+                self._draw_thick_rect(
+                    rect_item.inner,
+                    rgba_from_colorref(rect_item.color),
+                    INNER_STROKE_WIDTH,
+                )
+            for text_item in overlay.extra_texts:
+                if text_item.text:
+                    self._draw_extra_text(text_item)
             if overlay.badge.visible and overlay.badge.text:
                 self._draw_badge(overlay.badge)
         finally:
@@ -702,6 +723,67 @@ class SdlSurface:
             badge.text,
             font=font,
             fill=rgba_from_colorref(badge.foreground),
+        )
+        arr = np.ascontiguousarray(np.asarray(img, dtype=np.uint8))
+        tex = self._lib.create_streaming_texture(
+            self._renderer, _SDL_PIXELFORMAT_ABGR8888, (tw, th)
+        )
+        if not tex:
+            return None
+        dll = self._lib._dll
+        dll.SDL_SetTextureBlendMode(ctypes.c_void_p(tex), _SDL_BLENDMODE_BLEND)
+        if (
+            dll.SDL_UpdateTexture(
+                ctypes.c_void_p(tex), None, ctypes.c_void_p(arr.ctypes.data), tw * 4
+            )
+            != 0
+        ):
+            dll.SDL_DestroyTexture(ctypes.c_void_p(tex))
+            return None
+        return (tex, tw, th)
+
+    def _draw_extra_text(self, item: OverlayTextItem) -> None:
+        fw = self._frame_size[0]
+        scale = self._dest[2] / fw if fw > 0 else 1.0
+        px_size = max(8, int(round(max(8, int(item.fontsize)) * scale)))
+        key = (item.text, px_size, item.color)
+        cached = self._text_cache.get(key)
+        if cached is None:
+            cached = self._build_text_texture(item.text, px_size, item.color)
+            if cached is None:
+                return
+            if len(self._text_cache) >= _TEXT_CACHE_SIZE:
+                old_key = next(iter(self._text_cache))
+                old_tex, _, _ = self._text_cache.pop(old_key)
+                self._lib._dll.SDL_DestroyTexture(ctypes.c_void_p(old_tex))
+            self._text_cache[key] = cached
+        tex, tw, th = cached
+        tx, ty = self._to_display(item.x, item.y)
+        dest = _SDLRect(int(round(tx)), int(round(ty)), tw, th)
+        self._lib._dll.SDL_RenderCopy(
+            ctypes.c_void_p(self._renderer),
+            ctypes.c_void_p(tex),
+            None,
+            ctypes.byref(dest),
+        )
+
+    def _build_text_texture(
+        self, text: str, px_size: int, colorref: int
+    ) -> tuple[int, int, int] | None:
+        from PIL import Image, ImageDraw
+
+        font = _load_badge_font(px_size)
+        probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+        bbox = probe.multiline_textbbox((0, 0), text, font=font)
+        tw = max(1, int(bbox[2] - bbox[0]) + 4)
+        th = max(1, int(bbox[3] - bbox[1]) + 4)
+        img = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        draw.multiline_text(
+            (2 - bbox[0], 2 - bbox[1]),
+            text,
+            font=font,
+            fill=rgba_from_colorref(colorref),
         )
         arr = np.ascontiguousarray(np.asarray(img, dtype=np.uint8))
         tex = self._lib.create_streaming_texture(
