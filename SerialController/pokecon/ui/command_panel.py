@@ -22,8 +22,8 @@ from pokecon.domain.CommandLoader import CommandLoader
 from pokecon.domain.CommandTags import TAG_ALL
 from pokecon.ui import CommandPalette, TagEditor, WindowUtils, input_dialog
 from pokecon.ui.GuiAssets import CaptureAreaProxy
+from pokecon.ui.theme import palette_for
 from pokecon.ui.widgets.inline_inputs import InlineInputState, build_inline_inputs
-from pokecon.ui.widgets.tab_fit import TabFit
 from pokecon.ui.widgets.tooltip import Tooltip
 
 
@@ -79,7 +79,7 @@ class CommandPanel:
         self._on_running_state_changed_cb = on_running_state_changed
         self._command_history_provider = command_history_provider
         self._kind_filter = "all"  # all | py | mcu
-        self._tag_chip_buttons: list[ttk.Button] = []
+        self._tag_chip_buttons: list[tk.Button] = []
         self._tag_choices_cache: list[str] = [TAG_ALL]
         self._tv_syncing = False
         self._tv_item_meta: dict[str, tuple[str, str]] = {}
@@ -198,10 +198,8 @@ class CommandPanel:
         tab_command: Any,
         *,
         viewport: Any = None,
-        clean_chrome: bool = False,
     ) -> None:
         """コマンドタブを組み立ててツールチップを付与する。"""
-        self._clean_chrome = bool(clean_chrome)
         self._build_command_frame(tab_command, viewport=viewport)
         self._tooltips = [
             Tooltip(widget, text)
@@ -293,15 +291,13 @@ class CommandPanel:
         self.search_entry = ttk.Entry(
             search_row,
             textvariable=self.search_name,
-            style="App.TEntry" if getattr(self, "_clean_chrome", False) else "TEntry",
+            style="App.TEntry",
         )
         self.search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         field_bg = ttk.Style(self.root).lookup("TEntry", "fieldbackground")
         self.search_hint = tk.Label(
             self.search_entry,
-            text="スクリプトを検索..."
-            if getattr(self, "_clean_chrome", False)
-            else "コマンドを検索...",
+            text="スクリプトを検索...",
             foreground="#767676",
             background=field_bg or "#FFFFFF",
             borderwidth=0,
@@ -342,24 +338,18 @@ class CommandPanel:
             width=8,
             style="App.TCombobox",
         )
-        if getattr(self, "_clean_chrome", False):
-            self.kind_cb.grid(row=0, column=1, sticky="e")
-            self.kind_cb.bind(
-                "<<ComboboxSelected>>",
-                lambda _e: self._set_kind_filter(
-                    {"すべて": "all", "Python": "py", "MCU": "mcu"}.get(
-                        self._kind_var.get(), "all"
-                    )
-                ),
-            )
-        else:
-            self.reloadCommandButton.grid(row=0, column=1, padx=(0, 2))
-            self.OpenCommandDirButton.grid(row=0, column=2)
+        self.kind_cb.grid(row=0, column=1, sticky="e")
+        self.kind_cb.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self._set_kind_filter(
+                {"すべて": "all", "Python": "py", "MCU": "mcu"}.get(
+                    self._kind_var.get(), "all"
+                )
+            ),
+        )
 
-        # --- 2) 種別フィルタ（すべて / Python / MCU） + タグ編集 ---
+        # --- 2) 種別フィルタ内部状態（サブボタン互換） + タグ編集 ---
         filter_row = ttk.Frame(self.filter_f)
-        if not getattr(self, "_clean_chrome", False):
-            filter_row.pack(fill="x", side="top", pady=(4, 2))
         self.filter_row = filter_row
         self._kind_btns: dict[str, ttk.Button] = {}
         for key, label in (("all", "すべて"), ("py", "Python"), ("mcu", "MCU")):
@@ -394,20 +384,11 @@ class CommandPanel:
             show="headings",
             selectmode="browse",
             height=5,
-            style="App.Treeview"
-            if getattr(self, "_clean_chrome", False)
-            else "Treeview",
+            style="App.Treeview",
         )
         self.command_tv.heading("kind", text="種別")
-        self.command_tv.heading(
-            "name",
-            text="スクリプト名"
-            if getattr(self, "_clean_chrome", False)
-            else "コマンド名",
-        )
-        self.command_tv.heading(
-            "status", text="結果" if getattr(self, "_clean_chrome", False) else "直近"
-        )
+        self.command_tv.heading("name", text="スクリプト名")
+        self.command_tv.heading("status", text="結果")
         self.command_tv.column(
             "kind", width=38, minwidth=36, stretch=False, anchor="center"
         )
@@ -485,17 +466,8 @@ class CommandPanel:
 
         self.Commands_f.pack(fill="both", expand=True, side="top")
         self.Commands_2_f.pack(fill="x", side="bottom", pady=(2, 2))
-        # clean_chrome では TabFit/ScrollHost を使わず Treeview だけ伸縮させる
-        if getattr(self, "_clean_chrome", False):
-            self.command_lf.pack(fill="both", expand=True)
-            self._command_tab_fit = None
-        else:
-            self._command_tab_fit = TabFit(
-                self.tab_command,
-                self.command_lf,
-                viewport if viewport is not None else self._tabs_scroll_provider(),
-                expand_height=True,
-            )
+        self.command_lf.pack(fill="both", expand=True)
+        self._command_tab_fit = None
         self._apply_run_card_border()
 
     def _make_kind_filter_cmd(self, key: str) -> Any:
@@ -528,8 +500,7 @@ class CommandPanel:
         self._palette_colors = palette
         self._apply_run_card_border()
         self._sync_search_hint()
-        if getattr(self, "_clean_chrome", False):
-            self._rebuild_tag_chips()
+        self._rebuild_tag_chips()
         tv = getattr(self, "command_tv", None)
         if tv is not None:
             try:
@@ -629,56 +600,45 @@ class CommandPanel:
                 pass
         self._tag_chip_buttons = []
         active = self.tag_name.get() or TAG_ALL
-        clean = bool(getattr(self, "_clean_chrome", False))
-        pal = self._palette_colors or {}
+        pal = self._palette_colors or palette_for("light")
         for tag in self._tag_choices_cache:
-            if clean and pal:
-                is_on = tag == active
-                btn_tk = tk.Button(
-                    frame,
-                    text=tag,
-                    command=self._make_tag_chip_cmd(tag),
-                    bg=pal["bg_selected"] if is_on else pal["bg_card"],
-                    fg=pal["fg_selected"] if is_on else pal["text_secondary"],
-                    activebackground=pal["bg_hover"],
-                    activeforeground=pal["text_primary"],
-                    relief="flat",
-                    bd=0,
-                    highlightthickness=1,
-                    highlightbackground=pal["accent"] if is_on else pal["border"],
-                    padx=6,
-                    pady=1,
-                    font=("Yu Gothic UI", 8),
-                    cursor="hand2",
-                )
-                self._tag_chip_buttons.append(btn_tk)  # type: ignore[arg-type]  # クリーンルーム時はフラット tk.Button
-            else:
-                btn = ttk.Button(
-                    frame,
-                    text=tag,
-                    style="ChipActive.TButton" if tag == active else "Chip.TButton",
-                    command=self._make_tag_chip_cmd(tag),
-                )
-                self._tag_chip_buttons.append(btn)
-        if clean and pal:
-            edit_btn = tk.Button(
+            is_on = tag == active
+            btn_tk = tk.Button(
                 frame,
-                text="+ タグ編集",
-                command=self.openTagEditor,
-                bg=pal["bg_panel"],
-                fg=pal["text_secondary"],
+                text=tag,
+                command=self._make_tag_chip_cmd(tag),
+                bg=pal["bg_selected"] if is_on else pal["bg_card"],
+                fg=pal["fg_selected"] if is_on else pal["text_secondary"],
                 activebackground=pal["bg_hover"],
                 activeforeground=pal["text_primary"],
                 relief="flat",
                 bd=0,
                 highlightthickness=1,
-                highlightbackground=pal["bg_panel"],
-                padx=5,
+                highlightbackground=pal["accent"] if is_on else pal["border"],
+                padx=6,
                 pady=1,
                 font=("Yu Gothic UI", 8),
                 cursor="hand2",
             )
-            self._tag_chip_buttons.append(edit_btn)  # type: ignore[arg-type]  # クリーンルーム時はフラット tk.Button
+            self._tag_chip_buttons.append(btn_tk)
+        edit_btn = tk.Button(
+            frame,
+            text="+ タグ編集",
+            command=self.openTagEditor,
+            bg=pal["bg_panel"],
+            fg=pal["text_secondary"],
+            activebackground=pal["bg_hover"],
+            activeforeground=pal["text_primary"],
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=pal["bg_panel"],
+            padx=5,
+            pady=1,
+            font=("Yu Gothic UI", 8),
+            cursor="hand2",
+        )
+        self._tag_chip_buttons.append(edit_btn)
         self._reflow_tag_chips()
 
     def _make_tag_chip_cmd(self, tag: str) -> Any:
@@ -694,53 +654,29 @@ class CommandPanel:
         if frame is None or not self._tag_chip_buttons:
             return
         width = int(getattr(event, "width", 0) or frame.winfo_width() or 0)
-        viewport = self._tabs_scroll_provider()
-        vp_canvas = getattr(viewport, "canvas", None)
-        if vp_canvas is not None and not getattr(self, "_clean_chrome", False):
-            try:
-                vp_w = int(vp_canvas.winfo_width())
-                if vp_w > 100:
-                    width = min(width, vp_w - 48) if width > 60 else vp_w - 48
-            except (tk.TclError, ValueError):
-                pass
         if width < 60:
             width = 360
         for child in frame.winfo_children():
-            child.grid_forget()
             child.place_forget()
-        if getattr(self, "_clean_chrome", False):
-            x = 0
-            y = 0
-            row_h = 0
-            gap_x = 4
-            gap_y = 4
-            for btn in self._tag_chip_buttons:
-                req_w = int(btn.winfo_reqwidth())
-                req_h = int(btn.winfo_reqheight())
-                if x > 0 and x + req_w > width:
-                    x = 0
-                    y += row_h + gap_y
-                    row_h = 0
-                btn.place(x=x, y=y, width=min(req_w, width), height=req_h)
-                x += req_w + gap_x
-                row_h = max(row_h, req_h)
-            try:
-                frame.configure(height=max(24, y + row_h + 2))
-            except tk.TclError:
-                pass
-            return
-        row = 0
-        col = 0
-        used_w = 0
+        x = 0
+        y = 0
+        row_h = 0
+        gap_x = 4
+        gap_y = 4
         for btn in self._tag_chip_buttons:
-            bw = max(40, int(btn.winfo_reqwidth()) + 6)
-            if col > 0 and used_w + bw > width:
-                row += 1
-                col = 0
-                used_w = 0
-            btn.grid(row=row, column=col, sticky="w", padx=(0, 3), pady=(0, 2))
-            used_w += bw
-            col += 1
+            req_w = int(btn.winfo_reqwidth())
+            req_h = int(btn.winfo_reqheight())
+            if x > 0 and x + req_w > width:
+                x = 0
+                y += row_h + gap_y
+                row_h = 0
+            btn.place(x=x, y=y, width=min(req_w, width), height=req_h)
+            x += req_w + gap_x
+            row_h = max(row_h, req_h)
+        try:
+            frame.configure(height=max(24, y + row_h + 2))
+        except tk.TclError:
+            pass
 
     def _latest_history_badges(self) -> dict[tuple[str, str], tuple[str, str]]:
         """各コマンドの最新実行結果を短い記号と色タグへ写す。"""

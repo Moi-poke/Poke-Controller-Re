@@ -1158,9 +1158,7 @@ class PokeControllerApp:
         self.tab_history = self.run_history_host
         self.run_list_host.pack(side="top", fill="both", expand=True)
 
-        self.command_panel.build(
-            self.run_list_host, viewport=self.right_dock, clean_chrome=True
-        )
+        self.command_panel.build(self.run_list_host, viewport=self.right_dock)
         self.history_panel.build(self.run_history_host, viewport=self.right_dock)
         self.theme_manager.subscribe(self.command_panel.apply_theme)
         self.theme_manager.subscribe(self.history_panel.apply_theme)
@@ -1194,9 +1192,7 @@ class PokeControllerApp:
         _outer, card_body = mk_card(
             body, "手動入力 & 仮想コントローラ", pal, right_text="Pro / Joy-Con"
         )
-        self.controller_panel.build(
-            card_body, viewport=self._control_scroll, clean_chrome=True
-        )
+        self.controller_panel.build(card_body, viewport=self._control_scroll)
 
     def _build_connect_tab_contents(self) -> None:
         """接続タブ: ScrollableFrame ＋ 白カード 2 枚（シリアル / Switch-bcon）。"""
@@ -1206,7 +1202,7 @@ class PokeControllerApp:
         body = self._connect_scroll.body
         tk.Frame(body, bg=pal["bg_panel"], height=8).pack(fill="x")
         _s_outer, s_body = mk_card(body, "シリアル通信・Switch-bcon 接続", pal)
-        self.serial_panel.build(s_body, clean_chrome=True)
+        self.serial_panel.build(s_body)
         self.bcon_embedded_host = self.serial_panel.bcon_host
         self.bcon_panel.build(
             self.setting_nb, self.tab_serial, embedded_parent=self.bcon_embedded_host

@@ -22,7 +22,6 @@ from pokecon.ui.widgets.spacing import (
     TAB_PAD_X,
     TAB_PAD_Y,
     px,
-    set_label_wrap,
 )
 from pokecon.ui.widgets.tooltip import Tooltip
 
@@ -251,10 +250,8 @@ class ControllerPanel:
         tab_controller: Any,
         *,
         viewport: Any = None,
-        clean_chrome: bool = False,
     ) -> None:
         """コントローラタブを組み立ててツールチップを付与する。"""
-        self._clean_chrome = bool(clean_chrome)
         if viewport is not None:
 
             def _vp() -> Any:
@@ -320,15 +317,11 @@ class ControllerPanel:
             self.tab_controller = tab_controller
         self.control_lf = ttk.Frame(
             self.tab_controller,
-            style="Card.TFrame" if getattr(self, "_clean_chrome", False) else "TFrame",
+            style="Card.TFrame",
             padding=(px(self.root, TAB_PAD_X), px(self.root, TAB_PAD_Y)),
         )
         self.control_lf.columnconfigure(0, weight=1)
-        if getattr(self, "_clean_chrome", False):
-            self.control_lf.pack(fill="x", expand=True)
-        else:
-            self.control_lf.place(x=5, y=5)
-            self.control_lf.bind("<Configure>", self._fit_control_viewport, add="+")
+        self.control_lf.pack(fill="x", expand=True)
 
         self.is_use_keyboard = tk.BooleanVar()
         self.cb_use_keyboard = ttk.Checkbutton(self.control_lf)
@@ -387,13 +380,8 @@ class ControllerPanel:
         )
 
         self.hidhide_row = ttk.Frame(self.control_lf)
-        if getattr(self, "_clean_chrome", False):
-            # クリーンルーム時は別行に置いて上のチェックボックス列幅を圧迫させない
-            self.hidhide_row.grid(
-                row=3, column=0, columnspan=2, sticky="ew", pady=(2, 4)
-            )
-        else:
-            self.hidhide_row.grid(row=2, column=1, sticky="e")
+        # 別行に置いて上のチェックボックス列幅を圧迫させない。
+        self.hidhide_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(2, 4))
         self.hidhide_reason = ttk.Label(self.hidhide_row, text="HidHide 未設定")
         self.hidhide_reason.pack(side="left")
         self.hidhide_setup_btn = ttk.Button(
@@ -711,42 +699,9 @@ class ControllerPanel:
             return 480
 
     def _fit_control_viewport(self, event: Any = None) -> None:
-        """見えている幅・高さへ、操作欄と操作盤を収める。"""
+        """操作盤の表示領域を現在のカード幅へ合わせる。"""
         if getattr(self, "_closing", False):
             return
-        if getattr(self, "_clean_chrome", False):
-            dock = getattr(self, "controller_dock", None)
-            if dock is not None:
-                try:
-                    dock._refit_embedded()
-                except Exception:
-                    pass
-            return
-        frame = getattr(self, "control_lf", None)
-        dock_area = getattr(self, "_dock_area", None)
-        if frame is None or dock_area is None:
-            return
-        width = self._control_available_width()
-        wrap = max(120, width - 36)
-        for label in (
-            getattr(self, "send_target_label", None),
-            getattr(self, "manual_state_label", None),
-            getattr(self, "gamepad_status_label", None),
-            getattr(self, "arbitration_hint", None),
-        ):
-            if label is not None:
-                set_label_wrap(label, wrap)
-        set_label_wrap(getattr(self, "hidhide_reason", None), max(100, wrap - 130))
-        try:
-            if int(float(frame.place_info().get("width") or 0)) != width:
-                frame.place_configure(width=width)
-            tab_height = max(frame.winfo_reqheight() + 10, _TAB_MIN_HEIGHT)
-            size = (min(width, 520), tab_height)
-            if getattr(self, "_control_tab_size", None) != size:
-                self._control_tab_size = size
-                self.tab_controller.config(width=size[0], height=size[1])
-        except (tk.TclError, AssertionError):
-            pass
         dock = getattr(self, "controller_dock", None)
         if dock is not None:
             try:

@@ -208,9 +208,8 @@ class SerialPanel:
     def _bind_release_focus(self, container: Any, target: Any) -> None:
         _bind_release_focus(self.root, container, target)
 
-    def build(self, tab_serial: Any, *, clean_chrome: bool = False) -> None:
+    def build(self, tab_serial: Any) -> None:
         """シリアルタブを組み立ててツールチップを付与する。"""
-        self._clean_chrome = bool(clean_chrome)
         self._build_serial_frame(tab_serial)
         self._tooltips = [
             Tooltip(widget, text)
@@ -277,8 +276,8 @@ class SerialPanel:
             pass
         self.serial_lf = ttk.Frame(
             self.tab_serial,
-            style="Card.TFrame" if getattr(self, "_clean_chrome", False) else "TFrame",
-            padding=(6, 4) if getattr(self, "_clean_chrome", False) else (8, 4),
+            style="Card.TFrame",
+            padding=(6, 4),
         )
         self.serial_lf.columnconfigure(0, weight=1)
 
@@ -467,17 +466,8 @@ class SerialPanel:
                 break
             ancestor = ancestor.master
         self._serial_viewport = viewport
-        if getattr(self, "_clean_chrome", False):
-            self.serial_lf.pack(fill="x", expand=True)
-            self._reflow_serial_setup(False)
-        else:
-            self.serial_lf.place(x=5, y=0)
-            self.tab_serial.bind("<Configure>", self._fit_serial_viewport, add="+")
-            self.tab_serial.bind("<Map>", self._fit_serial_viewport, add="+")
-            self.serial_lf.bind("<Configure>", self._fit_serial_viewport, add="+")
-            if viewport is not self.tab_serial:
-                viewport.bind("<Configure>", self._fit_serial_viewport, add="+")
-            self.root.after_idle(self._fit_serial_viewport)
+        self.serial_lf.pack(fill="x", expand=True)
+        self._reflow_serial_setup(False)
         self._bind_release_focus(self.serial_lf, self.tab_serial)
         self._refresh_bcon_rows()
         self._poll_connection_summary()
@@ -497,67 +487,9 @@ class SerialPanel:
         set_label_wrap(label, wrap)
 
     def _fit_serial_viewport(self, event: Any = None) -> None:
-        """他タブで広がった内枠ではなく、実際に見える幅へ接続欄を収める。"""
-        if getattr(self, "_closing", False) or getattr(self, "_clean_chrome", False):
-            return
-        frame = self.serial_lf
-        viewport = self._serial_viewport
-        if (
-            event is not None
-            and event.type == tk.EventType.Map
-            and isinstance(viewport, tk.Canvas)
-        ):
-            viewport.xview_moveto(0.0)
-            viewport.yview_moveto(0.0)
-        requested_width = frame.winfo_reqwidth() + 10
-        viewport_width = viewport.winfo_width()
-        root_width = 1
-        try:
-            root_width = int(self.root.winfo_width())
-        except Exception:
-            root_width = 1
-        if viewport is self.tab_serial:
-            if root_width <= 1:
-                # まだ実寸が無い（組み立て直後）。ここで折り返すと、要求幅と
-                # 折り返しが互いを変えて振動する。Map/Configure で測り直す。
-                return
-            # タブ自身の幅は、折り返しを変えると要求幅が変わって振動する。
-            # 親（窓）の実寸を使い、幅→折り返し→幅 の循環を作らない。
-            viewport_width = max(viewport_width, root_width)
-        if viewport_width <= 1:
-            viewport_width = requested_width
-        if viewport is self.tab_serial:
-            available = viewport_width - 10
-        else:
-            right = viewport.winfo_rootx() + viewport_width
-            available = right - self.tab_serial.winfo_rootx() - 10
-        width = max(1, min(viewport_width - 10, available))
-        if int(float(frame.place_info().get("width") or 0)) != width:
-            frame.place_configure(width=width)
-        # 通信方式とポートは、広ければ 1 行に並べて縦を詰める。
-        self._reflow_serial_setup(width >= 470)
-        # 失敗理由・復旧案内は、見えている幅に収まるなら 1 行で出す。
-        # 300 固定だと、広いタブでも 2 行になり、縦を無駄に食う。
-        notice_wrap = max(120, width - 12)
-        for label in (
-            self.com_port_notice,
-            self.connection_result,
-        ):
-            self._set_wrap(label, notice_wrap)
-        # 説明・詳細は読みやすい行長に抑える（幅いっぱいには伸ばさない）。
-        wrap = max(120, min(420, width - 12))
-        for label in (
-            self.transport_description,
-            self.connection_details,
-            self.baud_current,
-        ):
-            self._set_wrap(label, wrap)
-        # 幅は枠の place で決める。タブ自身の幅は変えない
-        # （変えると、幅→折り返し→要求幅→幅 の循環になる）。
-        height = max(frame.winfo_reqheight() + 10, _TAB_MIN_HEIGHT)
-        if getattr(self, "_serial_requested_height", None) != height:
-            self._serial_requested_height = height
-            self.tab_serial.config(height=height)
+        """接続欄は pack で幅追従するため、ここでは追加調整しない。"""
+        _ = event
+        return
 
     def _reflow_serial_setup(self, wide: bool) -> None:
         """通信方式とポートは常に縦並び・全幅で表示し、ポート名の見切れを防ぐ。"""
