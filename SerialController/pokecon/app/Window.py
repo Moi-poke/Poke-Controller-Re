@@ -59,6 +59,7 @@ from pokecon.ui.shell import (
     apply_btn_variant,
     mk_btn,
     mk_card,
+    register_role,
     retheme_tree,
 )
 from pokecon.ui.shell.clean_cards import (
@@ -1102,7 +1103,7 @@ class PokeControllerApp:
         """実行タブ内に『スクリプト一覧 / 実行履歴』切替を組む（ScrollHost なし）。"""
         pal = self.theme_manager.palette
         bar = tk.Frame(self.tab_command, bg=pal["bg_panel"])
-        bar._clean_role = "panel_bg"  # type: ignore[attr-defined]
+        register_role(bar, "panel_bg")
         bar.pack(side="top", fill="x", padx=8, pady=(8, 4))
         self._run_subview = "list"
 
@@ -1151,9 +1152,9 @@ class PokeControllerApp:
         ).pack(side="right", padx=(0, 4))
 
         self.run_list_host = tk.Frame(self.tab_command, bg=pal["bg_panel"])
-        self.run_list_host._clean_role = "panel_bg"  # type: ignore[attr-defined]
+        register_role(self.run_list_host, "panel_bg")
         self.run_history_host = tk.Frame(self.tab_command, bg=pal["bg_panel"])
-        self.run_history_host._clean_role = "panel_bg"  # type: ignore[attr-defined]
+        register_role(self.run_history_host, "panel_bg")
         self.tab_history = self.run_history_host
         self.run_list_host.pack(side="top", fill="both", expand=True)
 
@@ -1239,7 +1240,7 @@ class PokeControllerApp:
         )
 
         th_row = tk.Frame(prof_body, bg=pal["bg_card"])
-        th_row._clean_role = "card_bg"  # type: ignore[attr-defined]
+        register_role(th_row, "card_bg")
         th_row.pack(fill="x", pady=(0, 6))
         th_lbl = tk.Label(
             th_row,
@@ -1248,7 +1249,7 @@ class PokeControllerApp:
             fg=pal["text_secondary"],
             font=FONT_UI_SM,
         )
-        th_lbl._clean_role = "card_secondary"  # type: ignore[attr-defined]
+        register_role(th_lbl, "card_secondary")
         th_lbl.pack(side="left", padx=(0, 8))
         self._theme_light_btn = mk_btn(
             th_row,
@@ -1274,7 +1275,7 @@ class PokeControllerApp:
         self._theme_dark_btn.pack(side="left")
 
         prof_row = tk.Frame(prof_body, bg=pal["bg_card"])
-        prof_row._clean_role = "card_bg"  # type: ignore[attr-defined]
+        register_role(prof_row, "card_bg")
         prof_row.pack(fill="x", pady=(0, 6))
         pn_lbl = tk.Label(
             prof_row,
@@ -1283,7 +1284,7 @@ class PokeControllerApp:
             fg=pal["text_secondary"],
             font=FONT_UI_SM,
         )
-        pn_lbl._clean_role = "card_secondary"  # type: ignore[attr-defined]
+        register_role(pn_lbl, "card_secondary")
         pn_lbl.pack(side="left", padx=(0, 8))
         prof_name = self.profile if self.profile else "既定 (settings.ini)"
         pv_lbl = tk.Label(
@@ -1293,11 +1294,11 @@ class PokeControllerApp:
             fg=pal["text_primary"],
             font=FONT_UI_SM,
         )
-        pv_lbl._clean_role = "card_title"  # type: ignore[attr-defined]
+        register_role(pv_lbl, "card_title")
         pv_lbl.pack(side="left")
 
         sw_row = tk.Frame(prof_body, bg=pal["bg_card"])
-        sw_row._clean_role = "card_bg"  # type: ignore[attr-defined]
+        register_role(sw_row, "card_bg")
         sw_row.pack(fill="x", pady=(0, 2))
         sw_lbl = tk.Label(
             sw_row,
@@ -1306,7 +1307,7 @@ class PokeControllerApp:
             fg=pal["text_secondary"],
             font=FONT_UI_SM,
         )
-        sw_lbl._clean_role = "card_secondary"  # type: ignore[attr-defined]
+        register_role(sw_lbl, "card_secondary")
         sw_lbl.pack(side="left", padx=(0, 8))
         for _cname, hex_color in SHELL_PROFILE_COLORS:
             sw = tk.Button(

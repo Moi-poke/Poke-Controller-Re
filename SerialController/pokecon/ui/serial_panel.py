@@ -51,13 +51,13 @@ _TAB_MIN_HEIGHT = 280
 #: 入力調停の候補が意味する動作。送信側の実装（core/serial/arbitration.py）
 #: に合わせて書く。未知の候補は名前だけを出す（意味を推測しない）。
 _ARBITRATION_HINTS = {
-    "off": "どちらも断りません（本家と同じ挙動）。",
+    "off": "どちらも断りません（既定の挙動）。",
     "script": "コマンド実行中は手動入力を断ります（一時停止すれば操作できます）。",
     "human": "手で触った直後は、スクリプトの操作を断ります。",
 }
 #: 画面に出す名前。設定ファイルの内部値（off/human/script）は変えない。
 _ARBITRATION_LABELS = {
-    "off": "両方受け付ける（本家）",
+    "off": "両方許可",
     "human": "手動を優先",
     "script": "コマンドを優先",
 }
@@ -949,7 +949,7 @@ class SerialPanel:
         elif mode == "human":
             message += "　手で触った直後はスクリプトの操作を断ります。"
         else:
-            message += "　どちらも断りません（本家と同じ挙動）。"
+            message += "　どちらも断りません（既定の挙動）。"
         print(message)
         logger.info(message)
         self._on_setting_changed()

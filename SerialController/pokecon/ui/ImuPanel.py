@@ -213,11 +213,11 @@ class ImuPanel:
         heading.grid(row=0, column=0, sticky=tk.W, padx=(0, px(frame, GAP_GROUP)))
         self._stats_var = tk.StringVar(value="停止中")
         self._stats_label = ttk.Label(
-            frame, textvariable=self._stats_var, wraplength=180, justify=tk.LEFT
+            frame, textvariable=self._stats_var, wraplength=200, justify=tk.LEFT
         )
-        self._stats_label.grid(row=0, column=1, sticky=tk.W, padx=4)
+        self._stats_label.grid(row=0, column=1, columnspan=2, sticky=tk.E, padx=4)
         controls = ttk.Frame(frame)
-        controls.grid(row=0, column=2, sticky=tk.E)
+        controls.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(4, 0))
         ttk.Button(controls, text="3Dプレビュー", command=self._on_motion_preview).pack(
             side=tk.LEFT, padx=(0, px(frame, GAP_ITEM))
         )
@@ -226,7 +226,7 @@ class ImuPanel:
         )
         self._btn_detail.pack(side=tk.LEFT, padx=(0, px(frame, GAP_ITEM)))
         self._btn_toggle = ttk.Button(controls, text="開始", command=self._on_toggle)
-        self._btn_toggle.pack(side=tk.LEFT)
+        self._btn_toggle.pack(side=tk.RIGHT)
 
         # 低頻度のジャイロ詳細（入力源・反転・倍率・感度・キャリブレーション・
         # 記録/再生・手動値）は別ダイアログ（Toplevel）へ分離して操作タブを簡潔に保つ。

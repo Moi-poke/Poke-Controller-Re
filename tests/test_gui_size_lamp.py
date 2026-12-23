@@ -123,9 +123,9 @@ def test_window_has_minimum_size() -> None:
     assert MIN_COMPACT_WIDTH < MIN_WINDOW_WIDTH
     src = Path("SerialController/pokecon/app/Window.py").read_text(encoding="utf-8")
     assert ".minsize(" in src
-    # 窓全体ではなく、設定タブの欄の中だけをスクロールさせる。
-    assert "ScrollHost(self.frame_1)" in src
-    assert "ScrollHost(self.root)" not in src
+    # 窓全体ではなく、設定タブ内だけ ScrollableFrame でスクロールさせる。
+    assert "ScrollableFrame(" in src
+    assert "ScrollableFrame(self.root" not in src
     # レイアウトが確定してからでないと下限を誤る。構築時厳禁。
     assert src.index("_build_preview()") < src.index("self._apply_content_minsize()")
     build_ui = src[src.index("def _build_ui") : src.index("def _build_setting_tabs")]
@@ -133,20 +133,16 @@ def test_window_has_minimum_size() -> None:
 
 
 def test_window_puts_the_three_areas_on_draggable_panes() -> None:
-    """プレビュー・設定タブ・ログは仕切り（PaneArranger）に載せる。
-
-    行の重みで固定していた頃は大きさを変えられなかった。並べ方と仕切りの
-    振る舞いは tests/test_pane_layout_contract.py が実物の Tk で見る。
-    """
+    """プレビュー・ログ・右ドックはドラッグ可能な PanedWindow に載せる。"""
     src = Path("SerialController/pokecon/app/Window.py").read_text(encoding="utf-8")
-    assert "PaneArranger(" in src
+    assert "self.h_pane = ttk.PanedWindow(" in src
+    assert "self.left_pane = ttk.PanedWindow(" in src
     for area in (
-        '"preview": self.preview_area',
-        '"tabs": self.tabs_scroll',
-        '"log": log_area',
+        "self.left_pane.add(self.preview_card",
+        "self.left_pane.add(self._log_card_host",
+        "self.h_pane.add(self.right_dock",
     ):
         assert area in src
-    assert "self.frame_1.rowconfigure(1, weight=1)" not in src
 
 
 def test_transport_list_has_switch_bcon_without_pico() -> None:
@@ -166,18 +162,20 @@ def test_setting_tab_change_releases_focus() -> None:
 
     assert hasattr(PokeControllerApp, "_unfocus_setting_tab")
     src = Path("SerialController/pokecon/app/Window.py").read_text(encoding="utf-8")
-    assert "NotebookTabChanged" in src
+    assert "on_tab_changed=lambda _k: self._unfocus_setting_tab()" in src
     assert "focus_set" in src
 
 
 def test_setting_tabs_separate_four_sections() -> None:
-    """シリアル/コントローラ/オーディオ/コマンドはタブ分離する。"""
+    """実行/操作/接続/機器の 4 タブへ分離する。"""
     from pokecon.app import Window
 
     assert hasattr(Window.PokeControllerApp, "_build_setting_tabs")
-    src = Path("SerialController/pokecon/app/Window.py").read_text(encoding="utf-8")
-    for tab in ("シリアル", "コントローラ", "オーディオ", "コマンド"):
-        assert tab in src
+    chrome_src = Path("SerialController/pokecon/ui/shell/chrome.py").read_text(
+        encoding="utf-8"
+    )
+    for tab in ("実行", "操作", "接続", "機器"):
+        assert tab in chrome_src
     for path, frame in (
         ("SerialController/pokecon/ui/serial_panel.py", "tab_serial"),
         ("SerialController/pokecon/ui/controller_panel.py", "tab_controller"),

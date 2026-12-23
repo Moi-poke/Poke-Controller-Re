@@ -10,8 +10,19 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from pokecon.ui.shell.tokens import FONT_UI, FONT_UI_BOLD, FONT_UI_SM
+
+# 動的属性代入と type: ignore を避けるため、ウィジェットの役割は WeakKeyDictionary で管理する。
+_ROLES: WeakKeyDictionary[tk.Misc, str] = WeakKeyDictionary()
+_VARIANTS: WeakKeyDictionary[tk.Button, str] = WeakKeyDictionary()
+_CHECK_KEYS: WeakKeyDictionary[tk.Checkbutton, tuple[str, str]] = WeakKeyDictionary()
+
+
+def register_role(widget: tk.Misc, role: str) -> None:
+    """ウィジェットのテーマ役割を登録する。"""
+    _ROLES[widget] = role
 
 
 def _btn_colors(pal: dict[str, str], variant: str) -> tuple[str, str, str, str, str]:
@@ -99,7 +110,7 @@ def apply_btn_variant(btn: tk.Button, pal: dict[str, str], variant: str) -> None
         highlightbackground=bd,
         highlightcolor=pal["accent"],
     )
-    btn._clean_variant = variant  # type: ignore[attr-defined]  # テーマ切替時の再配色用
+    _VARIANTS[btn] = variant
 
 
 def mk_btn(
@@ -137,7 +148,7 @@ def mk_btn(
     )
     if width is not None:
         btn.configure(width=width)
-    btn._clean_variant = variant  # type: ignore[attr-defined]  # テーマ切替時の再配色用
+    _VARIANTS[btn] = variant
     return btn
 
 
@@ -158,11 +169,11 @@ def mk_card(
         highlightbackground=pal["border"],
     )
     outer.pack(fill="x", padx=padx, pady=pady)
-    outer._clean_role = "card"  # type: ignore[attr-defined]  # in-place テーマ更新の印
+    register_role(outer, "card")
 
     head = tk.Frame(outer, bg=pal["bg_card"])
     head.pack(fill="x", padx=10, pady=(7, 4))
-    head._clean_role = "card_bg"  # type: ignore[attr-defined]  # in-place テーマ更新の印
+    register_role(head, "card_bg")
 
     title_lbl = tk.Label(
         head,
@@ -172,7 +183,7 @@ def mk_card(
         font=FONT_UI_BOLD,
     )
     title_lbl.pack(side="left")
-    title_lbl._clean_role = "card_title"  # type: ignore[attr-defined]  # in-place テーマ更新の印
+    register_role(title_lbl, "card_title")
 
     if right_text:
         rt_lbl = tk.Label(
@@ -183,11 +194,11 @@ def mk_card(
             font=FONT_UI_SM,
         )
         rt_lbl.pack(side="right")
-        rt_lbl._clean_role = "card_muted"  # type: ignore[attr-defined]  # in-place テーマ更新の印
+        register_role(rt_lbl, "card_muted")
 
     body = tk.Frame(outer, bg=pal["bg_card"])
     body.pack(fill="x", padx=10, pady=(0, 8))
-    body._clean_role = "card_bg"  # type: ignore[attr-defined]  # in-place テーマ更新の印
+    register_role(body, "card_bg")
     return outer, body
 
 
@@ -220,8 +231,7 @@ def mk_check(
         highlightthickness=0,
         **kwargs,
     )
-    chk._clean_bg_key = bg_key  # type: ignore[attr-defined]  # in-place テーマ更新の印
-    chk._clean_fg_key = fg_key  # type: ignore[attr-defined]  # in-place テーマ更新の印
+    _CHECK_KEYS[chk] = (bg_key, fg_key)
     return chk
 
 
@@ -245,43 +255,46 @@ def attach_placeholder(entry: ttk.Entry, var: tk.StringVar, placeholder: str) ->
     entry.bind("<FocusOut>", on_out, add="+")
 
 
+def _apply_role_style(w: tk.Misc, role: str, pal: dict[str, str]) -> None:
+    cfg: dict[str, str] | None = None
+    if role == "card":
+        cfg = {"bg": pal["bg_card"], "highlightbackground": pal["border"]}
+    elif role == "card_bg":
+        cfg = {"bg": pal["bg_card"]}
+    elif role == "panel_bg":
+        cfg = {"bg": pal["bg_panel"]}
+    elif role == "inset":
+        cfg = {"bg": pal["bg_inset"], "highlightbackground": pal["border"]}
+    elif role == "inset_bg":
+        cfg = {"bg": pal["bg_inset"]}
+    elif role == "divider":
+        cfg = {"bg": pal["border"]}
+    elif role == "card_title":
+        cfg = {"bg": pal["bg_card"], "fg": pal["text_primary"]}
+    elif role == "card_secondary":
+        cfg = {"bg": pal["bg_card"], "fg": pal["text_secondary"]}
+    elif role == "card_muted":
+        cfg = {"bg": pal["bg_card"], "fg": pal["text_muted"]}
+    elif role == "inset_secondary":
+        cfg = {"bg": pal["bg_inset"], "fg": pal["text_secondary"]}
+    elif role == "inset_muted":
+        cfg = {"bg": pal["bg_inset"], "fg": pal["text_muted"]}
+    elif role == "list_wrap":
+        cfg = {"bg": pal["bg_input"], "highlightbackground": pal["border"]}
+    if cfg is not None and isinstance(w, (tk.Frame, tk.Label)):
+        w.configure(**cfg)
+
+
 def retheme_tree(root_widget: tk.Misc, pal: dict[str, str]) -> None:
-    """``_clean_*`` 属性で印を付けたウィジェット群を破壊せず再配色する。"""
+    """登録済みの役割・バリアント情報に従ってウィジェット群を再配色する。"""
     stack: list[tk.Misc] = [root_widget]
     while stack:
         w = stack.pop()
         try:
-            role = getattr(w, "_clean_role", None)
-            variant = getattr(w, "_clean_variant", None)
-            if variant is not None and isinstance(w, tk.Button):
-                apply_btn_variant(w, pal, str(variant))
-            elif role == "card":
-                w.configure(bg=pal["bg_card"], highlightbackground=pal["border"])  # type: ignore[call-arg]
-            elif role == "card_bg":
-                w.configure(bg=pal["bg_card"])  # type: ignore[call-arg]
-            elif role == "panel_bg":
-                w.configure(bg=pal["bg_panel"])  # type: ignore[call-arg]
-            elif role == "inset":
-                w.configure(bg=pal["bg_inset"], highlightbackground=pal["border"])  # type: ignore[call-arg]
-            elif role == "inset_bg":
-                w.configure(bg=pal["bg_inset"])  # type: ignore[call-arg]
-            elif role == "divider":
-                w.configure(bg=pal["border"])  # type: ignore[call-arg]
-            elif role == "card_title":
-                w.configure(bg=pal["bg_card"], fg=pal["text_primary"])  # type: ignore[call-arg]
-            elif role == "card_secondary":
-                w.configure(bg=pal["bg_card"], fg=pal["text_secondary"])  # type: ignore[call-arg]
-            elif role == "card_muted":
-                w.configure(bg=pal["bg_card"], fg=pal["text_muted"])  # type: ignore[call-arg]
-            elif role == "inset_secondary":
-                w.configure(bg=pal["bg_inset"], fg=pal["text_secondary"])  # type: ignore[call-arg]
-            elif role == "inset_muted":
-                w.configure(bg=pal["bg_inset"], fg=pal["text_muted"])  # type: ignore[call-arg]
-            elif role == "list_wrap":
-                w.configure(bg=pal["bg_input"], highlightbackground=pal["border"])  # type: ignore[call-arg]
-            elif isinstance(w, tk.Checkbutton) and hasattr(w, "_clean_bg_key"):
-                bg_k = str(w._clean_bg_key)
-                fg_k = str(getattr(w, "_clean_fg_key", "text_primary"))
+            if isinstance(w, tk.Button) and w in _VARIANTS:
+                apply_btn_variant(w, pal, _VARIANTS[w])
+            elif isinstance(w, tk.Checkbutton) and w in _CHECK_KEYS:
+                bg_k, fg_k = _CHECK_KEYS[w]
                 w.configure(
                     bg=pal[bg_k],
                     fg=pal[fg_k],
@@ -289,6 +302,8 @@ def retheme_tree(root_widget: tk.Misc, pal: dict[str, str]) -> None:
                     activebackground=pal[bg_k],
                     activeforeground=pal["text_primary"],
                 )
+            elif w in _ROLES:
+                _apply_role_style(w, _ROLES[w], pal)
         except tk.TclError:
             pass
         try:

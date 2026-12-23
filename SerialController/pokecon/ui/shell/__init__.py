@@ -1,4 +1,4 @@
-"""クリーンルーム設計 UI シェル部品パッケージ.
+"""クリーンルーム UI シェル部品パッケージ.
 
 ライト既定・ダーク対応のデザイントークン、カード/チップ/スクロール容器、
 単一コマンドヘッダ、カスタム 4 タブドック、コンパクトバーを提供する。
@@ -18,7 +18,6 @@ from pokecon.ui.shell.tokens import (
     FONT_UI_SM as FONT_UI_SM,
     PROFILE_COLORS as PROFILE_COLORS,
     SHELL_THEMES as SHELL_THEMES,
-    apply_shell_styles as apply_shell_styles,
     normalize_theme as normalize_theme,
     palette_for as palette_for,
 )
@@ -31,5 +30,6 @@ from pokecon.ui.shell.widgets import (
     mk_btn as mk_btn,
     mk_card as mk_card,
     mk_check as mk_check,
+    register_role as register_role,
     retheme_tree as retheme_tree,
 )
