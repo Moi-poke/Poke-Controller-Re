@@ -253,6 +253,7 @@ class PokeControllerApp:
                 self.serial_panel._refresh_connection_controls()
             ),
             on_running_state_changed=self._on_running_state_changed,
+            command_history_provider=lambda: self.command_history,
         )
         self.bcon_panel = BconPanel(
             serial_provider=lambda: self.serial,
@@ -744,6 +745,14 @@ class PokeControllerApp:
 
         self.command_panel.build(self.run_list_host, viewport=self.tabs_scroll)
         self.history_panel.build(self.run_history_host, viewport=self.tabs_scroll)
+        self.theme_manager.subscribe(self.command_panel.apply_theme)
+        self.theme_manager.subscribe(self.history_panel.apply_theme)
+        self.command_panel.apply_theme(
+            self.theme_manager.palette, self.theme_manager.mode
+        )
+        self.history_panel.apply_theme(
+            self.theme_manager.palette, self.theme_manager.mode
+        )
 
     def set_run_subview(self, view: str) -> None:
         """実行タブ内の表示（list / history）を切り替える。"""

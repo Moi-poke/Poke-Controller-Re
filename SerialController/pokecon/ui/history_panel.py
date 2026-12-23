@@ -214,6 +214,18 @@ class HistoryPanel:
         self.refresh_history_view()
         return self.history_lf
 
+    def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
+        """テーマパレットを履歴 Treeview タグへ反映する。"""
+        tv = getattr(self, "history_tv", None)
+        if tv is None:
+            return
+        try:
+            tv.tag_configure("running", foreground=palette["accent"])
+            tv.tag_configure("error", foreground=palette["danger"])
+            tv.tag_configure("missing", foreground=palette["text_muted"])
+        except tk.TclError:
+            pass
+
     def _ask_history_clear_confirm(self) -> bool:
         """全消去の確認。検証では差し替えて使う。"""
         try:

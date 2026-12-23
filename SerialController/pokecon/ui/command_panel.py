@@ -22,6 +22,7 @@ from pokecon.domain.CommandLoader import CommandLoader
 from pokecon.domain.CommandTags import TAG_ALL
 from pokecon.ui import CommandPalette, TagEditor, WindowUtils, input_dialog
 from pokecon.ui.GuiAssets import CaptureAreaProxy
+from pokecon.ui.widgets.inline_inputs import InlineInputState, build_inline_inputs
 from pokecon.ui.widgets.tab_fit import TabFit
 from pokecon.ui.widgets.tooltip import Tooltip
 
@@ -53,6 +54,7 @@ class CommandPanel:
         on_update_history_buttons: Callable[[], Any] = lambda: None,
         on_refresh_connection_controls: Callable[[], Any] = lambda: None,
         on_running_state_changed: Callable[[str, bool], Any] = lambda _c, _p: None,
+        command_history_provider: Callable[[], list[Any]] = list,
     ) -> None:
         self._root_provider = root_provider
         self._serial_provider = serial_provider
@@ -75,6 +77,15 @@ class CommandPanel:
         self._on_update_history_buttons_cb = on_update_history_buttons
         self._on_refresh_connection_controls_cb = on_refresh_connection_controls
         self._on_running_state_changed_cb = on_running_state_changed
+        self._command_history_provider = command_history_provider
+        self._kind_filter = "all"  # all | py | mcu
+        self._tag_chip_buttons: list[ttk.Button] = []
+        self._tag_choices_cache: list[str] = [TAG_ALL]
+        self._tv_syncing = False
+        self._tv_item_meta: dict[str, tuple[str, str]] = {}
+        self._inline_input_state: InlineInputState | None = None
+        self._last_inline_cmd_cls: type | None = None
+        self._palette_colors: dict[str, str] | None = None
 
         self.py_loader: Any = None
         self.mcu_loader: Any = None
@@ -243,38 +254,41 @@ class CommandPanel:
         self.Commands_f = ttk.Frame(self.command_lf)
         self.Commands_2_f = ttk.Frame(self.command_lf)
 
-        self.Command_nb = ttk.Notebook(self.Commands_f)
-        # ページは枠にして、選択欄はその中へ 1 行の高さで置く。選択欄を
-        # ページそのものにすると、ページの広さいっぱいに縦横へ引き伸ばされる。
-        # ページの順（0: Python、1: MCU）は index で引く処理が頼っている。
-        py_page = ttk.Frame(self.Command_nb, padding=5)
+        # 既存互換の隠しモデル（Command_nb / py_cb / mcu_cb / tag_cb）。
+        # 外部テストや既存呼び出し経路（パレット・履歴選択・タグ編集）が
+        # 同じ単一情報源を通るように保持し、画面には Treeview + チップを出す。
+        self._hidden_compat = ttk.Frame(self.command_lf)
+        self.Command_nb = ttk.Notebook(self._hidden_compat)
+        py_page = ttk.Frame(self.Command_nb)
         self.py_name = tk.StringVar()
-        self.py_cb = ttk.Combobox(py_page)
-        self.py_cb.config(state="readonly", textvariable=self.py_name)
-        self.py_cb.pack(side="top", fill="x")
+        self.py_cb = ttk.Combobox(py_page, state="readonly", textvariable=self.py_name)
         self.Command_nb.add(py_page, text="Python コマンド")
-
-        mcu_page = ttk.Frame(self.Command_nb, padding=5)
+        mcu_page = ttk.Frame(self.Command_nb)
         self.mcu_name = tk.StringVar()
-        self.mcu_cb = ttk.Combobox(mcu_page)
-        self.mcu_cb.config(state="readonly", textvariable=self.mcu_name)
-        self.mcu_cb.pack(side="top", fill="x")
+        self.mcu_cb = ttk.Combobox(
+            mcu_page, state="readonly", textvariable=self.mcu_name
+        )
         self.Command_nb.add(mcu_page, text="MCU コマンド")
+        self.tag_name = tk.StringVar(value=TAG_ALL)
+        self.tag_cb = ttk.Combobox(
+            self._hidden_compat, state="readonly", textvariable=self.tag_name
+        )
+        self.tag_cb["values"] = [TAG_ALL]
 
-        # 検索とタグの絞り込み。コマンドの Notebook の真上へ置く。
-        # 探す→選ぶ が上から下へ並ぶので、視線が戻らない。
-        # 絞り込みは名前引きの上で動くため、表示が変わっても起動する
-        # コマンドは取り違えない。
+        # --- 1) 検索 + 再読み込み + フォルダ ---
         self.filter_f = ttk.Frame(self.Commands_f)
+        self.filter_f.pack(fill="x", side="top", pady=(0, 4))
+        search_row = ttk.Frame(self.filter_f)
+        search_row.pack(fill="x", side="top")
+        search_row.columnconfigure(0, weight=1)
+
         self.search_name = tk.StringVar()
-        self.search_entry = ttk.Entry(self.filter_f, textvariable=self.search_name)
-        self.search_entry.pack(side="top", fill="x", padx="2")
-        # プレースホルダ。ttk.Entry に標準の placeholder が無いため、
-        # 空のときだけ薄いラベルを重ねる（ログ検索と同じ方式）。
+        self.search_entry = ttk.Entry(search_row, textvariable=self.search_name)
+        self.search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         field_bg = ttk.Style(self.root).lookup("TEntry", "fieldbackground")
         self.search_hint = tk.Label(
             self.search_entry,
-            text="コマンドを検索",
+            text="コマンドを検索...",
             foreground="#767676",
             background=field_bg or "#FFFFFF",
             borderwidth=0,
@@ -293,76 +307,188 @@ class CommandPanel:
         self.search_name.trace_add("write", lambda *_a: self._sync_search_hint())
         self.root.bind("<<ThemeChanged>>", lambda _e: self._sync_search_hint(), add="+")
         self._sync_search_hint()
-        # 打つそばから絞る。確定を待つと、目当てが出るまで見えない。
         self.search_entry.bind("<KeyRelease>", self.onCommandFilterChanged, add="")
-        # Enter で入力を終えて検索欄から抜ける。フォーカスが残ったままだと
-        # キーボード操作でコントローラを動かす打鍵が検索欄へ入ってしまう。
         self.search_entry.bind("<Return>", self._leaveSearchBox, add="")
         self.search_entry.bind("<KP_Enter>", self._leaveSearchBox, add="")
-        # Esc は絞り込みを解除して抜ける。迷子になったときの戻り道。
         self.search_entry.bind("<Escape>", self.clearCommandFilter, add="")
 
+        self.reloadCommandButton = ttk.Button(
+            search_row, text="↻ F5", width=5, command=self.reloadCommands
+        )
+        self.reloadCommandButton.grid(row=0, column=1, padx=(0, 2))
+        self.OpenCommandDirButton = ttk.Button(
+            search_row,
+            image=self.open_folder_img,
+            command=self.OpenCommandDir,
+        )
+        self.OpenCommandDirButton.grid(row=0, column=2)
+
+        # --- 2) 種別フィルタ（すべて / Python / MCU） + タグ編集 ---
         filter_row = ttk.Frame(self.filter_f)
-        filter_row.pack(side="top", fill="x", padx="2", pady=(2, 0))
-        filter_row.columnconfigure(0, weight=1)
+        filter_row.pack(fill="x", side="top", pady=(4, 2))
         self.filter_row = filter_row
-        self.tag_name = tk.StringVar(value=TAG_ALL)
-        self.tag_cb = ttk.Combobox(filter_row, width=12)
-        self.tag_cb.config(state="readonly", textvariable=self.tag_name)
-        self.tag_cb["values"] = [TAG_ALL]
-        self.tag_cb.grid(row=0, column=0, sticky="ew", padx="2")
-        self.tag_cb.bind("<<ComboboxSelected>>", self.onCommandFilterChanged, add="")
+        self._kind_btns: dict[str, ttk.Button] = {}
+        for key, label in (("all", "すべて"), ("py", "Python"), ("mcu", "MCU")):
+            btn = ttk.Button(
+                filter_row,
+                text=label,
+                style="ChipActive.TButton" if key == "all" else "Chip.TButton",
+                command=self._make_kind_filter_cmd(key),
+            )
+            btn.pack(side="left", padx=(0, 3))
+            self._kind_btns[key] = btn
 
-        # タグの編集。選択中のコマンドに対して開く。タグは絞り込みの
-        # すぐ隣にあるほうが「絞れない→付ける」の流れが切れない。
-        self.tagEditButton = ttk.Button(filter_row)
-        self.tagEditButton.config(text="タグ編集", width=7, command=self.openTagEditor)
-        self.tagEditButton.grid(row=0, column=1, padx="2", sticky="e")
-
-        # コマンドフォルダを開くボタン。Notebook を縦積みにしたので、
-        # 横に並べる置き場所は絞り込みの段しかない。右端へ寄せる。
-        self.OpenCommandDirButton = ttk.Button(filter_row)
-        self.OpenCommandDirButton.config(
-            image=self.open_folder_img, command=self.OpenCommandDir
+        self.tagEditButton = ttk.Button(
+            filter_row,
+            text="タグ編集...",
+            style="Chip.TButton",
+            command=self.openTagEditor,
         )
-        self.OpenCommandDirButton.grid(row=0, column=2, padx="2", sticky="e")
+        self.tagEditButton.pack(side="right")
 
-        # Notebook より先に pack して、絞り込みを上の段に置く。
-        self.filter_f.pack(fill="x", expand=False, padx="2", pady="2", side="top")
-        # 中身は 1 行なので縦には伸ばさない（伸ばすと下に空白の箱ができる）。
-        self.Command_nb.pack(fill="x", padx="2", pady="5", side="top")
+        # --- 3) 折り返しタグチップバー ---
+        self.tag_chip_frame = ttk.Frame(self.filter_f)
+        self.tag_chip_frame.pack(fill="x", side="top", pady=(2, 0))
+        self.tag_chip_frame.bind("<Configure>", self._reflow_tag_chips, add="+")
 
-        # タブを切り替えたら、そのタブ側の一覧へ絞り込みをかけ直す。
-        self.Command_nb.bind(
-            "<<NotebookTabChanged>>", self.onCommandFilterChanged, add=""
+        # --- 4) Treeview コマンド一覧 ---
+        list_frame = ttk.Frame(self.Commands_f)
+        list_frame.pack(fill="both", expand=True, side="top", pady=(4, 6))
+        self.command_tv = ttk.Treeview(
+            list_frame,
+            columns=("kind", "name", "status"),
+            show="headings",
+            selectmode="browse",
+            height=9,
         )
-
-        self.reloadCommandButton = ttk.Button(self.Commands_2_f)
-        self.reloadCommandButton.config(text="再読み込み", command=self.reloadCommands)
-        for column in range(3):
-            self.Commands_2_f.columnconfigure(column, weight=1)
-        self.reloadCommandButton.grid(column=0, padx="2", pady="4", row=1, sticky="ew")
-
-        self.startButton = ttk.Button(self.Commands_2_f)
-        self.startButton.config(text="開始", command=self.startPlay)
-        self.startButton.grid(column=1, padx="2", pady="4", row=1, sticky="ew")
-
-        # 一時停止。Start/Stop の隣に置く。停止と紛らわしくならないよう
-        # 実行中だけ押せる状態にする。
-        self.pauseButton = ttk.Button(self.Commands_2_f)
-        self.pauseButton.config(
-            text="一時停止", command=self.togglePause, state="disabled"
+        self.command_tv.heading("kind", text="種別")
+        self.command_tv.heading("name", text="コマンド名")
+        self.command_tv.heading("status", text="直近")
+        self.command_tv.column(
+            "kind", width=44, minwidth=40, stretch=False, anchor="center"
         )
-        self.pauseButton.grid(column=2, padx="2", pady="4", row=1, sticky="ew")
+        self.command_tv.column(
+            "name", width=210, minwidth=120, stretch=True, anchor="w"
+        )
+        self.command_tv.column(
+            "status", width=52, minwidth=44, stretch=False, anchor="center"
+        )
+        self.command_tv.tag_configure("ok", foreground="#15803D")
+        self.command_tv.tag_configure("warn", foreground="#B45309")
+        self.command_tv.tag_configure("err", foreground="#B91C1C")
+        self.command_tv.tag_configure("py", foreground="#1B2330")
+        self.command_tv.tag_configure("mcu", foreground="#0369A1")
 
-        # 選ぶ→開始 が上から下へ続くよう、ボタンは選択欄のすぐ下の右端へ。
-        self.Commands_f.pack(fill="x", padx="2", pady=(5, 0), side="top")
-        self.Commands_2_f.pack(padx=2, pady=(0, 5), anchor=tk.E, side="top")
+        tv_scroll = ttk.Scrollbar(
+            list_frame, orient="vertical", command=self.command_tv.yview
+        )
+        self.command_tv.configure(yscrollcommand=tv_scroll.set)
+        self.command_tv.pack(side="left", fill="both", expand=True)
+        tv_scroll.pack(side="right", fill="y")
+        self.command_tv.bind("<<TreeviewSelect>>", self._on_tv_select, add="+")
+        self.command_tv.bind("<Double-1>", lambda _e: self.startPlay(), add="+")
+        self.command_tv.bind("<Return>", lambda _e: self.startPlay(), add="+")
+
+        # --- 5) 下部固定「選択中スクリプト実行カード」 ---
+        self.run_card_border = tk.Frame(self.Commands_2_f, bd=0, highlightthickness=1)
+        self.run_card_border.pack(fill="x", expand=True)
+        self.run_card = ttk.Frame(
+            self.run_card_border, style="Card.TFrame", padding=(10, 8)
+        )
+        self.run_card.pack(fill="x", expand=True)
+
+        head_row = ttk.Frame(self.run_card, style="Card.TFrame")
+        head_row.pack(fill="x")
+        self.selected_kind_lbl = ttk.Label(
+            head_row, text="PY", style="CardMuted.TLabel"
+        )
+        self.selected_kind_lbl.pack(side="left", padx=(0, 6))
+        self.selected_title_var = tk.StringVar(value="（未選択）")
+        self.selected_title_lbl = ttk.Label(
+            head_row, textvariable=self.selected_title_var, style="CardTitle.TLabel"
+        )
+        self.selected_title_lbl.pack(side="left", fill="x", expand=True)
+
+        self.selected_meta_var = tk.StringVar(value="")
+        self.selected_meta_lbl = ttk.Label(
+            self.run_card, textvariable=self.selected_meta_var, style="CardMuted.TLabel"
+        )
+        self.selected_meta_lbl.pack(fill="x", pady=(2, 4))
+
+        # POKECON_INPUTS インライン引数枠
+        self.inline_inputs_frame = ttk.Frame(self.run_card, style="Card.TFrame")
+        self.inline_inputs_frame.pack(fill="x", pady=(0, 6))
+
+        btn_row = ttk.Frame(self.run_card, style="Card.TFrame")
+        btn_row.pack(fill="x")
+        btn_row.columnconfigure(0, weight=2)
+        btn_row.columnconfigure(1, weight=1)
+
+        self.startButton = ttk.Button(
+            btn_row,
+            text="▶ 開始 (F6)",
+            style="Primary.TButton",
+            command=self.startPlay,
+        )
+        self.startButton.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.pauseButton = ttk.Button(
+            btn_row,
+            text="⏸ 一時停止",
+            command=self.togglePause,
+            state="disabled",
+        )
+        self.pauseButton.grid(row=0, column=1, sticky="ew")
+
+        self.Commands_f.pack(fill="both", expand=True, side="top")
+        self.Commands_2_f.pack(fill="x", side="bottom", pady=(2, 2))
         self._command_tab_fit = TabFit(
             self.tab_command,
             self.command_lf,
             viewport if viewport is not None else self._tabs_scroll_provider(),
+            expand_height=True,
         )
+        self._apply_run_card_border()
+
+    def _make_kind_filter_cmd(self, key: str) -> Any:
+        return lambda: self._set_kind_filter(key)
+
+    def _set_kind_filter(self, key: str) -> None:
+        self._kind_filter = key if key in ("all", "py", "mcu") else "all"
+        for k, btn in self._kind_btns.items():
+            btn.configure(
+                style="ChipActive.TButton" if k == self._kind_filter else "Chip.TButton"
+            )
+        if key == "py":
+            self.Command_nb.select(0)
+        elif key == "mcu":
+            self.Command_nb.select(1)
+        self.applyCommandFilter()
+
+    def _apply_run_card_border(self) -> None:
+        border = getattr(self, "run_card_border", None)
+        if border is None:
+            return
+        color = self._palette_colors["border"] if self._palette_colors else "#CFD8E3"
+        try:
+            border.configure(highlightbackground=color, highlightcolor=color)
+        except tk.TclError:
+            pass
+
+    def apply_theme(self, palette: dict[str, str], _mode: str) -> None:
+        """テーマパレットを非 ttk 部品と Treeview タグへ反映する。"""
+        self._palette_colors = palette
+        self._apply_run_card_border()
+        self._sync_search_hint()
+        tv = getattr(self, "command_tv", None)
+        if tv is not None:
+            try:
+                tv.tag_configure("ok", foreground=palette["success"])
+                tv.tag_configure("warn", foreground=palette["warn"])
+                tv.tag_configure("err", foreground=palette["danger"])
+                tv.tag_configure("py", foreground=palette["text_primary"])
+                tv.tag_configure("mcu", foreground=palette["info"])
+            except tk.TclError:
+                pass
 
     def _bind_keys(self) -> None:
         self.root.bind("<Key-F5>", self.ReloadCommandWithF5)
@@ -434,12 +560,164 @@ class CommandPanel:
         """絞り込みの選択肢を作り直す。並びは CommandTags 側で決める。"""
         choices = CommandTags.sortTagChoices([self.py_tags, self.mcu_tags])
         # 履歴由来の仮想タグ（最近使った / よく使う）を後ろへ足す。
-        # 実体のタグではないので保存も編集もされず、コマンド側に何も
-        # 書かなくても効く。該当が無いときは選択肢に出さない。
         choices = choices + CommandStats.choices(self.command_stats)
         self.tag_cb["values"] = choices
         if self.tag_name.get() not in choices:
             self.tag_name.set(TAG_ALL)
+        self._tag_choices_cache = list(choices)
+        self._rebuild_tag_chips()
+
+    def _rebuild_tag_chips(self) -> None:
+        frame = getattr(self, "tag_chip_frame", None)
+        if frame is None:
+            return
+        for btn in self._tag_chip_buttons:
+            try:
+                btn.destroy()
+            except tk.TclError:
+                pass
+        self._tag_chip_buttons = []
+        active = self.tag_name.get() or TAG_ALL
+        for tag in self._tag_choices_cache:
+            btn = ttk.Button(
+                frame,
+                text=tag,
+                style="ChipActive.TButton" if tag == active else "Chip.TButton",
+                command=self._make_tag_chip_cmd(tag),
+            )
+            self._tag_chip_buttons.append(btn)
+        self._reflow_tag_chips()
+
+    def _make_tag_chip_cmd(self, tag: str) -> Any:
+        return lambda: self._select_tag_chip(tag)
+
+    def _select_tag_chip(self, tag: str) -> None:
+        self.tag_name.set(tag)
+        self._rebuild_tag_chips()
+        self.applyCommandFilter()
+
+    def _reflow_tag_chips(self, event: Any = None) -> None:
+        frame = getattr(self, "tag_chip_frame", None)
+        if frame is None or not self._tag_chip_buttons:
+            return
+        width = int(getattr(event, "width", 0) or frame.winfo_width() or 0)
+        if width < 60:
+            width = 340
+        for child in frame.winfo_children():
+            child.grid_forget()
+        row = 0
+        col = 0
+        used_w = 0
+        for btn in self._tag_chip_buttons:
+            bw = max(44, int(btn.winfo_reqwidth()) + 4)
+            if col > 0 and used_w + bw > width:
+                row += 1
+                col = 0
+                used_w = 0
+            btn.grid(row=row, column=col, sticky="w", padx=(0, 3), pady=(0, 2))
+            used_w += bw
+            col += 1
+
+    def _latest_history_badges(self) -> dict[tuple[str, str], tuple[str, str]]:
+        """各コマンドの最新実行結果を短い記号と色タグへ写す。"""
+        result: dict[tuple[str, str], tuple[str, str]] = {}
+        try:
+            entries = list(self._command_history_provider() or [])
+        except Exception:
+            return result
+        for entry in reversed(entries):
+            key = (str(getattr(entry, "kind", "")), str(getattr(entry, "name", "")))
+            if key in result:
+                continue
+            status = str(getattr(entry, "result", "") or "")
+            if status in ("完了", "done", "ok"):
+                result[key] = ("✓", "ok")
+            elif status in ("失敗", "error", "エラー"):
+                result[key] = ("✖", "err")
+            elif status in ("停止", "stopped", "中断"):
+                result[key] = ("▲", "warn")
+            elif status in ("実行中", "running"):
+                result[key] = ("●", "ok")
+        return result
+
+    def _populate_command_tv(self) -> None:
+        tv = getattr(self, "command_tv", None)
+        if tv is None:
+            return
+        badges = self._latest_history_badges()
+        sel_kind = (
+            "mcu" if self.Command_nb.index(self.Command_nb.select()) != 0 else "py"
+        )
+        sel_name = self._selectedName(self.mcu_cb if sel_kind == "mcu" else self.py_cb)
+        self._tv_syncing = True
+        try:
+            for item in tv.get_children():
+                tv.delete(item)
+            self._tv_item_meta = {}
+            target_iid = ""
+            for kind_key, kind_lbl, h_kind, combo, tag_table in (
+                ("py", "PY", CommandHistory.KIND_PYTHON, self.py_cb, self.py_tags),
+                ("mcu", "MCU", CommandHistory.KIND_MCU, self.mcu_cb, self.mcu_tags),
+            ):
+                if self._kind_filter not in ("all", kind_key):
+                    continue
+                shown_map = self._shown_names.get(combo, {})
+                for label in combo["values"]:
+                    name = shown_map.get(label, label)
+                    tags = tag_table.get(name, [])
+                    short_name = CommandTags.displayName(name, tags)
+                    badge, btag = badges.get((h_kind, name), ("", kind_key))
+                    if not badge:
+                        used = CommandStats.summary(self.command_stats, name)
+                        if used:
+                            badge = (
+                                f"{self.command_stats.get(name, {}).get('count', '')}回"
+                            )
+                    iid = f"{kind_key}:{name}"
+                    tv.insert(
+                        "",
+                        "end",
+                        iid=iid,
+                        values=(kind_lbl, short_name, badge),
+                        tags=(btag,),
+                    )
+                    self._tv_item_meta[iid] = (kind_key, name)
+                    if kind_key == sel_kind and name == sel_name:
+                        target_iid = iid
+            if target_iid:
+                tv.selection_set(target_iid)
+                tv.see(target_iid)
+            elif tv.get_children():
+                first = tv.get_children()[0]
+                tv.selection_set(first)
+                kind_key, name = self._tv_item_meta[first]
+                self._sync_combo_from_tv(kind_key, name)
+        finally:
+            self._tv_syncing = False
+
+    def _sync_combo_from_tv(self, kind_key: str, name: str) -> None:
+        if kind_key == "mcu":
+            self.Command_nb.select(1)
+            combo = self.mcu_cb
+        else:
+            self.Command_nb.select(0)
+            combo = self.py_cb
+        relabel = {n: lb for lb, n in self._shown_names.get(combo, {}).items()}
+        if name in relabel:
+            combo.set(relabel[name])
+
+    def _on_tv_select(self, _event: Any = None) -> None:
+        if self._tv_syncing or self.runner.is_busy():
+            return
+        sel = self.command_tv.selection()
+        if not sel:
+            return
+        meta = self._tv_item_meta.get(sel[0])
+        if meta is None:
+            return
+        kind_key, name = meta
+        self._sync_combo_from_tv(kind_key, name)
+        self.assignCommand()
 
     def applyCommandFilter(self, keep_selection: bool = True) -> None:
         """検索語とタグで一覧を絞り込み、名前順に並べ替えて反映する。
@@ -499,6 +777,7 @@ class CommandPanel:
                 # 見える。空にして、選べていないことを見た目に出す。
                 combo.set("")
 
+        self._populate_command_tv()
         self.assignCommand()
 
     def _sync_search_hint(self) -> None:
@@ -509,12 +788,19 @@ class CommandPanel:
             return
         try:
             bg = ttk.Style(self.root).lookup("TEntry", "fieldbackground") or "#FFFFFF"
+            fg = (
+                self._palette_colors["text_muted"]
+                if self._palette_colors
+                else "#767676"
+            )
             if str(hint.cget("background")) != str(bg):
                 hint.config(background=bg)
+            if str(hint.cget("foreground")) != str(fg):
+                hint.config(foreground=fg)
             if str(self.search_name.get()) or entry.focus_get() is entry:
                 hint.place_forget()
             else:
-                hint.place(x=4, rely=0.5, anchor="w")
+                hint.place(x=6, rely=0.5, anchor="w")
         except (tk.TclError, AttributeError):
             pass
 
@@ -532,6 +818,7 @@ class CommandPanel:
         """
         self.search_name.set("")
         self.tag_name.set(TAG_ALL)
+        self._rebuild_tag_chips()
         self.applyCommandFilter()
         self._leaveSearchBox()
         return "break"
@@ -633,6 +920,7 @@ class CommandPanel:
             return False
 
         combo.set(label)
+        self._populate_command_tv()
         self.assignCommand()
         return True
 
@@ -661,6 +949,7 @@ class CommandPanel:
             return
 
         combo.set(label)
+        self._populate_command_tv()
         self.assignCommand()
         self.startPlay()
 
@@ -733,10 +1022,40 @@ class CommandPanel:
 
         if self.Command_nb.index(self.Command_nb.select()) == 0:
             self.cur_command = self.py_cur_command
+            sel_kind = "PY"
+            sel_name = self._selectedName(self.py_cb)
         else:
             self.cur_command = self.mcu_cur_command
+            sel_kind = "MCU"
+            sel_name = self._selectedName(self.mcu_cb)
         enabled = self.cur_command is not None
         self.startButton["state"] = "normal" if enabled else "disabled"
+        self._update_run_card(sel_kind, sel_name, self.cur_command)
+
+    def _update_run_card(self, kind_lbl: str, name: str, command: Any) -> None:
+        title_var = getattr(self, "selected_title_var", None)
+        if title_var is None:
+            return
+        if not name or command is None:
+            self.selected_kind_lbl.configure(text="--")
+            title_var.set("（コマンド未選択）")
+            self.selected_meta_var.set("")
+            self._inline_input_state = build_inline_inputs(
+                self.inline_inputs_frame, None, WindowUtils.APP_DIR
+            )
+            self._last_inline_cmd_cls = None
+            return
+        self.selected_kind_lbl.configure(text=kind_lbl)
+        title_var.set(name)
+        used = CommandStats.summary(self.command_stats, name)
+        self.selected_meta_var.set(used or "実行履歴なし")
+        cmd_cls = type(command)
+        if cmd_cls is not self._last_inline_cmd_cls:
+            self._last_inline_cmd_cls = cmd_cls
+            spec = getattr(cmd_cls, "POKECON_INPUTS", None)
+            self._inline_input_state = build_inline_inputs(
+                self.inline_inputs_frame, spec, WindowUtils.APP_DIR
+            )
 
     def _buildCommand(self, cmd_class: Any) -> Any:
         """コマンドを1つ生成する。失敗したら None を返す。
@@ -866,12 +1185,13 @@ class CommandPanel:
         state = self.runner.state
         if state == "running":
             command = self.runner.running_command
-            self.startButton["text"] = "停止"
+            self.startButton["text"] = "■ 停止 (Esc)"
+            self.startButton["style"] = "Danger.TButton"
             self.startButton["command"] = self.stopPlay
             self.startButton["state"] = "normal"
             self.reloadCommandButton["state"] = "disabled"
             supports_pause = callable(getattr(command, "togglePause", None))
-            self.pauseButton["text"] = "一時停止"
+            self.pauseButton["text"] = "⏸ 一時停止"
             self.pauseButton["state"] = "normal" if supports_pause else "disabled"
             self._running_command = str(getattr(command, "NAME", ""))
             self._paused = False
@@ -879,13 +1199,14 @@ class CommandPanel:
             self.startButton["state"] = "disabled"
             if self._paused:
                 self._paused = False
-                self.pauseButton["text"] = "一時停止"
+                self.pauseButton["text"] = "⏸ 一時停止"
         else:
-            self.startButton["text"] = "開始"
+            self.startButton["text"] = "▶ 開始 (F6)"
+            self.startButton["style"] = "Primary.TButton"
             self.startButton["command"] = self.startPlay
             self.startButton["state"] = "normal"
             self.reloadCommandButton["state"] = "normal"
-            self.pauseButton["text"] = "一時停止"
+            self.pauseButton["text"] = "⏸ 一時停止"
             self.pauseButton["state"] = "disabled"
             self._paused = False
             self._running_command = ""
@@ -955,7 +1276,7 @@ class CommandPanel:
         self.runner.request_start(command, self.serial.sender)
 
     def _resolve_start_inputs(self, command: Any) -> bool:
-        """開始前の引数を確定する。False なら開始しない。"""
+        """開始前の引数を確定する。インライン入力があればダイアログを出さず渡す。"""
         spec = getattr(type(command), "POKECON_INPUTS", None)
         if not spec:
             command.pokecon_input_values = {}
@@ -964,6 +1285,21 @@ class CommandPanel:
             print("実行中は引数を指定できません")
             logger.warning("Start refused while a command is running")
             return False
+        inline = self._inline_input_state
+        cmd_cls = type(command)
+        if (
+            inline is not None
+            and inline.supported
+            and cmd_cls is self._last_inline_cmd_cls
+        ):
+            values, err = inline.collect(WindowUtils.APP_DIR)
+            if values is not None:
+                command.pokecon_input_values = values
+                return True
+            if err:
+                print(err)
+                logger.warning("Start refused at inline inputs: %s" % err)
+                return False
         if input_dialog.is_open():
             print("引数の入力中です（先に閉じてください）")
             return False
