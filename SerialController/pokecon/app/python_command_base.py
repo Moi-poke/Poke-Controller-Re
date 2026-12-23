@@ -36,10 +36,12 @@ from pokecon.domain.CommandVision import (
     VisionMixin,
     clear_template_cache as clear_template_cache,
 )
+from pokecon.domain.SwitchKeyboard import KeyboardMixin
 from pokecon.domain.audio_dsp import (
     band_power as band_power,
     is_tone as is_tone,
 )
+from pokecon.domain.comm import CommMixin
 from pokecon.domain.gemini_decision import (
     DecisionBatch as DecisionBatch,
     DecisionChoice as DecisionChoice,
@@ -101,7 +103,9 @@ def _begin_timer_period() -> None:
 
 
 # Python command
-class PythonCommand(CommandBase.Command, OperateMixin, DialogMixin):
+class PythonCommand(
+    CommandBase.Command, OperateMixin, KeyboardMixin, CommMixin, DialogMixin
+):
     #: 実行時引数の宣言。Start 直前に GUI/answers/既定値で値を確定する。
     #: 生成コードはここへ `POKECON_INPUTS` を出す。空なら従来どおり。
     POKECON_INPUTS: Any = ()
@@ -294,6 +298,20 @@ class PythonCommand(CommandBase.Command, OperateMixin, DialogMixin):
                 stop_gyro()
             except Exception:
                 logger.error(f"Failed to stop gyro playback: {traceback.format_exc()}")
+        # 押しっぱなしの USB HID キーボード入力があれば必ず解放する。
+        release_kb = getattr(self, "_release_keyboard_on_cleanup", None)
+        if callable(release_kb):
+            try:
+                release_kb()
+            except Exception:
+                logger.error(f"Failed to release keyboard: {traceback.format_exc()}")
+        # 接続中の Socket 通信があれば必ず閉じる。
+        cleanup_comm = getattr(self, "_cleanup_comm", None)
+        if callable(cleanup_comm):
+            try:
+                cleanup_comm()
+            except Exception:
+                logger.error(f"Failed to cleanup comm: {traceback.format_exc()}")
         keys = self.keys
         if keys is None and ser is not None:
             # 途中で keys を捨てられていてもボタンは必ず離す。ただし
@@ -623,10 +641,102 @@ class PythonCommand(CommandBase.Command, OperateMixin, DialogMixin):
         """print2 の別名。ログとして残す意図を明示したいとき用。"""
         self.print2(*args, sep=sep, end=end)
 
+    # -- ext 互換 2 画面出力（Output#1=標準ログ / Output#2=副ログ） ----------
+
+    def _clearLogTarget(self, target: str) -> None:
+        """指定ログ欄の消去をキューへ積む。GUI 不在でも安全に無視する。"""
+        from pokecon.domain.log_model import LogClearCommand
+
+        injected = getattr(self, "sub_log_queue", None)
+        if target == "pins" and injected is not None:
+            injected.put(LogClearCommand(target="pins"))
+            return
+        try:
+            from pokecon.ui import LogPane
+
+            LogPane.clearLogTarget(target)
+        except Exception:
+            logger.debug(f"ログ欄の消去キュー投入をスキップしました: {target}")
+
+    def _printWithMode(
+        self,
+        mode: str,
+        target: str,
+        args: tuple[Any, ...],
+        *,
+        sep: str = " ",
+        end: str = "\n",
+    ) -> None:
+        """ext 互換の mode ('a' 追記 / 'w' クリア後出力 / 'd' クリアのみ) を処理する。"""
+        m = str(mode).strip().lower()
+        if m not in ("a", "w", "d"):
+            raise ValueError(f"print モードは 'a' / 'w' / 'd' のいずれかです: {mode!r}")
+        if m in ("w", "d"):
+            self._clearLogTarget(target)
+        if m == "d":
+            return
+        if target == "pins":
+            self.print2(*args, sep=sep, end=end)
+        else:
+            print(*args, sep=sep, end=end)
+
+    def print_t1(self, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Output#1（標準ログ）へ出力する（ext 互換）。"""
+        print(*args, sep=sep, end=end)
+
+    def print_t2(self, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Output#2（副ログ / print2 経路）へ出力する（ext 互換）。"""
+        self.print2(*args, sep=sep, end=end)
+
+    def print_s(self, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Stdout 側（標準ログ）へ出力する（ext 互換）。"""
+        self.print_t1(*args, sep=sep, end=end)
+
+    def print_ts(self, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Stdout 選択側（標準ログ）へ出力する（ext 互換）。"""
+        self.print_t1(*args, sep=sep, end=end)
+
+    def print_t(self, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Stdout 非選択側（副ログ）へ出力する（ext 互換）。"""
+        self.print_t2(*args, sep=sep, end=end)
+
+    def print_t1b(self, mode: str, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Output#1 へモード指定（'a'/'w'/'d'）で出力する（ext 互換）。"""
+        self._printWithMode(mode, "stream", args, sep=sep, end=end)
+
+    def print_t2b(self, mode: str, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Output#2 へモード指定（'a'/'w'/'d'）で出力する（ext 互換）。"""
+        self._printWithMode(mode, "pins", args, sep=sep, end=end)
+
+    def print_tbs(self, mode: str, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Stdout 選択側へモード指定（'a'/'w'/'d'）で出力する（ext 互換）。"""
+        self._printWithMode(mode, "stream", args, sep=sep, end=end)
+
+    def print_tb(self, mode: str, *args: Any, sep: str = " ", end: str = "\n") -> None:
+        """Stdout 非選択側へモード指定（'a'/'w'/'d'）で出力する（ext 互換）。"""
+        self._printWithMode(mode, "pins", args, sep=sep, end=end)
+
     # Use time glitch
 
+    def _resolveDiscordName(self, name: str | None, keys: str) -> str | None:
+        """ext 互換の keys 引数から Webhook 名を補完する。"""
+        if name:
+            return name
+        if not keys or keys == "DISCORD_WEBHOOK":
+            return None
+        webhooks = getattr(self.Discord, "webhooks", None)
+        if isinstance(webhooks, list):
+            for wh in webhooks:
+                if isinstance(wh, dict) and wh.get("name") == keys:
+                    return keys
+        return None
+
     def discord_text(
-        self, content: str = "", index: int = 0, name: str | None = None
+        self,
+        content: str = "",
+        index: int = 0,
+        name: str | None = None,
+        keys: str = "DISCORD_WEBHOOK",
     ) -> bool:
         """
         Discordにテキストメッセージを送信します。
@@ -635,18 +745,20 @@ class PythonCommand(CommandBase.Command, OperateMixin, DialogMixin):
             content (str): 送信するテキストメッセージ。デフォルトは空文字列です。
             index (int): メッセージのインデックス番号。デフォルトは0です。
             name Optional(str): 通知先Webhookの名前。indexよりも優先されます。
+            keys (str): ext 互換の Webhook 設定キー名。Webhook 名と一致すれば name として扱う。
 
         Returns:
             bool: 成功時はTrue、失敗時はFalse
-
-        Raises:
-            Exception: Discord通知に失敗した場合
         """
         without_image = True
         try:
-            if name:
+            resolved_name = self._resolveDiscordName(name, keys)
+            if resolved_name:
                 self.Discord.send_message(
-                    index=index, content=content, name=name, without_image=without_image
+                    index=index,
+                    content=content,
+                    name=resolved_name,
+                    without_image=without_image,
                 )
             else:
                 self.Discord.send_message(
@@ -658,6 +770,17 @@ class PythonCommand(CommandBase.Command, OperateMixin, DialogMixin):
             logger.error(f"Failed to send Discord text notification: {str(e)}")
             print(traceback.format_exc())
             return False
+
+    def LINE_text(self, txt: str = "", token: str = "token") -> bool:
+        """LINE Notify 互換スタブ（サービス終了済みのため送信せず警告ログのみ記録）。"""
+        _ = token
+        logger.warning(
+            "LINE Notify はサービス終了済みのため LINE_text をスキップしました。"
+            "代わりに discord_text() の利用を検討してください。"
+        )
+        if txt:
+            logger.info(f"[LINE_text 互換スタブ] {txt}")
+        return False
 
     # direct serial
     def direct_serial(self, serialcommands: list[str], waittime: list[float]) -> None:
@@ -798,8 +921,11 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
       重ねるだけの薄い層である。
     名前・継承関係・コンストラクタ引数は従来どおりなので、既存の設定は
       変えずに使える。
-    template_path_name / profilename というクラス属性は持たせない。
+    ``template_path_name`` は ext 互換の参照属性で、``setTemplateDir()`` と
+      同期し、コマンド開始（``__post_init__``）時に既定 ``TEMPLATE_PATH`` へ戻る。
     """
+
+    template_path_name: str = TEMPLATE_PATH
 
     def __init__(self, cam: Any, gui: Any = None) -> None:
         super().__init__()
@@ -807,43 +933,87 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
         #   用意する。cv2.cuda_GpuMat() は CUDA 無効ビルドで AttributeError に
         #   なるため、実際に GPU 版を呼んだときだけ確保する作りも移してある。
         self._initVision(cam, gui)
+        ImageProcPythonCommand.template_path_name = self.template_path_name
+
+    def setTemplateDir(self, path: str | os.PathLike[str] | None) -> str:
+        """テンプレート探索ディレクトリを切り替え、クラス属性も同期する（ext 互換）."""
+        resolved = super().setTemplateDir(path)
+        ImageProcPythonCommand.template_path_name = resolved
+        return resolved
 
     def __post_init__(self) -> None:
-        """通知の実体をカメラ付きで作り直す。
+        """通知の実体をカメラ付きで作り直し、テンプレート参照先を既定へ戻す。
 
-        これは画像認識ではなく通知の初期化なので、VisionMixin には置いていない。
+        これは画像認識ではなく通知・開始時の初期化なので、VisionMixin には置いていない。
         Discord_Notify はこのファイルが読み込んでおり、
         画像認識側からは見えないため。
         """
+        self.setTemplateDir(None)
         self.Discord = Discord_Notify(camera=self.camera)
 
     def discord_image(
-        self, content: str = "", index: int = 0, name: str | None = None
+        self,
+        content: str = "",
+        index: int = 0,
+        name: str | None = None,
+        crop_fmt: Any = "",
+        crop: Any = None,
+        keys: str = "DISCORD_WEBHOOK",
     ) -> bool:
         """
-        Discordにテキストメッセージを送信します。
+        Discordにテキストと画像を送信します。
 
         Args:
             content (str): 送信するテキストメッセージ。デフォルトは空文字列です。
             index (int): メッセージのインデックス番号。デフォルトは0です。
             name Optional(str): 通知先Webhookの名前。indexよりも優先されます。
+            crop_fmt (int | str): ext 互換の切り抜き座標形式（"" / 1〜4 / 11〜14）。
+            crop (Sequence[int] | None): 切り抜き矩形。空なら全画面を送信。
+            keys (str): ext 互換の Webhook 設定キー名。
 
         Returns:
             bool: 成功時はTrue、失敗時はFalse
-
-        Raises:
-            Exception: Discord通知に失敗した場合
         """
+        from pokecon.domain.vision.crop import normalize_crop
+
         try:
-            if name:
-                self.Discord.send_message(index=index, content=content, name=name)
-            else:
-                self.Discord.send_message(index=index, content=content)
+            norm_crop = normalize_crop(crop, crop_fmt)
+            image_bgr = (
+                self.getCameraImage(crop_fmt="", crop=norm_crop) if norm_crop else None
+            )
+            resolved_name = self._resolveDiscordName(name, keys)
+            kwargs: dict[str, Any] = {"index": index, "content": content}
+            if resolved_name:
+                kwargs["name"] = resolved_name
+            if image_bgr is not None:
+                kwargs["image_bgr"] = image_bgr
+            self.Discord.send_message(**kwargs)
             return True
         except Exception:
             logger.error("Failed to send Discord image notification.")
             print(traceback.format_exc())
             return False
+
+    def LINE_image(
+        self,
+        txt: str = "",
+        crop_fmt: Any = "",
+        crop: Any = None,
+        token: str = "token",
+    ) -> bool:
+        """LINE Notify 互換スタブ（サービス終了済みのため送信せず警告ログのみ記録）。"""
+        from pokecon.domain.vision.crop import normalize_crop
+
+        _ = token
+        # 座標指定の誤りだけ早期に検知できるよう正規化を通しておく
+        normalize_crop(crop, crop_fmt)
+        logger.warning(
+            "LINE Notify はサービス終了済みのため LINE_image をスキップしました。"
+            "代わりに discord_image() の利用を検討してください。"
+        )
+        if txt:
+            logger.info(f"[LINE_image 互換スタブ] {txt}")
+        return False
 
 
 class ImageProcAudioPythonCommand(ImageProcPythonCommand, AudioMixin):
