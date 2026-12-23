@@ -171,6 +171,14 @@ class Sender(SenderLiveMixin, SenderPostureMixin):
         """倒したままの向き変更（CHANGE）を出すかどうか。"""
         self.input_logger.log_stick_change = bool(enabled)
 
+    def setInputLogThrottle(
+        self, min_deg: float, min_mag: float, deadzone: float
+    ) -> None:
+        """スティック変化の間引き閾値を更新する（0 で間引きなし）。"""
+        self.input_logger.change_min_deg = max(0.0, float(min_deg))
+        self.input_logger.change_min_mag = max(0.0, float(min_mag))
+        self.input_logger.deadzone = max(0.0, min(1.0, float(deadzone)))
+
     def flushInputLog(self) -> None:
         """入力ログの集約で保留になっている行を出し切る。
 

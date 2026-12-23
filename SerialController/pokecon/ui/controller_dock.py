@@ -64,6 +64,7 @@ class ControllerDock:
         self._theme_palette: dict[str, str] | None = None
         self._theme_mode: str = "light"
         self._refit_pending = False
+        self._last_float_pos: tuple[int, int] | None = None
         self.frame = ttk.Frame(holder)
         # タブの残りの高さまで伸ばし、操作盤をそこいっぱいに描く。
         self.frame.pack(fill="both", expand=True)
@@ -232,14 +233,88 @@ class ControllerDock:
         floating_window = getattr(self.floating, "window", None)
         if floating_window is None:
             floating_window = getattr(self.floating, "_window", self.floating)
+        self._setup_floating_chrome(floating_window)
         self.floating_companion = self._make_companion(
             floating_window, before=getattr(self.floating, "canvas", None)
         )
 
+    def _setup_floating_chrome(self, win: Any) -> None:
+        """軽量フロート窓化（親追従・タイトルバーなし・ドラッグ移動・位置記憶）。"""
+        if not isinstance(win, tk.Toplevel):
+            return
+        try:
+            win.transient(self.root)
+            win.overrideredirect(True)
+            pal = self._theme_palette or {}
+            bg = pal.get("bg_card", "#FFFFFF")
+            bar_bg = pal.get("bg_panel", "#F1F5F9")
+            fg = pal.get("text_primary", "#1E293B")
+            border = pal.get("border_strong", "#94A3B8")
+            win.configure(bg=bg, highlightthickness=1, highlightbackground=border)
+
+            if self._last_float_pos is not None:
+                lx, ly = self._last_float_pos
+                win.geometry(f"+{lx}+{ly}")
+
+            bar = tk.Frame(win, bg=bar_bg, height=24, cursor="fleur")
+            canvas = getattr(self.floating, "canvas", None)
+            if canvas is not None:
+                bar.pack(side="top", fill="x", before=canvas)
+            else:
+                bar.pack(side="top", fill="x")
+            bar.pack_propagate(False)
+            grip = tk.Label(
+                bar,
+                text="⠿ 仮想コントローラ",
+                bg=bar_bg,
+                fg=fg,
+                font=("Yu Gothic UI", 8, "bold"),
+                cursor="fleur",
+            )
+            grip.pack(side="left", padx=(6, 0))
+            close_btn = tk.Button(
+                bar,
+                text="タブに戻す",
+                command=self.close_floating,
+                bg=pal.get("bg_card_alt", "#E2E8F0"),
+                fg=fg,
+                relief="flat",
+                bd=0,
+                padx=6,
+                pady=1,
+                font=("Yu Gothic UI", 8),
+                cursor="hand2",
+            )
+            close_btn.pack(side="right", padx=(0, 3), pady=2)
+
+            drag = {"ox": 0, "oy": 0}
+
+            def _on_press(e: Any) -> None:
+                drag["ox"] = int(e.x_root) - int(win.winfo_x())
+                drag["oy"] = int(e.y_root) - int(win.winfo_y())
+
+            def _on_drag(e: Any) -> None:
+                nx = int(e.x_root) - drag["ox"]
+                ny = int(e.y_root) - drag["oy"]
+                win.geometry(f"+{nx}+{ny}")
+                self._last_float_pos = (nx, ny)
+
+            for w in (bar, grip):
+                w.bind("<ButtonPress-1>", _on_press, add="+")
+                w.bind("<B1-Motion>", _on_drag, add="+")
+        except tk.TclError:
+            pass
+
     def close_floating(self) -> None:
-        """別ウィンドウを閉じ、タブへ戻す。"""
+        """別ウィンドウを閉じ、位置を覚えてタブへ戻す。"""
         if self.floating is None:
             return
+        win = getattr(self.floating, "window", None)
+        if isinstance(win, tk.Toplevel):
+            try:
+                self._last_float_pos = (int(win.winfo_x()), int(win.winfo_y()))
+            except tk.TclError:
+                pass
         self.floating.destroy()
         self.floating = None
         self._close_companion(self.floating_companion)

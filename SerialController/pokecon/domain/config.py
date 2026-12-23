@@ -126,6 +126,10 @@ def default_sections() -> dict[str, dict[str, Any]]:
             # 記録する操作。PRESS,RELEASE,CHANGE をカンマ区切りで。
             # 空なら書式ごとの既定に従う（command は RELEASE のみ）。
             "actions": "",
+            # スティック変化の間引き閾値（0 にすると全変化を記録）
+            "stick_change_min_deg": 15.0,
+            "stick_change_min_mag": 0.25,
+            "stick_deadzone": 0.05,
         },
         "Log View": {
             # ログ欄の表示。絞り込み（どの水準を出すか）は保存しない

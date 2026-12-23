@@ -85,6 +85,7 @@ class CommandPanel:
         self._tv_item_meta: dict[str, tuple[str, str]] = {}
         self._inline_input_state: InlineInputState | None = None
         self._last_inline_cmd_cls: type | None = None
+        self._last_input_values: dict[str, dict[str, Any]] = {}
         self._palette_colors: dict[str, str] | None = None
 
         self.py_loader: Any = None
@@ -1206,8 +1207,22 @@ class CommandPanel:
             self._last_inline_cmd_cls = cmd_cls
             spec = getattr(cmd_cls, "POKECON_INPUTS", None)
             self._inline_input_state = build_inline_inputs(
-                self.inline_inputs_frame, spec, WindowUtils.APP_DIR
+                self.inline_inputs_frame,
+                spec,
+                WindowUtils.APP_DIR,
+                initial_values=self._last_input_values.get(name),
+                on_open_dialog=lambda c=command: self._open_input_detail_dialog(c),
             )
+
+    def _open_input_detail_dialog(self, command: Any) -> None:
+        spec = getattr(type(command), "POKECON_INPUTS", None)
+        if not spec or input_dialog.is_open():
+            return
+        result = input_dialog.prompt(self.root, spec, WindowUtils.APP_DIR)
+        if result.values is not None:
+            name = CommandTags.commandName(type(command))
+            self._last_input_values[name] = dict(result.values)
+            command.pokecon_input_values = dict(result.values)
 
     def _buildCommand(self, cmd_class: Any) -> Any:
         """コマンドを1つ生成する。失敗したら None を返す。
@@ -1446,6 +1461,7 @@ class CommandPanel:
         ):
             values, err = inline.collect(WindowUtils.APP_DIR)
             if values is not None:
+                self._last_input_values[CommandTags.commandName(cmd_cls)] = dict(values)
                 command.pokecon_input_values = values
                 return True
             if err:
@@ -1464,6 +1480,7 @@ class CommandPanel:
                 print("引数の指定を取り消しました")
                 logger.info("Start cancelled at the input dialog")
             return False
+        self._last_input_values[CommandTags.commandName(cmd_cls)] = dict(result.values)
         command.pokecon_input_values = result.values
         return True
 

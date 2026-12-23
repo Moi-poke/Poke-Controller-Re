@@ -67,6 +67,9 @@ class InputLogConfig:
         self.preset = tk.StringVar()
         self.template = tk.StringVar()
         self.stick_change = tk.BooleanVar()
+        self.min_deg = tk.StringVar(value="15.0")
+        self.min_mag = tk.StringVar(value="0.25")
+        self.deadzone = tk.StringVar(value="0.05")
         self.actions = {name: tk.BooleanVar(value=True) for name, _ in ACTION_ITEMS}
 
         self._build_ui()
@@ -155,10 +158,24 @@ class InputLogConfig:
         ttk.Label(
             box,
             font=FONT_HINT,
-            text="　向きが変わったとき（15度以上）と、倒す深さが変わったとき"
-            "（0.25以上）に1行出ます。「離した時」を選んでいる場合も"
-            "別途この行が出ます。",
+            text="　しきい値を 0 にすると間引かずに全変化を記録します。"
+            "「離した時」を選んでいる場合も別途この行が出ます。",
         ).grid(row=2, column=0, columnspan=3, sticky="w")
+
+        throttle_row = ttk.Frame(box)
+        throttle_row.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Label(throttle_row, text="角度(°):").pack(side="left")
+        deg_e = ttk.Entry(throttle_row, textvariable=self.min_deg, width=6)
+        deg_e.pack(side="left", padx=(2, 10))
+        ttk.Label(throttle_row, text="倒し量(0-1):").pack(side="left")
+        mag_e = ttk.Entry(throttle_row, textvariable=self.min_mag, width=6)
+        mag_e.pack(side="left", padx=(2, 10))
+        ttk.Label(throttle_row, text="不感帯(0-1):").pack(side="left")
+        dz_e = ttk.Entry(throttle_row, textvariable=self.deadzone, width=6)
+        dz_e.pack(side="left", padx=(2, 0))
+        for ent in (deg_e, mag_e, dz_e):
+            ent.bind("<FocusOut>", lambda _e: self._apply(), add="+")
+            ent.bind("<Return>", lambda _e: self._apply(), add="+")
 
     def _build_preview(self, parent: ttk.Frame) -> None:
         """いまの書式で実際に出る行を見せる。"""
@@ -222,6 +239,12 @@ class InputLogConfig:
         self.template.set(InputLog.PRESETS.get(saved, saved))
         self._select_preset_of(saved)
         self.stick_change.set(bool(self.settings.input_log_stick_change.get()))
+        deg_v = getattr(self.settings, "input_log_min_deg", None)
+        mag_v = getattr(self.settings, "input_log_min_mag", None)
+        dz_v = getattr(self.settings, "input_log_deadzone", None)
+        self.min_deg.set(str(deg_v.get() if deg_v is not None else 15.0))
+        self.min_mag.set(str(mag_v.get() if mag_v is not None else 0.25))
+        self.deadzone.set(str(dz_v.get() if dz_v is not None else 0.05))
 
         wanted = self._saved_actions()
         for name, _ in ACTION_ITEMS:
@@ -321,6 +344,19 @@ class InputLogConfig:
             return
         self.settings.input_log_format.set(self.template.get())
         self.settings.input_log_stick_change.set(bool(self.stick_change.get()))
+        for attr, var, lo, hi, fallback in (
+            ("input_log_min_deg", self.min_deg, 0.0, 180.0, 15.0),
+            ("input_log_min_mag", self.min_mag, 0.0, 1.0, 0.25),
+            ("input_log_deadzone", self.deadzone, 0.0, 0.9, 0.05),
+        ):
+            target = getattr(self.settings, attr, None)
+            if target is not None:
+                try:
+                    val = max(lo, min(hi, float(var.get().strip())))
+                except ValueError:
+                    val = fallback
+                target.set(val)
+                var.set(str(val))
         actions = getattr(self.settings, "input_log_actions", None)
         if actions is not None:
             actions.set(",".join(self._current_actions()))

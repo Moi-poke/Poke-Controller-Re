@@ -139,6 +139,16 @@ class GuiSettings:
         self.input_log_actions = tk.StringVar(
             value=input_log.get("actions", fallback="")
         )
+        # スティック変化の間引き閾値（0 なら全変化を記録）
+        self.input_log_min_deg = tk.DoubleVar(
+            value=float(input_log.get("stick_change_min_deg", fallback="15.0"))
+        )
+        self.input_log_min_mag = tk.DoubleVar(
+            value=float(input_log.get("stick_change_min_mag", fallback="0.25"))
+        )
+        self.input_log_deadzone = tk.DoubleVar(
+            value=float(input_log.get("stick_deadzone", fallback="0.05"))
+        )
 
         # ログ欄の表示（時刻・折り返し・まとめ・下の欄への集約）
         log_view = self.setting["Log View"]
@@ -429,6 +439,9 @@ class GuiSettings:
                 "format": self.input_log_format.get(),
                 "enabled": self.input_log_enabled.get(),
                 "log_stick_change": self.input_log_stick_change.get(),
+                "stick_change_min_deg": self.input_log_min_deg.get(),
+                "stick_change_min_mag": self.input_log_min_mag.get(),
+                "stick_deadzone": self.input_log_deadzone.get(),
                 "actions": self.input_log_actions.get(),
             }
         )

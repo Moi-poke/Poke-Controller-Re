@@ -25,7 +25,7 @@ from pokecon.domain import option_sets
 KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 #: 受け付ける種別。
-KINDS = frozenset({"choice", "int"})
+KINDS = frozenset({"choice", "int", "float", "bool", "str"})
 
 #: ポリシー。
 POLICIES = frozenset({"dialog", "default", "fail"})
@@ -34,6 +34,7 @@ POLICIES = frozenset({"dialog", "default", "fail"})
 ALL = "*"
 
 _INT_TEXT_RE = re.compile(r"[+-]?\d+")
+_FLOAT_TEXT_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
 class InputError(ValueError):
@@ -54,8 +55,9 @@ class InputSpec:
     default_set: bool = False
     #: int で「上限なし」（None）を許すか。
     allow_unlimited: bool = False
-    minimum: int | None = None
-    maximum: int | None = None
+    minimum: int | float | None = None
+    maximum: int | float | None = None
+    max_length: int | None = None
     labels: dict[str, str] = field(default_factory=dict)
 
 
@@ -114,15 +116,23 @@ def parse_spec(
         seen.add(key)
         kind = entry.get("kind")
         if kind not in KINDS:
-            errors.append(f"{key}: kind は choice か int にしてください")
+            errors.append(
+                f"{key}: kind は choice / int / float / bool / str のいずれかにしてください"
+            )
             continue
         title = entry.get("title", key)
         if not isinstance(title, str) or not title.strip():
             title = key
         if kind == "choice":
             spec, spec_errors = _parse_choice(key, title, entry, app_dir)
-        else:
+        elif kind == "int":
             spec, spec_errors = _parse_int(key, title, entry)
+        elif kind == "float":
+            spec, spec_errors = _parse_float(key, title, entry)
+        elif kind == "bool":
+            spec, spec_errors = _parse_bool(key, title, entry)
+        else:
+            spec, spec_errors = _parse_str(key, title, entry)
         errors.extend(spec_errors)
         if spec is not None:
             specs.append(spec)
@@ -236,6 +246,92 @@ def _parse_int(
     )
 
 
+def _parse_float(
+    key: str, title: str, entry: dict[str, Any]
+) -> tuple[InputSpec | None, list[str]]:
+    errors: list[str] = []
+    minimum = entry.get("min")
+    maximum = entry.get("max")
+    if minimum is not None and (
+        isinstance(minimum, bool) or not isinstance(minimum, (int, float))
+    ):
+        errors.append(f"{key}: min は数値で書いてください")
+    if maximum is not None and (
+        isinstance(maximum, bool) or not isinstance(maximum, (int, float))
+    ):
+        errors.append(f"{key}: max は数値で書いてください")
+    if errors:
+        return None, errors
+    if minimum is not None and maximum is not None and float(minimum) > float(maximum):
+        return None, [f"{key}: min が max を超えています"]
+    default_set = "default" in entry
+    default = entry.get("default")
+    if default_set:
+        if isinstance(default, bool) or not isinstance(default, (int, float)):
+            return None, [f"{key}: 既定値は数値で書いてください"]
+        default = float(default)
+        if minimum is not None and default < float(minimum):
+            return None, [f"{key}: 既定値が下限未満です: {default}"]
+        if maximum is not None and default > float(maximum):
+            return None, [f"{key}: 既定値が上限超過です: {default}"]
+    return (
+        InputSpec(
+            key=key,
+            kind="float",
+            title=title,
+            minimum=float(minimum) if minimum is not None else None,
+            maximum=float(maximum) if maximum is not None else None,
+            default=default,
+            default_set=default_set,
+        ),
+        [],
+    )
+
+
+def _parse_bool(
+    key: str, title: str, entry: dict[str, Any]
+) -> tuple[InputSpec | None, list[str]]:
+    default_set = "default" in entry
+    default = entry.get("default", False)
+    if default_set and not isinstance(default, bool):
+        return None, [f"{key}: 既定値は true/false にしてください"]
+    return (
+        InputSpec(
+            key=key,
+            kind="bool",
+            title=title,
+            default=bool(default),
+            default_set=default_set,
+        ),
+        [],
+    )
+
+
+def _parse_str(
+    key: str, title: str, entry: dict[str, Any]
+) -> tuple[InputSpec | None, list[str]]:
+    max_len = entry.get("max_length")
+    if max_len is not None and (
+        isinstance(max_len, bool) or not isinstance(max_len, int) or max_len < 1
+    ):
+        return None, [f"{key}: max_length は正の整数で書いてください"]
+    default_set = "default" in entry
+    default = entry.get("default", "")
+    if default_set and not isinstance(default, str):
+        return None, [f"{key}: 既定値は文字列で書いてください"]
+    return (
+        InputSpec(
+            key=key,
+            kind="str",
+            title=title,
+            default=default,
+            default_set=default_set,
+            max_length=max_len,
+        ),
+        [],
+    )
+
+
 def validate_spec(raw: Any, app_dir: str | None = None) -> list[str]:
     """保存前・受付前・Start 前の共通検査。異常の一覧を返す。"""
     _, errors = parse_spec(raw, app_dir)
@@ -251,14 +347,8 @@ def _values_for(spec: InputSpec, app_dir: str | None) -> list[str]:
         raise InputError(str(exc)) from exc
 
 
-def coerce_value(
-    spec: InputSpec,
-    value: Any,
-    app_dir: str | None,
-    *,
-    allow_all: bool = False,
-) -> Any:
-    """1つの値を宣言に合わせて変換する。合わなければ `InputError`。"""
+def _coerce_scalar(spec: InputSpec, value: Any) -> Any:
+    """int / float / bool / str の単一値を変換する。"""
     if spec.kind == "int":
         if value is None or (isinstance(value, str) and not value.strip()):
             if spec.allow_unlimited:
@@ -277,6 +367,50 @@ def coerce_value(
         if not minimum <= number <= maximum:
             raise InputError(f"範囲外です（{minimum}〜{maximum}）: {number}")
         return number
+
+    if spec.kind == "float":
+        if isinstance(value, bool):
+            raise InputError("数値を指定してください")
+        if isinstance(value, (int, float)):
+            fval = float(value)
+        elif isinstance(value, str) and _FLOAT_TEXT_RE.fullmatch(value.strip()):
+            fval = float(value.strip())
+        else:
+            raise InputError("数値を指定してください")
+        if spec.minimum is not None and fval < float(spec.minimum):
+            raise InputError(f"下限未満です（{spec.minimum} 以上）: {fval}")
+        if spec.maximum is not None and fval > float(spec.maximum):
+            raise InputError(f"上限超過です（{spec.maximum} 以下）: {fval}")
+        return fval
+
+    if spec.kind == "bool":
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("true", "1", "yes", "on"):
+                return True
+            if low in ("false", "0", "no", "off", ""):
+                return False
+        raise InputError("true/false で指定してください")
+
+    if not isinstance(value, str):
+        raise InputError("文字列で指定してください")
+    if spec.max_length is not None and len(value) > spec.max_length:
+        raise InputError(f"{spec.max_length} 文字以内で指定してください")
+    return value
+
+
+def coerce_value(
+    spec: InputSpec,
+    value: Any,
+    app_dir: str | None,
+    *,
+    allow_all: bool = False,
+) -> Any:
+    """1つの値を宣言に合わせて変換する。合わなければ `InputError`。"""
+    if spec.kind in ("int", "float", "bool", "str"):
+        return _coerce_scalar(spec, value)
 
     if spec.kind != "choice":
         raise InputError(f"知らない種別です: {spec.kind}")

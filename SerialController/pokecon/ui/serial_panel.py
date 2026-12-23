@@ -715,6 +715,21 @@ class SerialPanel:
             input_log_actions=actions,
             input_log_enabled=self.settings.input_log_enabled.get(),
             input_log_stick_change=self.settings.input_log_stick_change.get(),
+            input_log_min_deg=(
+                float(self.settings.input_log_min_deg.get())
+                if hasattr(self.settings, "input_log_min_deg")
+                else 15.0
+            ),
+            input_log_min_mag=(
+                float(self.settings.input_log_min_mag.get())
+                if hasattr(self.settings, "input_log_min_mag")
+                else 0.25
+            ),
+            input_log_deadzone=(
+                float(self.settings.input_log_deadzone.get())
+                if hasattr(self.settings, "input_log_deadzone")
+                else 0.05
+            ),
             # ライブ入力の最低保持ミリ秒（ini＋既定のみ）
             live_min_dwell_ms=self.settings.live_min_dwell_ms.get(),
         )
@@ -725,11 +740,17 @@ class SerialPanel:
         書式の解釈はサービス側。メニューの「入力ログの書式」から
         呼ばれると、開いている最中でもすぐ反映される。
         """
+        min_deg_v = getattr(self.settings, "input_log_min_deg", None)
+        min_mag_v = getattr(self.settings, "input_log_min_mag", None)
+        dz_v = getattr(self.settings, "input_log_deadzone", None)
         self.serial.apply_input_log(
             self.settings.input_log_format.get(),
             self.settings.input_log_actions.get(),
             self.settings.input_log_enabled.get(),
             self.settings.input_log_stick_change.get(),
+            min_deg=float(min_deg_v.get()) if min_deg_v is not None else 15.0,
+            min_mag=float(min_mag_v.get()) if min_mag_v is not None else 0.25,
+            deadzone=float(dz_v.get()) if dz_v is not None else 0.05,
         )
 
     # ------------------------------------------------------------------

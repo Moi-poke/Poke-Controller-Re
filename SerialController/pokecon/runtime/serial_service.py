@@ -80,6 +80,9 @@ class SenderSpec:
     input_log_stick_change: bool
     # ライブ入力の最低保持ミリ秒（8〜64。範囲外はSender側で無視する）
     live_min_dwell_ms: int
+    input_log_min_deg: float = 15.0
+    input_log_min_mag: float = 0.25
+    input_log_deadzone: float = 0.05
 
 
 class SerialService(ManualInputMixin, BconConnectionMixin):
@@ -314,6 +317,9 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
             spec.input_log_actions,
             spec.input_log_enabled,
             spec.input_log_stick_change,
+            min_deg=spec.input_log_min_deg,
+            min_mag=spec.input_log_min_mag,
+            deadzone=spec.input_log_deadzone,
         )
 
     def set_show_serial(self, value: bool) -> None:
@@ -329,7 +335,15 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
         self.sender.setShowSerial(bool(value))
 
     def apply_input_log(
-        self, format: str, actions: str, enabled: bool, stick_change: bool
+        self,
+        format: str,
+        actions: str,
+        enabled: bool,
+        stick_change: bool,
+        *,
+        min_deg: float = 15.0,
+        min_mag: float = 0.25,
+        deadzone: float = 0.05,
     ) -> None:
         """入力ログの設定を Sender へ反映する。
 
@@ -344,6 +358,7 @@ class SerialService(ManualInputMixin, BconConnectionMixin):
             self.sender.setInputLogFormat(format, actions.strip() or None)
             self.sender.setInputLogEnabled(enabled)
             self.sender.setInputLogStickChange(stick_change)
+            self.sender.setInputLogThrottle(min_deg, min_mag, deadzone)
         except Exception as e:
             message = f"入力ログの設定を適用できませんでした: {e}"
             self._notify(message)
