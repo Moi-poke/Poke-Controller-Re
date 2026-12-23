@@ -94,7 +94,7 @@ class CameraPanel:
         on_apply_profile_color: Callable[[str], Any] = lambda _color: None,
         on_apply_layout: Callable[[], Any] = lambda: None,
         on_apply_content_minsize: Callable[[], Any] = lambda: None,
-        on_select_device_tab: Callable[[], Any] = lambda: None,
+        on_select_device_tab: Callable[[], Any] | None = None,
     ) -> None:
         self._root_provider = root_provider
         self._frame_provider = frame_provider
@@ -517,6 +517,7 @@ class CameraPanel:
             self.tab_camera,
             frame,
             viewport if viewport is not None else self._tabs_scroll_provider(),
+            min_height=0 if parent is not None else 280,
         )
 
     def selectCameraTab(self) -> None:

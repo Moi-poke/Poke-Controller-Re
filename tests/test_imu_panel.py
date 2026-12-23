@@ -383,6 +383,7 @@ def test_imu_panel_manual_row_stays_below_controls(
     )
     try:
         root.deiconify()
+        panel._open_detail_dialog()
         panel._settings.set_open(True)
         root.update()
         scale = panel._scale_cb
@@ -1228,15 +1229,17 @@ def test_mouse_settings_fit_narrow_window_and_record_path_follows_checkbox(
         tk_root, {"source": "mouse", "mouse_sensitivity": "0.028575"}
     )
     try:
-        root.geometry("360x650")
         root.deiconify()
+        panel._open_detail_dialog()
+        assert panel._detail_win is not None
+        panel._detail_win.geometry("360x650")
         panel._settings.set_open(True)
         panel._mouse_cal_section.set_open(True)
         panel._mouse_advanced.set_open(True)
         root.update()
         assert panel._mouse_frame.winfo_ismapped()
         assert panel._record_path_frame.winfo_manager() == ""
-        right_edge = root.winfo_rootx() + root.winfo_width()
+        right_edge = panel._detail_win.winfo_rootx() + panel._detail_win.winfo_width()
         for widget in (
             panel._mouse_sens_spin,
             panel._mouse_ratio_spin,
@@ -1270,8 +1273,10 @@ def test_manual_settings_fit_narrow_window(tk_root: tk.Tk) -> None:
         tk_root, {"source": "manual"}
     )
     try:
-        root.geometry("360x650")
         root.deiconify()
+        panel._open_detail_dialog()
+        assert panel._detail_win is not None
+        panel._detail_win.geometry("360x650")
         panel._settings.set_open(True)
         if not panel._debug_var.get():
             panel._debug_cb.invoke()
@@ -1279,7 +1284,7 @@ def test_manual_settings_fit_narrow_window(tk_root: tk.Tk) -> None:
         panel._source_cb.event_generate("<<ComboboxSelected>>")
         root.update()
         assert panel._manual_frame.winfo_ismapped()
-        right_edge = root.winfo_rootx() + root.winfo_width()
+        right_edge = panel._detail_win.winfo_rootx() + panel._detail_win.winfo_width()
         spins = [
             child
             for child in panel._manual_frame.body.winfo_children()

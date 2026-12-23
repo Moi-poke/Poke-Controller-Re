@@ -51,10 +51,12 @@ def test_the_command_choosers_keep_a_single_line_height(host: _Host) -> None:
 
 
 def test_the_run_buttons_sit_right_under_the_command_chooser(host: _Host) -> None:
-    # Then: 選ぶ→開始 が近くに並ぶ（間に大きな空白を挟まない）。
-    chooser_bottom = host.py_cb.winfo_rooty() + host.py_cb.winfo_height()
-    gap = host.startButton.winfo_rooty() - chooser_bottom
-    assert 0 <= gap <= host.search_entry.winfo_height() * 2
+    # Then: 新レイアウト（Treeview 一覧 + 下部固定実行カード）では、
+    # 一覧の下端から実行カードの開始ボタンまでが近く並ぶ。
+    tv = host.command_tv
+    list_bottom = tv.winfo_rooty() + tv.winfo_height()
+    gap = host.startButton.winfo_rooty() - list_bottom
+    assert 0 <= gap <= host.search_entry.winfo_height() * 6
 
 
 def test_the_command_chooser_still_spans_the_width(host: _Host) -> None:

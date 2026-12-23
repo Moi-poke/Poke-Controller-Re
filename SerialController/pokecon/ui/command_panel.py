@@ -359,19 +359,19 @@ class CommandPanel:
             columns=("kind", "name", "status"),
             show="headings",
             selectmode="browse",
-            height=9,
+            height=5,
         )
         self.command_tv.heading("kind", text="種別")
         self.command_tv.heading("name", text="コマンド名")
         self.command_tv.heading("status", text="直近")
         self.command_tv.column(
-            "kind", width=44, minwidth=40, stretch=False, anchor="center"
+            "kind", width=38, minwidth=36, stretch=False, anchor="center"
         )
         self.command_tv.column(
-            "name", width=210, minwidth=120, stretch=True, anchor="w"
+            "name", width=180, minwidth=100, stretch=True, anchor="w"
         )
         self.command_tv.column(
-            "status", width=52, minwidth=44, stretch=False, anchor="center"
+            "status", width=44, minwidth=38, stretch=False, anchor="center"
         )
         self.command_tv.tag_configure("ok", foreground="#15803D")
         self.command_tv.tag_configure("warn", foreground="#B45309")
@@ -601,15 +601,24 @@ class CommandPanel:
         if frame is None or not self._tag_chip_buttons:
             return
         width = int(getattr(event, "width", 0) or frame.winfo_width() or 0)
+        viewport = self._tabs_scroll_provider()
+        vp_canvas = getattr(viewport, "canvas", None)
+        if vp_canvas is not None:
+            try:
+                vp_w = int(vp_canvas.winfo_width())
+                if vp_w > 100:
+                    width = min(width, vp_w - 48) if width > 60 else vp_w - 48
+            except (tk.TclError, ValueError):
+                pass
         if width < 60:
-            width = 340
+            width = 300
         for child in frame.winfo_children():
             child.grid_forget()
         row = 0
         col = 0
         used_w = 0
         for btn in self._tag_chip_buttons:
-            bw = max(44, int(btn.winfo_reqwidth()) + 4)
+            bw = max(40, int(btn.winfo_reqwidth()) + 6)
             if col > 0 and used_w + bw > width:
                 row += 1
                 col = 0

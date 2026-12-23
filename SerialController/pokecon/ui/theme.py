@@ -390,7 +390,7 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["bg_card_alt"],
         foreground=p["text_secondary"],
         bordercolor=p["border"],
-        padding=(6, 1),
+        padding=(5, 1),
         font=FONT_UI_SM,
     )
     style.map(
@@ -404,7 +404,7 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         background=p["bg_selected"],
         foreground=p["fg_selected"],
         bordercolor=p["accent"],
-        padding=(6, 1),
+        padding=(5, 1),
         font=FONT_UI_SM,
     )
     style.map(
@@ -425,6 +425,8 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         "TCheckbutton",
         background=[("active", p["bg_panel"])],
         foreground=[("disabled", p["text_muted"])],
+        indicatorbackground=[("selected", p["accent"]), ("disabled", p["bg_inset"])],
+        indicatorcolor=[("selected", "#FFFFFF")],
     )
     style.configure(
         "Card.TCheckbutton",
@@ -438,6 +440,8 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         "Card.TCheckbutton",
         background=[("active", p["bg_card"])],
         foreground=[("disabled", p["text_muted"])],
+        indicatorbackground=[("selected", p["accent"]), ("disabled", p["bg_inset"])],
+        indicatorcolor=[("selected", "#FFFFFF")],
     )
 
     style.configure(
@@ -447,6 +451,26 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         indicatorbackground=p["bg_input"],
         indicatorcolor=p["accent"],
         font=FONT_UI,
+    )
+    style.map(
+        "TRadiobutton",
+        background=[("active", p["bg_panel"])],
+        indicatorbackground=[("selected", p["accent"])],
+        indicatorcolor=[("selected", "#FFFFFF")],
+    )
+
+    style.configure(
+        "TMenubutton",
+        background=p["bg_card_alt"],
+        foreground=p["text_primary"],
+        bordercolor=p["border_strong"],
+        arrowcolor=p["text_secondary"],
+        padding=(8, 3),
+        font=FONT_UI,
+    )
+    style.map(
+        "TMenubutton",
+        background=[("active", p["bg_hover"])],
     )
 
     style.configure(

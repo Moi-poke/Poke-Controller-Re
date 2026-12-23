@@ -90,6 +90,7 @@ class AudioPanel:
         tab_audio: Any,
         *,
         viewport: Any = None,
+        min_height: int = 280,
     ) -> ttk.Frame:
         """音声タブの UI を組み立てる。"""
         self.tab_audio = tab_audio
@@ -181,7 +182,12 @@ class AudioPanel:
         measure.grid(row=8, column=0, sticky="ew")
         measure.columnconfigure(0, weight=1)
         self._meter_canvas = tk.Canvas(
-            measure, height=12, bd=0, highlightthickness=0, background="#E2E8F0"
+            measure,
+            width=160,
+            height=12,
+            bd=0,
+            highlightthickness=0,
+            background="#E2E8F0",
         )
         self._meter_canvas.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self._meter_bars = []
@@ -197,7 +203,9 @@ class AudioPanel:
         ttk.Label(measure, textvariable=self.audio_latency).grid(
             row=0, column=2, sticky="e", padx=(6, 0)
         )
-        self._audio_tab_fit = TabFit(tab_audio, self.audio_lf, viewport)
+        self._audio_tab_fit = TabFit(
+            tab_audio, self.audio_lf, viewport, min_height=min_height
+        )
         return self.audio_lf
 
     def apply_theme(self, palette: dict[str, str], _mode: str) -> None:

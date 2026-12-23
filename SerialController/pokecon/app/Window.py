@@ -539,9 +539,11 @@ class PokeControllerApp:
         self.serial = self.controller.serial
         # いま使っている通信方式の名前（画面表示と保存に使う）
         self.transport_name = tk.StringVar()
+        self.serial_panel.transport_name = self.transport_name
         # 入力の優先付けの設定（画面表示と保存に使う）。
         #   実体は送信側が持つ。ここは画面の選択値だけを持つ。
         self.arbitration_mode = tk.StringVar()
+        self.serial_panel.arbitration_mode = self.arbitration_mode
         # 使用履歴（実行回数 / 最終実行日時）。書き出しは終了時に1回だけ
         self.command_stats: dict[str, dict] = self.controller.command_stats
         # 実行履歴（1 回の実行 = 1 行）。履歴タブに新しい順で出す。
@@ -700,8 +702,7 @@ class PokeControllerApp:
         self.controller_panel.build(self.tab_controller, viewport=self.tabs_scroll)
         # --- 接続タブ: シリアル + BCON（bcon 系選択時） ---
         self.serial_panel.build(self.tab_serial)
-        self.bcon_embedded_host = ttk.Frame(self.tab_serial)
-        self.bcon_embedded_host.pack(side="top", fill="x")
+        self.bcon_embedded_host = self.serial_panel.bcon_host
         self.bcon_panel.build(
             self.setting_nb, self.tab_serial, embedded_parent=self.bcon_embedded_host
         )
@@ -798,22 +799,22 @@ class PokeControllerApp:
 
     def _build_device_tab_contents(self) -> None:
         """機器タブ内にカメラ・音声・プロファイル／外観テーマを並べる。"""
-        cam_lf = ttk.Labelframe(self.tab_device, text="カメラ", padding=(4, 4))
-        cam_lf.pack(side="top", fill="x", padx=6, pady=(6, 4))
+        cam_lf = ttk.Labelframe(self.tab_device, text="カメラ", padding=(4, 2))
+        cam_lf.pack(side="top", fill="x", padx=6, pady=(4, 2))
         self.camera_panel.build_tab(
             self.setting_nb, self.tab_device, viewport=self.tabs_scroll, parent=cam_lf
         )
 
-        audio_lf = ttk.Labelframe(self.tab_device, text="オーディオ", padding=(4, 4))
-        audio_lf.pack(side="top", fill="x", padx=6, pady=(0, 4))
+        audio_lf = ttk.Labelframe(self.tab_device, text="オーディオ", padding=(4, 2))
+        audio_lf.pack(side="top", fill="x", padx=6, pady=(0, 2))
         self.tab_audio = ttk.Frame(audio_lf)
         self.tab_audio.pack(side="top", fill="x")
-        self.audio_panel.build(self.tab_audio, viewport=self.tabs_scroll)
+        self.audio_panel.build(self.tab_audio, viewport=self.tabs_scroll, min_height=0)
 
         prof_lf = ttk.Labelframe(
-            self.tab_device, text="プロファイル・外観", padding=(8, 6)
+            self.tab_device, text="プロファイル・外観", padding=(6, 4)
         )
-        prof_lf.pack(side="top", fill="x", padx=6, pady=(0, 6))
+        prof_lf.pack(side="top", fill="x", padx=6, pady=(0, 4))
         prof_lf.columnconfigure(1, weight=1)
 
         ttk.Label(prof_lf, text="プロファイル").grid(

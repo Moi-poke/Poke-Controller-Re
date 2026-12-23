@@ -433,6 +433,11 @@ class SerialPanel:
             command=self._on_open_serial_monitor_cb,
         ).pack(anchor="w", pady=(4, 0))
 
+        # BCON 埋め込み枠（switch-bcon 系選択時のみ表示される）を serial_lf 内に
+        # 置くことで、place(x=5, y=0) の直下に重ならず縦方向に並ぶ。
+        self.bcon_host = ttk.Frame(self.serial_lf)
+        self.bcon_host.grid(row=9, column=0, sticky="ew", pady=(4, 0))
+
         self._player_lamp_after = None
 
         # Notebook は他タブの要求幅まで広がるため、fill では可視範囲を超える。
