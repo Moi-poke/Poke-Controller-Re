@@ -382,7 +382,7 @@ class CommandPanel:
         list_frame.pack(fill="both", expand=True, side="top", pady=(4, 6))
         self.command_tv = ttk.Treeview(
             list_frame,
-            columns=("kind", "name", "status"),
+            columns=("kind", "name"),
             show="headings",
             selectmode="browse",
             height=5,
@@ -390,15 +390,11 @@ class CommandPanel:
         )
         self.command_tv.heading("kind", text="種別")
         self.command_tv.heading("name", text="スクリプト名")
-        self.command_tv.heading("status", text="結果")
         self.command_tv.column(
-            "kind", width=38, minwidth=36, stretch=False, anchor="center"
+            "kind", width=42, minwidth=36, stretch=False, anchor="center"
         )
         self.command_tv.column(
-            "name", width=240, minwidth=140, stretch=True, anchor="w"
-        )
-        self.command_tv.column(
-            "status", width=40, minwidth=36, stretch=False, anchor="center"
+            "name", width=280, minwidth=140, stretch=True, anchor="w"
         )
         self.command_tv.tag_configure("ok", foreground="#15803D")
         self.command_tv.tag_configure("warn", foreground="#B45309")
@@ -672,23 +668,115 @@ class CommandPanel:
             child.place_forget()
         x = 0
         y = 0
+        row_idx = 0
         row_h = 0
         gap_x = 4
         gap_y = 4
-        for btn in self._tag_chip_buttons:
+        max_rows = 2
+        overflow_tags: list[str] = []
+        # 末尾の「+ タグ編集」ボタンを除いたタグボタンだけでオーバーフロー判定する。
+        chip_items = list(zip(self._tag_choices_cache, self._tag_chip_buttons))
+        edit_btn = (
+            self._tag_chip_buttons[-1]
+            if len(self._tag_chip_buttons) > len(self._tag_choices_cache)
+            else None
+        )
+        more_reserve = 74
+        for idx, (_tag, btn) in enumerate(chip_items):
             req_w = int(btn.winfo_reqwidth())
             req_h = int(btn.winfo_reqheight())
-            if x > 0 and x + req_w > width:
+            limit_w = (
+                width - more_reserve
+                if row_idx == max_rows - 1 and idx < len(chip_items) - 1
+                else width
+            )
+            if x > 0 and x + req_w > limit_w:
+                if row_idx + 1 >= max_rows:
+                    overflow_tags.extend(t for t, _b in chip_items[idx:])
+                    break
+                row_idx += 1
                 x = 0
                 y += row_h + gap_y
                 row_h = 0
             btn.place(x=x, y=y, width=min(req_w, width), height=req_h)
             x += req_w + gap_x
             row_h = max(row_h, req_h)
+
+        # 溢れたタグは「+N 個 ▾」メニューで選べるようにし、一覧の押しつぶしを防ぐ。
+        more_btn = getattr(self, "_tag_more_btn", None)
+        if overflow_tags:
+            pal = self._palette_colors or palette_for("light")
+            if more_btn is None or not more_btn.winfo_exists():
+                more_btn = tk.Button(
+                    frame,
+                    relief="flat",
+                    bd=0,
+                    highlightthickness=1,
+                    padx=6,
+                    pady=1,
+                    font=("Yu Gothic UI", 8),
+                    cursor="hand2",
+                )
+                self._tag_more_btn = more_btn
+
+            def _make_more_cmd(
+                tags: list[str] = overflow_tags, anchor: tk.Button = more_btn
+            ) -> Any:
+                return lambda: self._open_overflow_tags(tags, anchor)
+
+            more_btn.configure(
+                text=f"+{len(overflow_tags)} 個 ▾",
+                command=_make_more_cmd(),
+                bg=pal["bg_card"],
+                fg=pal["text_primary"],
+                activebackground=pal["bg_hover"],
+                activeforeground=pal["text_primary"],
+                highlightbackground=pal["border_strong"],
+            )
+            mw = int(more_btn.winfo_reqwidth())
+            mh = int(more_btn.winfo_reqheight())
+            if x > 0 and x + mw > width:
+                x = max(0, width - mw)
+            more_btn.place(x=x, y=y, width=min(mw, width), height=mh)
+            x += mw + gap_x
+            row_h = max(row_h, mh)
+        elif more_btn is not None:
+            try:
+                more_btn.place_forget()
+            except tk.TclError:
+                pass
+
+        if edit_btn is not None:
+            ew = int(edit_btn.winfo_reqwidth())
+            eh = int(edit_btn.winfo_reqheight())
+            if x > 0 and x + ew > width and row_idx + 1 < max_rows:
+                row_idx += 1
+                x = 0
+                y += row_h + gap_y
+                row_h = 0
+            if x + ew <= width:
+                edit_btn.place(x=x, y=y, width=ew, height=eh)
+                row_h = max(row_h, eh)
         try:
             frame.configure(height=max(24, y + row_h + 2))
         except tk.TclError:
             pass
+
+    def _open_overflow_tags(self, tags: list[str], anchor: tk.Misc) -> None:
+        menu = tk.Menu(anchor, tearoff=False)
+        for tag in tags:
+            menu.add_command(
+                label=tag,
+                command=self._make_tag_chip_cmd(tag),
+            )
+        menu.add_separator()
+        menu.add_command(label="タグ編集...", command=self.openTagEditor)
+        try:
+            menu.tk_popup(
+                anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height()
+            )
+        finally:
+            menu.grab_release()
 
     def _latest_history_badges(self) -> dict[tuple[str, str], tuple[str, str]]:
         """各コマンドの最新実行結果を短い記号と色タグへ写す。"""
@@ -716,7 +804,6 @@ class CommandPanel:
         tv = getattr(self, "command_tv", None)
         if tv is None:
             return
-        badges = self._latest_history_badges()
         sel_kind = (
             "mcu" if self.Command_nb.index(self.Command_nb.select()) != 0 else "py"
         )
@@ -727,9 +814,9 @@ class CommandPanel:
                 tv.delete(item)
             self._tv_item_meta = {}
             target_iid = ""
-            for kind_key, kind_lbl, h_kind, combo, tag_table in (
-                ("py", "PY", CommandHistory.KIND_PYTHON, self.py_cb, self.py_tags),
-                ("mcu", "MCU", CommandHistory.KIND_MCU, self.mcu_cb, self.mcu_tags),
+            for kind_key, kind_lbl, combo, tag_table in (
+                ("py", "PY", self.py_cb, self.py_tags),
+                ("mcu", "MCU", self.mcu_cb, self.mcu_tags),
             ):
                 if self._kind_filter not in ("all", kind_key):
                     continue
@@ -738,20 +825,13 @@ class CommandPanel:
                     name = shown_map.get(label, label)
                     tags = tag_table.get(name, [])
                     short_name = CommandTags.displayName(name, tags)
-                    badge, btag = badges.get((h_kind, name), ("", kind_key))
-                    if not badge:
-                        used = CommandStats.summary(self.command_stats, name)
-                        if used:
-                            badge = (
-                                f"{self.command_stats.get(name, {}).get('count', '')}回"
-                            )
                     iid = f"{kind_key}:{name}"
                     tv.insert(
                         "",
                         "end",
                         iid=iid,
-                        values=(kind_lbl, short_name, badge),
-                        tags=(btag,),
+                        values=(kind_lbl, short_name),
+                        tags=(kind_key,),
                     )
                     self._tv_item_meta[iid] = (kind_key, name)
                     if kind_key == sel_kind and name == sel_name:

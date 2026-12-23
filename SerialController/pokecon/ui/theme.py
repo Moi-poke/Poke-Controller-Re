@@ -481,6 +481,8 @@ def apply_ttk_styles(root: Any, mode: str) -> dict[str, str]:
         "TCombobox",
         fieldbackground=[("readonly", p["bg_input"]), ("disabled", p["bg_inset"])],
         foreground=[("disabled", p["text_muted"])],
+        selectbackground=[("readonly", p["bg_input"])],
+        selectforeground=[("readonly", p["text_primary"])],
         background=[("active", p["bg_hover"])],
     )
 

@@ -516,6 +516,17 @@ class LogCard(tk.Frame):
             font=FONT_UI_SM,
         )
         self.err_btn.pack(side="right", padx=2, pady=3)
+        self.clear_filter_btn = mk_btn(
+            self.row1,
+            "絞込解除",
+            lambda: on_jump_severity(""),
+            pal,
+            variant="chip",
+            padx=6,
+            pady=1,
+            font=FONT_UI_SM,
+        )
+        self._severity_filter: str | None = None
 
         # Row 2: 表示チェック + コピー/保存/消去
         self.row2 = tk.Frame(self, bg=pal["bg_card"], height=25)
@@ -607,11 +618,46 @@ class LogCard(tk.Frame):
                 apply_btn_variant(b, p, "ghost")
 
     def set_counts(self, errors: int, warnings: int, issues: int) -> None:
-        self.err_btn.configure(text=f"✖ {errors}")
-        self.warn_btn.configure(text=f"▲ {warnings}")
+        self._err_count = int(errors)
+        self._warn_count = int(warnings)
+        err_suffix = " ✓" if self._severity_filter == "error" else ""
+        warn_suffix = " ✓" if self._severity_filter == "warning" else ""
+        self.err_btn.configure(text=f"✖ {errors}{err_suffix}")
+        self.warn_btn.configure(text=f"▲ {warnings}{warn_suffix}")
         self.tab_btns["issues"].configure(
             text=f"問題・重要 ({issues})" if issues > 0 else "問題・重要"
         )
+
+    def set_severity_filter(self, level: str | None) -> None:
+        """✕/▲ のトグル絞り込み状態をボタン表示と解除ボタンへ反映する。"""
+        self._severity_filter = level if level in ("error", "warning") else None
+        p = self._pal
+        apply_btn_variant(
+            self.err_btn,
+            p,
+            "danger" if self._severity_filter == "error" else "default",
+        )
+        apply_btn_variant(
+            self.warn_btn,
+            p,
+            "chip_on" if self._severity_filter == "warning" else "warn_outline",
+        )
+        self.set_counts(
+            getattr(self, "_err_count", 0),
+            getattr(self, "_warn_count", 0),
+            0
+            if not self.tab_btns["issues"].cget("text").endswith(")")
+            else int(
+                self.tab_btns["issues"].cget("text").split("(")[-1].rstrip(")") or 0
+            ),
+        )
+        if self._severity_filter is not None:
+            if not self.clear_filter_btn.winfo_ismapped():
+                self.clear_filter_btn.pack(
+                    side="right", padx=(0, 2), pady=3, before=self.err_btn
+                )
+        else:
+            self.clear_filter_btn.pack_forget()
 
     def apply_theme(self, pal: dict[str, str]) -> None:
         self._pal = pal
@@ -626,8 +672,8 @@ class LogCard(tk.Frame):
             pass
         apply_btn_variant(self.next_btn, pal, "default")
         apply_btn_variant(self.prev_btn, pal, "default")
-        apply_btn_variant(self.warn_btn, pal, "warn_outline")
-        apply_btn_variant(self.err_btn, pal, "danger")
+        apply_btn_variant(self.clear_filter_btn, pal, "chip")
+        self.set_severity_filter(self._severity_filter)
         for btn in (self.clear_btn, self.save_btn, self.copy_btn):
             apply_btn_variant(btn, pal, "ghost_card")
         for chk, fg_k in (

@@ -547,6 +547,11 @@ class LogPanel:
     def _apply_log_filters(self) -> None:
         groups = {g: bool(v.get()) for g, v in self.log_filter_vars.items()}
         shown = visible_levels(groups)
+        sev = getattr(self, "_severity_filter", None)
+        if sev == "error":
+            shown = {"error"}
+        elif sev == "warning":
+            shown = {"warning"}
         hidden = {lv for levels in FILTER_GROUPS.values() for lv in levels} - shown
         self.logView.set_hidden_levels(hidden)
         # 絞り込みで行が消えたら、検索の件数も見えている物に合わせ直す。
@@ -675,13 +680,24 @@ class LogPanel:
             self._log_status(f"{'エラー' if level == 'error' else '警告'}はありません")
 
     def _on_problem_button(self, level: str) -> None:
-        """件数から下の欄を開き、その水準の次の行へ移る。"""
-        if self._log_problem_counts.get(level, 0):
-            if self._log_pin_tab_mode:
-                self.log_nb.select(self.pin_tab_frame)
-            else:
-                self._show_pin()
-        self._log_next_problem(level)
+        """✕/▲ ボタンでエラーのみ / 警告のみをトグル絞り込みする（空文字で解除）。"""
+        cur = getattr(self, "_severity_filter", None)
+        if not level or cur == level:
+            self._severity_filter = None
+        else:
+            self._severity_filter = level
+            if getattr(self, "_clean_log_card", None) is not None:
+                self.switch_clean_tab("log")
+        self._apply_log_filters()
+        card = getattr(self, "_clean_log_card", None)
+        if card is not None:
+            card.set_severity_filter(self._severity_filter)
+        if self._severity_filter == "error":
+            self._log_status("エラーのみ表示中（もう一度 ✕ または「絞込解除」で復帰）")
+        elif self._severity_filter == "warning":
+            self._log_status("警告のみ表示中（もう一度 ▲ または「絞込解除」で復帰）")
+        else:
+            self._log_status("絞り込みを解除しました")
 
     def _show_pin(self) -> None:
         """結果とエラーの欄を開く（既定は畳んだ状態）。"""

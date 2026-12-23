@@ -427,7 +427,7 @@ class RightDockShell(tk.Frame):
 
         # タブ名はユーザー合意どおり簡潔に（接続は「接続」のみ）
         self._tab_defs: list[tuple[str, str]] = [
-            ("run", "▶ 実行"),
+            ("run", "▶ コマンド"),
             ("control", "🎮 操作"),
             ("connect", "🔌 接続"),
             ("device", "⚙ 機器"),

@@ -918,10 +918,30 @@ class PokeControllerApp:
 
     def _on_preview_size_selected(self, label: str) -> None:
         if label.startswith("自動"):
-            self.camera_panel.applyDisplaySettings(mode="fit")
-        else:
-            size = label.replace("×", "x")
-            self.camera_panel.applyDisplaySettings(mode="fixed", size=size)
+            cur_size = (
+                self.camera_panel.show_size.get()
+                if self.camera_panel.show_size is not None
+                else "640x360"
+            )
+            self.camera_panel.applyDisplaySettings(mode="fit", size=cur_size)
+            return
+        size = label.replace("×", "x")
+        self.camera_panel.applyDisplaySettings(mode="fixed", size=size)
+        # 固定サイズが現在のプレビュー枠に収まらない場合、ウィンドウも広げる（画面上限内）。
+        try:
+            pw_s, ph_s = size.split("x", 1)
+            pw, ph = int(pw_s), int(ph_s)
+            right_w = max(340, int(self.right_dock.winfo_width() or 430))
+            log_h = max(180, int(self._log_card_host.winfo_height() or 220))
+            scr_w = int(self.root.winfo_screenwidth()) - 40
+            scr_h = int(self.root.winfo_screenheight()) - 80
+            target_w = min(scr_w, max(MIN_WINDOW_WIDTH, pw + right_w + 36))
+            target_h = min(scr_h, max(MIN_WINDOW_HEIGHT, ph + log_h + 120))
+            if not self._compact_active:
+                self.root.geometry(f"{target_w}x{target_h}")
+                self.root.after(40, self._apply_initial_sashes)
+        except (ValueError, tk.TclError):
+            pass
 
     def _toggle_audio_monitor_mute(self) -> None:
         var = getattr(self.audio_panel, "audio_monitor", None)
