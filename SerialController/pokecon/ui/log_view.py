@@ -29,6 +29,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from pokecon.domain.log_model import LEVELS, LEVEL_MARKS, LogEntry, format_time
+from pokecon.ui.font_loader import resolve_log_font_family
 
 #: 欄に残す行数の既定。Text は行数に比例して重くなる（README!C63）。
 DEFAULT_MAX_LINES = 5000
@@ -108,12 +109,9 @@ class LogView(ttk.Frame):
 
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
-        # TkFixedFont（Windows では 10pt）の等幅書体を継承しつつ、
-        # 他 UI（Yu Gothic UI 9pt）と同じ 9pt を既定にする。
-        try:
-            fixed_family = str(tkfont.nametofont("TkFixedFont").cget("family"))
-        except tk.TclError:
-            fixed_family = "Consolas"
+        # 同梱の UDEV Gothic（SIL OFL 1.1）を優先し、他 UI と同じ 9pt を既定にする。
+        # 未登録環境では TkFixedFont へフォールバックする。
+        fixed_family = resolve_log_font_family(self.winfo_toplevel())
         self._log_font = tkfont.Font(
             root=self.winfo_toplevel(),
             family=fixed_family,
