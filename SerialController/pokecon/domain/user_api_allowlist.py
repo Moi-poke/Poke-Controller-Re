@@ -32,6 +32,7 @@ FROZEN_COMMANDS_SUBS = frozenset(
         "PythonCommandBase",
         "Sender",
         "StickCommand",
+        "SwitchKeyboard",
         "UnitCommand",
     }
 )

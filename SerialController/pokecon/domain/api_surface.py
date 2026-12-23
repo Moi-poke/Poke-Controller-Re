@@ -49,6 +49,11 @@ FROZEN_MODULES: dict[str, tuple[str, ...]] = {
         "StickLeft",
         "StickRight",
     ),
+    "Commands.SwitchKeyboard": (
+        "KEY",
+        "MODIFIER_BITS",
+        "KeyboardMixin",
+    ),
     "Commands.UnitCommand": (
         "UnitCommand",
         "A",
