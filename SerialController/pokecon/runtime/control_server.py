@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""control_server.py - オプトイン Local Control API HTTP サーバ（読み取り専用・GUI 非依存）。
+
+`127.0.0.1` のみで待ち受け（`SO_EXCLUSIVEADDRUSE`）、全リクエストで
+Bearer トークン検証と `Origin` ヘッダ拒否を行う。
+アプリ本体との接続は `ControlReadProvider` Protocol で DI 分離する。
+"""
+
+from __future__ import annotations
+
+import atexit
+import datetime
+import http.server
+import json
+import os
+import secrets
+import socket
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from loguru import logger
+from pokecon.domain.control_protocol import (
+    CONTROL_MODE_READONLY,
+    MAX_CONTROL_BODY_BYTES,
+    PROTOCOL_VERSION,
+    ControlReadProvider,
+    DiscoveryRecord,
+    normalize_profile_key,
+    parse_frame_query,
+    parse_logs_query,
+    verify_bearer_token,
+)
+from pokecon.runtime import blockly_color, blockly_match
+from pokecon.runtime.control_discovery import remove_discovery, write_discovery
+
+
+class _ExclusiveControlServer(http.server.ThreadingHTTPServer):
+    """Windows でのポート重複 bind を防ぐ排他 ThreadingHTTPServer。"""
+
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
+
+
+def _encode_frame(
+    frame: np.ndarray,
+    *,
+    fmt: str,
+    max_width: int | None,
+    quality: int,
+    crop: tuple[int, int, int, int] | None,
+) -> tuple[bytes, str, int, int, int, int]:
+    """BGR ndarray を crop / resize / encode し、(bytes, content_type, w, h, src_w, src_h) を返す。"""
+    src_h, src_w = int(frame.shape[0]), int(frame.shape[1])
+    img = frame
+    if crop is not None:
+        x1, y1, x2, y2 = crop
+        if x2 > src_w or y2 > src_h:
+            raise ValueError(
+                f"crop ({x1},{y1},{x2},{y2}) がフレーム解像度 ({src_w}x{src_h}) の範囲外です"
+            )
+        img = img[y1:y2, x1:x2]
+
+    cur_h, cur_w = int(img.shape[0]), int(img.shape[1])
+    if max_width is not None and cur_w > max_width:
+        scale = max_width / float(cur_w)
+        new_h = max(1, int(round(cur_h * scale)))
+        img = cv2.resize(img, (max_width, new_h), interpolation=cv2.INTER_AREA)
+        cur_h, cur_w = int(img.shape[0]), int(img.shape[1])
+
+    if fmt == "png":
+        ok, buf = cv2.imencode(".png", img)
+        ctype = "image/png"
+    else:
+        ok, buf = cv2.imencode(
+            ".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)]
+        )
+        ctype = "image/jpeg"
+    if not ok:
+        raise ValueError("フレームのエンコードに失敗しました")
+    return bytes(buf), ctype, cur_w, cur_h, src_w, src_h
+
+
+def _eval_vision(
+    provider: ControlReadProvider,
+    payload: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    """POST /v1/vision/eval を既存認識器へ委譲して結果辞書を返す。"""
+    frame, frame_ts = provider.get_latest_frame()
+    if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+        return 404, {
+            "ok": False,
+            "error": {
+                "code": "no_frame",
+                "message": "最新フレームを取得できません（カメラ未接続または停止中）",
+            },
+        }
+
+    kind = str(payload.get("kind", "")).strip().lower()
+    if kind == "template":
+        template = str(payload.get("template", "")).strip()
+        threshold = payload.get("threshold", 0.7)
+        use_gray = bool(payload.get("use_gray", True))
+        crop = payload.get("crop", None)
+        res = blockly_match.match_template(
+            provider.get_app_dir(),
+            frame,
+            template=template,
+            threshold=threshold,
+            use_gray=use_gray,
+            crop=crop,
+        )
+        if res.status != "ok":
+            return 400, {
+                "ok": False,
+                "error": {"code": "vision_error", "message": res.message},
+            }
+        return 200, {
+            "ok": True,
+            "data": {
+                "kind": "template",
+                "template": template,
+                "matched": res.matched,
+                "score": res.score,
+                "count": res.count,
+                "rect": res.rect,
+                "message": res.message,
+                "frame_ts": frame_ts,
+            },
+        }
+
+    if kind == "hsv":
+        lower = payload.get("lower")
+        upper = payload.get("upper")
+        crop = payload.get("crop", None)
+        try:
+            ratio_limit = blockly_match.parse_threshold(payload.get("ratio", 0.6))
+        except ValueError as exc:
+            return 400, {
+                "ok": False,
+                "error": {"code": "invalid_request", "message": str(exc)},
+            }
+        ratio, err = blockly_color.ratio_on_png(frame, lower, upper, crop)
+        if err is not None:
+            return 400, {
+                "ok": False,
+                "error": {"code": "vision_error", "message": err},
+            }
+        return 200, {
+            "ok": True,
+            "data": {
+                "kind": "hsv",
+                "ratio": ratio,
+                "threshold": ratio_limit,
+                "matched": ratio >= ratio_limit,
+                "frame_ts": frame_ts,
+            },
+        }
+
+    if kind == "gemini":
+        return _eval_gemini(frame, frame_ts, payload)
+
+    return 400, {
+        "ok": False,
+        "error": {
+            "code": "invalid_request",
+            "message": "kind は template / hsv / gemini のいずれかを指定してください",
+        },
+    }
+
+
+def _eval_gemini(
+    frame: np.ndarray,
+    frame_ts: float,
+    payload: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
+    """Gemini Decision 1 による単発画面判定（遅延 import）。"""
+    from pokecon.domain import gemini_decision
+
+    mode = str(payload.get("mode", "yes_no")).strip().lower()
+    question = str(payload.get("question", "")).strip()
+    if not question:
+        return 400, {
+            "ok": False,
+            "error": {
+                "code": "invalid_request",
+                "message": "question を指定してください",
+            },
+        }
+    resolution = str(payload.get("resolution", gemini_decision.DEFAULT_RESOLUTION))
+    try:
+        decider = gemini_decision.GeminiDecider()
+        if mode == "yes_no":
+            threshold = float(payload.get("threshold", 0.5))
+            ans = decider.decide_yes_no(
+                frame, question, threshold=threshold, resolution=resolution
+            )
+            data: dict[str, Any] = {
+                "kind": "gemini",
+                "mode": "yes_no",
+                "passed": ans.passed,
+                "probability": ans.probability,
+                "confidence": ans.confidence,
+                "threshold": ans.threshold,
+                "frame_ts": frame_ts,
+            }
+        elif mode == "choice":
+            choices = payload.get("choices")
+            if not isinstance(choices, list) or not choices:
+                return 400, {
+                    "ok": False,
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "choice モードでは choices 配列を指定してください",
+                    },
+                }
+            min_conf = float(payload.get("min_confidence", 0.0))
+            ans_c = decider.decide_choice(
+                frame,
+                question,
+                [str(c) for c in choices],
+                min_confidence=min_conf,
+                resolution=resolution,
+            )
+            data = {
+                "kind": "gemini",
+                "mode": "choice",
+                "choice": ans_c.choice,
+                "top_choice": ans_c.top_choice,
+                "confidence": ans_c.confidence,
+                "probabilities": ans_c.probabilities,
+                "frame_ts": frame_ts,
+            }
+        elif mode == "score":
+            legend = payload.get("legend")
+            if not isinstance(legend, dict) or not legend:
+                return 400, {
+                    "ok": False,
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "score モードでは legend オブジェクトを指定してください",
+                    },
+                }
+            ans_s = decider.decide_score(
+                frame,
+                question,
+                {str(k): str(v) for k, v in legend.items()},
+                resolution=resolution,
+            )
+            data = {
+                "kind": "gemini",
+                "mode": "score",
+                "score": ans_s.score,
+                "confidence": ans_s.confidence,
+                "probabilities": ans_s.probabilities,
+                "frame_ts": frame_ts,
+            }
+        else:
+            return 400, {
+                "ok": False,
+                "error": {
+                    "code": "invalid_request",
+                    "message": "mode は yes_no / choice / score のいずれかを指定してください",
+                },
+            }
+        return 200, {"ok": True, "data": data}
+    except Exception as exc:
+        return 502, {
+            "ok": False,
+            "error": {"code": "gemini_error", "message": str(exc)},
+        }
+
+
+class ControlServer:
+    """オプトイン Local Control API サーバ（読み取り専用）。"""
+
+    def __init__(
+        self,
+        provider: ControlReadProvider,
+        *,
+        base_dir: str | Path,
+        profile: str = "",
+        host: str = "127.0.0.1",
+        port: int = 0,
+        token: str | None = None,
+        write_discovery_file: bool = True,
+    ) -> None:
+        if host not in ("127.0.0.1", "localhost"):
+            raise ValueError(
+                "ControlServer は localhost（127.0.0.1）のみバインドできます"
+            )
+        self._provider = provider
+        self._base_dir = Path(base_dir)
+        self._profile_key = normalize_profile_key(profile)
+        self._host = host
+        self._port = int(port)
+        self._token = token if token else secrets.token_urlsafe(32)
+        self._write_discovery_file = bool(write_discovery_file)
+
+        self._server: _ExclusiveControlServer | None = None
+        self._thread: threading.Thread | None = None
+        self._record: DiscoveryRecord | None = None
+        self._started_monotonic: float = 0.0
+        self._lock = threading.Lock()
+        self._atexit_registered = False
+
+    @property
+    def record(self) -> DiscoveryRecord | None:
+        return self._record
+
+    @property
+    def is_running(self) -> bool:
+        return self._server is not None
+
+    def start(self) -> DiscoveryRecord:
+        with self._lock:
+            if self._server is not None and self._record is not None:
+                return self._record
+
+            owner = self
+
+            class _Handler(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def log_message(self, format: str, *args: Any) -> None:
+                    # 標準エラーへ毎回出さず、必要時のみ loguru へ流す
+                    logger.debug("control_api: {}", format % args)
+
+                def _send_json(self, status: int, body: dict[str, Any]) -> None:
+                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+                def _send_error_json(
+                    self, status: int, code: str, message: str
+                ) -> None:
+                    self._send_json(
+                        status,
+                        {"ok": False, "error": {"code": code, "message": message}},
+                    )
+
+                def _authorize(self) -> bool:
+                    # ブラウザからのクロスオリジンアクセスを全面拒否する
+                    if self.headers.get("Origin") is not None:
+                        self._send_error_json(
+                            403,
+                            "forbidden_origin",
+                            "Origin ヘッダ付きリクエストは許可されていません",
+                        )
+                        return False
+                    auth = self.headers.get("Authorization")
+                    if not verify_bearer_token(auth, owner._token):
+                        self._send_error_json(
+                            401,
+                            "unauthorized",
+                            "認証トークンが無効または不足しています",
+                        )
+                        return False
+                    return True
+
+                def do_GET(self) -> None:
+                    if not self._authorize():
+                        return
+                    parsed = urllib.parse.urlsplit(self.path)
+                    route = parsed.path
+                    params = urllib.parse.parse_qs(parsed.query)
+                    try:
+                        if route == "/v1/health":
+                            uptime = max(
+                                0.0, time.monotonic() - owner._started_monotonic
+                            )
+                            self._send_json(
+                                200,
+                                {
+                                    "ok": True,
+                                    "data": {
+                                        "version": PROTOCOL_VERSION,
+                                        "profile": owner._profile_key,
+                                        "pid": os.getpid(),
+                                        "mode": CONTROL_MODE_READONLY,
+                                        "uptime_s": round(uptime, 3),
+                                    },
+                                },
+                            )
+                            return
+                        if route == "/v1/state":
+                            self._send_json(
+                                200,
+                                {"ok": True, "data": owner._provider.get_state()},
+                            )
+                            return
+                        if route == "/v1/commands":
+                            tag = params.get("tag", [""])[0].strip() or None
+                            query = params.get("q", [""])[0].strip() or None
+                            self._send_json(
+                                200,
+                                {
+                                    "ok": True,
+                                    "data": owner._provider.list_commands(
+                                        tag=tag, query=query
+                                    ),
+                                },
+                            )
+                            return
+                        if route == "/v1/logs":
+                            tab, since, limit = parse_logs_query(params)
+                            self._send_json(
+                                200,
+                                {
+                                    "ok": True,
+                                    "data": owner._provider.get_logs(
+                                        tab=tab, since=since, limit=limit
+                                    ),
+                                },
+                            )
+                            return
+                        if route == "/v1/frame":
+                            fq = parse_frame_query(params)
+                            frame, frame_ts = owner._provider.get_latest_frame()
+                            if (
+                                frame is None
+                                or not isinstance(frame, np.ndarray)
+                                or frame.size == 0
+                            ):
+                                self._send_error_json(
+                                    404,
+                                    "no_frame",
+                                    "最新フレームを取得できません（カメラ未接続または停止中）",
+                                )
+                                return
+                            raw, ctype, w, h, src_w, src_h = _encode_frame(
+                                frame,
+                                fmt=fq.fmt,
+                                max_width=fq.max_width,
+                                quality=fq.quality,
+                                crop=fq.crop,
+                            )
+                            self.send_response(200)
+                            self.send_header("Content-Type", ctype)
+                            self.send_header("Content-Length", str(len(raw)))
+                            self.send_header("Cache-Control", "no-store")
+                            self.send_header("X-Frame-Width", str(w))
+                            self.send_header("X-Frame-Height", str(h))
+                            self.send_header("X-Source-Width", str(src_w))
+                            self.send_header("X-Source-Height", str(src_h))
+                            self.send_header("X-Frame-Ts", f"{frame_ts:.6f}")
+                            self.end_headers()
+                            self.wfile.write(raw)
+                            return
+                        self._send_error_json(
+                            404, "not_found", f"未対応のエンドポイントです: {route}"
+                        )
+                    except ValueError as exc:
+                        self._send_error_json(400, "invalid_request", str(exc))
+                    except Exception as exc:
+                        logger.exception(f"control_api GET {route} で例外: {exc}")
+                        self._send_error_json(
+                            500, "internal_error", "内部エラーが発生しました"
+                        )
+
+                def do_POST(self) -> None:
+                    if not self._authorize():
+                        return
+                    parsed = urllib.parse.urlsplit(self.path)
+                    route = parsed.path
+                    if route != "/v1/vision/eval":
+                        self._send_error_json(
+                            404, "not_found", f"未対応のエンドポイントです: {route}"
+                        )
+                        return
+                    try:
+                        raw_len = self.headers.get("Content-Length", "0")
+                        length = int(raw_len)
+                    except ValueError:
+                        self._send_error_json(
+                            400, "invalid_request", "Content-Length が不正です"
+                        )
+                        return
+                    if length < 0 or length > MAX_CONTROL_BODY_BYTES:
+                        self._send_error_json(
+                            413, "payload_too_large", "リクエスト本文が大きすぎます"
+                        )
+                        return
+                    try:
+                        raw = self.rfile.read(length) if length > 0 else b"{}"
+                        payload = json.loads(raw.decode("utf-8"))
+                        if not isinstance(payload, dict):
+                            raise ValueError("JSON オブジェクトを指定してください")
+                    except (
+                        UnicodeDecodeError,
+                        json.JSONDecodeError,
+                        ValueError,
+                    ) as exc:
+                        self._send_error_json(
+                            400, "invalid_json", f"JSON 本文が不正です: {exc}"
+                        )
+                        return
+                    try:
+                        status, resp_body = _eval_vision(owner._provider, payload)
+                        self._send_json(status, resp_body)
+                    except Exception as exc:
+                        logger.exception(f"control_api POST {route} で例外: {exc}")
+                        self._send_error_json(
+                            500, "internal_error", "内部エラーが発生しました"
+                        )
+
+            server = _ExclusiveControlServer((self._host, self._port), _Handler)
+            bound_port = int(server.server_address[1])
+            self._started_monotonic = time.monotonic()
+            started_at = (
+                datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+            )
+            rec = DiscoveryRecord(
+                version=PROTOCOL_VERSION,
+                pid=os.getpid(),
+                profile=self._profile_key,
+                host=self._host,
+                port=bound_port,
+                token=self._token,
+                mode=CONTROL_MODE_READONLY,
+                started_at=started_at,
+            )
+
+            if self._write_discovery_file:
+                write_discovery(self._base_dir, rec)
+                if not self._atexit_registered:
+                    atexit.register(remove_discovery, self._base_dir, self._profile_key)
+                    self._atexit_registered = True
+
+            thread = threading.Thread(
+                target=server.serve_forever,
+                name=f"pokecon-control-api-{self._profile_key}",
+                daemon=True,
+            )
+            thread.start()
+            self._server = server
+            self._thread = thread
+            self._record = rec
+            logger.info(
+                f"Local Control API を開始しました: {rec.origin} (profile={rec.profile}, mode={rec.mode})"
+            )
+            return rec
+
+    def stop(self) -> None:
+        with self._lock:
+            server = self._server
+            thread = self._thread
+            self._server = None
+            self._thread = None
+            self._record = None
+
+        if server is not None:
+            try:
+                server.shutdown()
+            except Exception:
+                pass
+            try:
+                server.server_close()
+            except Exception:
+                pass
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        if self._write_discovery_file:
+            remove_discovery(self._base_dir, self._profile_key)

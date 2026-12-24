@@ -134,6 +134,7 @@ SerialController/gemini.yml
 SerialController/settings.*.ini
 SerialController/pokecon.lock
 SerialController/pokecon.*.lock
+SerialController/.runtime/
 SerialController/launch_error.log
 SerialController/launch_error_*.log
 

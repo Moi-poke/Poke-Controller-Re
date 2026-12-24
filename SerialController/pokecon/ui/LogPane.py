@@ -48,6 +48,24 @@ PARTIAL_FLUSH_AGE_S = 1.0
 from pokecon.domain.bounded_queue import (  # noqa: E402
     DropOldestQueue as DropOldestQueue,
 )
+from pokecon.domain.control_protocol import CONTROL_LOG_RING  # noqa: E402
+from pokecon.domain.log_model import LogEntry as _LogEntry  # noqa: E402
+
+
+def _mirror_to_control_ring(item: Any, *, is_input: bool = False) -> None:
+    """GUI ログ欄に依存せず Local Control API からログを読めるようリングへ複製する。"""
+    try:
+        if isinstance(item, _LogEntry):
+            CONTROL_LOG_RING.append_entry(item, is_input=is_input)
+        elif isinstance(item, str):
+            text = item[:-1] if item.endswith("\n") else item
+            ts = getattr(item, "ts", None)
+            tab = "input" if is_input else "main"
+            level = "input" if is_input else "info"
+            CONTROL_LOG_RING.append(tab, text, level=level, ts=ts)
+    except Exception:
+        pass
+
 
 # print() の内容を受け渡すキュー。
 text_queue: queue.Queue = DropOldestQueue(maxsize=QUEUE_MAX)
@@ -74,8 +92,10 @@ class ResultForwardQueue(DropOldestQueue):
 
             for entry in entries_for(item, "result", "all"):
                 text_queue.put(entry)
+                _mirror_to_control_ring(entry)
         else:
             text_queue.put(item)
+            _mirror_to_control_ring(item)
 
 
 # 副ログ（print2）の受け口。PythonCommandBase._subLogQueue が参照する名前。
@@ -180,7 +200,9 @@ class QueueStdoutRedirector:
                 self._partial_since = None
         now = time.time()
         for line in lines:
-            self.buffer.put(StampedLine(line, now))
+            stamped = StampedLine(line, now)
+            self.buffer.put(stamped)
+            _mirror_to_control_ring(stamped)
 
     def flush(self) -> None:
         # 改行なしで残った部分行を出す。無ければ何もしない。
@@ -189,7 +211,9 @@ class QueueStdoutRedirector:
             pending, self._partial = self._partial, ""
             self._partial_since = None
         if pending:
-            self.buffer.put(StampedLine(pending, time.time()))
+            stamped = StampedLine(pending, time.time())
+            self.buffer.put(stamped)
+            _mirror_to_control_ring(stamped)
 
 
 def clearLogTarget(target: str = "stream") -> None:
@@ -201,6 +225,7 @@ def clearLogTarget(target: str = "stream") -> None:
     from pokecon.domain.log_model import LogClearCommand
 
     text_queue.put(LogClearCommand(target=target))
+    CONTROL_LOG_RING.clear(target)
 
 
 def emitInputLog(text: str) -> None:
@@ -210,7 +235,9 @@ def emitInputLog(text: str) -> None:
     ウィジェットを触ってはいけない（tkinter はスレッドセーフでない）。
     キューへ入れるだけにして、描画は GUI スレッドが行う。
     """
-    input_log_queue.put(StampedLine(text + "\n", time.time()))
+    stamped = StampedLine(text + "\n", time.time())
+    input_log_queue.put(stamped)
+    _mirror_to_control_ring(stamped, is_input=True)
 
 
 def trim(area: tk.Text) -> None:
@@ -306,6 +333,7 @@ def logger_sink(message: Any) -> None:
             text += f"\n{exc.type.__name__}: {exc.value}"
         for entry in entries_for(text, level, "first", record["time"].timestamp()):
             text_queue.put(entry)
+            _mirror_to_control_ring(entry)
     except Exception:
         pass
 

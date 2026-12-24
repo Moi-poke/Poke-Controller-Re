@@ -457,7 +457,11 @@ class PokeControllerApp:
         )
 
     def __init__(
-        self, master: Tk | None = None, profile: str = "", transport: str = ""
+        self,
+        master: Tk | None = None,
+        profile: str = "",
+        transport: str = "",
+        control_api: bool = False,
     ) -> None:
         """profile を渡すと設定・共有メモリを分けて並列起動できる。
 
@@ -550,6 +554,22 @@ class PokeControllerApp:
         self._resize_freeze = ResizeFreeze(self.root, self.frame_1)
         self.camera_panel.preview.startCapture()
         self._start_inbox_pump()
+        self._control_server: Any = None
+        if control_api:
+            self._start_control_api()
+
+    def _start_control_api(self) -> None:
+        """オプトイン Local Control API（読み取り専用）を起動する。"""
+        try:
+            from pokecon.app.control_adapter import AppControlAdapter
+            from pokecon.runtime.control_server import ControlServer
+
+            adapter = AppControlAdapter(self, base_dir=BASE_DIR)
+            server = ControlServer(adapter, base_dir=BASE_DIR, profile=self.profile)
+            server.start()
+            self._control_server = server
+        except Exception as exc:
+            logger.warning(f"Local Control API の起動に失敗しました: {exc}")
 
     def _start_inbox_pump(self) -> None:
         """裏からの受け渡しを取り出し始める（GUI スレッド）。"""
@@ -1652,6 +1672,10 @@ class PokeControllerApp:
             self._exit_phase = "stopping_services"
             if self.menu is not None:
                 self._exit_step("子窓", self.menu.closeAll)
+            ctrl_srv = getattr(self, "_control_server", None)
+            if ctrl_srv is not None:
+                self._exit_step("制御 API", ctrl_srv.stop)
+                self._control_server = None
             # Bcon タブの購読・期限予約・poll を root 破棄の前に止める
             self._exit_step("bcon タブ", self.bcon_panel._close_bcon_tab)
             self._exit_step("コマンド停止", lambda: self.runner.shutdown(self.ser))
@@ -1815,9 +1839,19 @@ def main(argv: list[str] | None = None) -> None:
         "設定ファイルより優先する。未指定なら settings.ini の [Transport] "
         "name を使う。使える名前は Transport.py の登録簿にあるもの。",
     )
+    parser.add_argument(
+        "--control-api",
+        action="store_true",
+        help="オプトインのローカル制御 API（127.0.0.1・読み取り専用）を有効化する。"
+        "接続情報は SerialController/.runtime/control.<profile>.json へ書き出される。",
+    )
     args = parser.parse_args(argv)
 
-    app = PokeControllerApp(profile=args.profile, transport=args.transport)
+    app = PokeControllerApp(
+        profile=args.profile,
+        transport=args.transport,
+        control_api=bool(args.control_api),
+    )
 
     # 未捕捉の例外を報告窓へ回す。ワーカー内は各所が握って
     # ファイルへ書くため、ここでは GUI スレッド等の未捕捉だけ扱う。
