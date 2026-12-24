@@ -381,15 +381,23 @@ def make_fake_exit_app(
     )
     app = object.__new__(PokeControllerApp)
     app.root = root
-    app.preview = FakePreview()
+    app.camera_panel = SimpleNamespace(
+        preview=FakePreview(),
+        camera=SimpleNamespace(destroy=lambda: record("camera_destroy")),
+    )
+    app.serial_panel = SimpleNamespace(close=lambda: None)
+    app.bcon_panel = SimpleNamespace(_close_bcon_tab=lambda: None)
+    app.controller_panel = SimpleNamespace(close=lambda: record("controller_closing"))
+    app.log_panel = SimpleNamespace(log_pane=object())
+    app.audio_panel = SimpleNamespace(close=lambda: record("audio_meter_stop"))
+    app._closable_panels = ()
     app.runner = runner
     app.serial = serial
     app.menu = SimpleNamespace(closeAll=lambda: record("child_windows_closed"))
-    app.camera = SimpleNamespace(destroy=lambda: record("camera_destroy"))
     app.audio_service = SimpleNamespace(shutdown=lambda: record("audio_shutdown"))
     app.settings = object()
     app.logArea = root
-    app.log_pane = object()
+    app.log_pane = app.log_panel.log_pane
     app.command_stats = {}
     app.profile = ""
     app._closing = False

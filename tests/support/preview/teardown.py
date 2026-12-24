@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Mapping
 from dataclasses import asdict
+from types import SimpleNamespace
 from typing import Any
 
 from support.preview.instrumentation import SyntheticFrameSource
@@ -292,19 +293,23 @@ def _run_teardown_probe(
     app = object.__new__(window_module.PokeControllerApp)
     app.root = root
     app.mainwindow = root
-    app.preview = area
-    app.camera = source
+    app.camera_panel = SimpleNamespace(preview=area, camera=source)
+    app.serial_panel = SimpleNamespace(close=lambda: None)
+    app.bcon_panel = SimpleNamespace(_close_bcon_tab=lambda: None)
+    app.controller_panel = SimpleNamespace(close=lambda: None)
+    app.log_panel = SimpleNamespace(log_pane=_ZeroHeightPane())
+    app.audio_panel = SimpleNamespace(close=lambda: None)
+    app._closable_panels = ()
     app.runner = dependencies
     app.serial = dependencies
     app.serial_service = dependencies
     app.menu = None
     app.logArea = root
-    app.log_pane = _ZeroHeightPane()
+    app.log_pane = app.log_panel.log_pane
     app.settings = object()
     app.command_stats = None
     app.profile = "preview-fps-e2e"
     app.audio_service = dependencies
-    app.log_pane = _ZeroHeightPane()
     app._closing = False
     app._exit_requested = False
     app._exit_phase = "idle"

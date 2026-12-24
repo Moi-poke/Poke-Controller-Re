@@ -63,7 +63,7 @@ class RealCaptureHarness:
             return
         self._preview_clock_module = preview_clock
         self.preview_clock_available = True
-        self._original_factory = preview_clock._create_native_runtime
+        self._original_factory = preview_clock._QpcTimerWorker
         original_factory = self._original_factory
         match self.config.run_class:
             case RunClass.DIAGNOSTIC:
@@ -74,21 +74,24 @@ class RealCaptureHarness:
                         "is required for diagnostic runs",
                     )
 
-                def diagnostic_factory(**kwargs: Any) -> Any:
+                def diagnostic_factory(
+                    configured_fps: int, idle_interval_ms: int = 200
+                ) -> Any:
+                    _ = configured_fps
                     return original_factory(
-                        **kwargs,
-                        diagnostic_rate_hz=diagnostic_rate_hz,
+                        int(diagnostic_rate_hz),
+                        idle_interval_ms,
                     )
 
-                preview_clock._create_native_runtime = diagnostic_factory
+                setattr(preview_clock, "_QpcTimerWorker", diagnostic_factory)
             case RunClass.FALLBACK_FUNCTIONAL:
 
-                def fallback_factory(**_kwargs: Any) -> Any:
-                    raise preview_clock._PreviewClockError(
+                def fallback_factory(*_args: Any, **_kwargs: Any) -> Any:
+                    raise preview_clock._NativeClockError(
                         "E2E forced native initialization failure"
                     )
 
-                preview_clock._create_native_runtime = fallback_factory
+                setattr(preview_clock, "_QpcTimerWorker", fallback_factory)
             case RunClass.NATIVE_PRODUCTION:
                 return
             case unreachable:
@@ -98,7 +101,7 @@ class RealCaptureHarness:
         preview_clock = self._preview_clock_module
         original_factory = self._original_factory
         if preview_clock is not None and original_factory is not None:
-            preview_clock._create_native_runtime = original_factory
+            setattr(preview_clock, "_QpcTimerWorker", original_factory)
         self._preview_clock_module = None
         self._original_factory = None
 

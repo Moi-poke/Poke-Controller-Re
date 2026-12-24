@@ -1066,10 +1066,18 @@ def _write_artifacts(
     verify_artifact_manifest(writer.directory)
 
 
+def _facade_attr(name: str, default: Any) -> Any:
+    """互換ファサード preview_fps_support 経由の monkeypatch があれば優先する。"""
+    facade = sys.modules.get("preview_fps_support")
+    if facade is not None and hasattr(facade, name):
+        return getattr(facade, name)
+    return default
+
+
 def _get_capture_harness_cls() -> Any:
     from support.preview.capture_harness import RealCaptureHarness
 
-    return RealCaptureHarness
+    return _facade_attr("RealCaptureHarness", RealCaptureHarness)
 
 
 def _get_zero_camera_evidence() -> Any:
@@ -1081,7 +1089,7 @@ def _get_zero_camera_evidence() -> Any:
 def _get_teardown_probe() -> Any:
     from support.preview.teardown import _run_teardown_probe
 
-    return _run_teardown_probe
+    return _facade_attr("_run_teardown_probe", _run_teardown_probe)
 
 
 def _run_measurement(
@@ -1383,7 +1391,10 @@ def _native_platform_available() -> bool:
 
 
 def _skip_non_windows_native(config: E2EConfig) -> None:
-    if _native_platform_available() or config.run_class is RunClass.FALLBACK_FUNCTIONAL:
+    native_available = _facade_attr(
+        "_native_platform_available", _native_platform_available
+    )
+    if native_available() or config.run_class is RunClass.FALLBACK_FUNCTIONAL:
         return
     import pytest
 
@@ -1698,7 +1709,7 @@ def run_gated_test(test_id: str) -> None:
     writer = EvidenceWriter(config.evidence_dir, role="parent")
     writer.write_environment(config)
     writer.write_parent_handoff(config, token)
-    _run_parent(config, writer, token)
+    _facade_attr("_run_parent", _run_parent)(config, writer, token)
 
 
 def _run_child_from_environment() -> int:
@@ -1708,7 +1719,7 @@ def _run_child_from_environment() -> int:
     _validate_entry_mode(config, "child")
     writer, ownership = admit_child_run(config)
     writer.write_child_environment(config, ownership)
-    report = _run_measurement(config, writer)
+    report = _facade_attr("_run_measurement", _run_measurement)(config, writer)
     passed = _report_passed(config, report)
     if not passed:
         raise AssertionError(
