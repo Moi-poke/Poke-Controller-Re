@@ -29,6 +29,7 @@ from pokecon.domain.control_protocol import (  # noqa: E402
     DEFAULT_RETURN_FRAME_QUALITY,
     DEFAULT_RETURN_FRAME_WIDTH,
     VALID_CONTROL_ACTIONS,
+    VALID_DIFF_MODES,
     VALID_INPUT_POLICIES,
     VALID_LOG_TABS,
 )
@@ -158,6 +159,12 @@ def _add_return_frame_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="操作前フレームとの差分領域だけを切り出して撮影する",
     )
+    parser.add_argument(
+        "--return-frame-diff-mode",
+        choices=list(VALID_DIFF_MODES),
+        default="auto",
+        help="差分切り出し方式（auto / bbox / primary / tile、既定: auto）",
+    )
 
 
 def _return_frame_spec(args: argparse.Namespace) -> bool | dict[str, Any]:
@@ -171,6 +178,9 @@ def _return_frame_spec(args: argparse.Namespace) -> bool | dict[str, Any]:
     }
     if getattr(args, "return_frame_diff_crop", False):
         spec["diff_crop"] = True
+        diff_mode = getattr(args, "return_frame_diff_mode", "auto")
+        if diff_mode and diff_mode != "auto":
+            spec["diff_mode"] = diff_mode
     return spec
 
 
@@ -205,8 +215,8 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--timeout",
         type=float,
-        default=5.0,
-        help="HTTP タイムアウト秒（既定: 5.0）",
+        default=None,
+        help="HTTP タイムアウト秒（明示時は短縮値も尊重・省略時は既定 5.0 秒または自動見積り）",
     )
     common.add_argument(
         "--json",
@@ -268,6 +278,22 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar=("X1", "Y1", "X2", "Y2"),
         help="切り抜き矩形（実画素 x1 y1 x2 y2）",
+    )
+    frame.add_argument(
+        "--diff-crop",
+        action="store_true",
+        help="前回フレームとの差分領域だけを切り出して保存する（--crop と同時指定不可）",
+    )
+    frame.add_argument(
+        "--diff-reset",
+        action="store_true",
+        help="前回ベースラインを無視し全体フレームで再初期化する",
+    )
+    frame.add_argument(
+        "--diff-mode",
+        choices=list(VALID_DIFF_MODES),
+        default="auto",
+        help="差分切り出し方式（auto / bbox / primary / tile、既定: auto）",
     )
 
     vision = sub.add_parser(
@@ -590,11 +616,14 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             max_width=args.max_width,
             quality=args.quality,
             crop=crop_tuple,
+            diff_crop=bool(args.diff_crop),
+            diff_reset=bool(args.diff_reset),
+            diff_mode=args.diff_mode,
         )
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(raw)
-        return {
+        frame_info: dict[str, Any] = {
             "profile": rec_profile,
             "out": str(out_path),
             "bytes": len(raw),
@@ -605,6 +634,28 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             "source_height": int(hdrs.get("x-source-height", "0")),
             "frame_ts": float(hdrs.get("x-frame-ts", "0")),
         }
+        if "x-diff-crop" in hdrs:
+            frame_info["diff_crop"] = hdrs.get("x-diff-crop") == "true"
+            frame_info["diff_mode"] = hdrs.get("x-diff-mode", "none")
+            frame_info["diff_ratio"] = float(hdrs.get("x-diff-ratio", "0"))
+            frame_info["diff_area_ratio"] = float(hdrs.get("x-diff-area-ratio", "1"))
+            raw_bbox = hdrs.get("x-diff-bbox")
+            frame_info["diff_bbox"] = (
+                [int(v) for v in raw_bbox.split(",")] if raw_bbox else None
+            )
+            raw_regions = hdrs.get("x-diff-regions")
+            if raw_regions:
+                try:
+                    frame_info["diff_regions"] = json.loads(raw_regions)
+                except json.JSONDecodeError:
+                    frame_info["diff_regions"] = []
+            raw_tiles = hdrs.get("x-diff-tiles")
+            if raw_tiles:
+                try:
+                    frame_info["diff_tiles"] = json.loads(raw_tiles)
+                except json.JSONDecodeError:
+                    pass
+        return frame_info
     if args.command == "vision":
         if args.vision_kind == "template":
             payload: dict[str, Any] = {
@@ -639,15 +690,22 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             if not isinstance(raw_ans, dict):
                 raise ValueError("answers ファイルは JSON オブジェクトにしてください")
             answers_dict = raw_ans
+        explicit_timeout: float | None = (
+            float(args.timeout) if args.timeout is not None else None
+        )
         return client.run_command(
             args.target,
             max_seconds=args.max_seconds,
             allow_input=True,
             answers=answers_dict,
             input_policy=args.input_policy,
+            timeout_s=explicit_timeout,
         )
+    explicit_timeout_w: float | None = (
+        float(args.timeout) if args.timeout is not None else None
+    )
     if args.command == "control":
-        return client.control_command(args.action)
+        return client.control_command(args.action, timeout_s=explicit_timeout_w)
     if args.command == "input":
         actions = _build_actions_from_args(args)
         data = client.input_actions(
@@ -655,6 +713,7 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             allow_input=True,
             allow_system_buttons=bool(args.allow_system_buttons),
             return_frame=_return_frame_spec(args),
+            timeout_s=explicit_timeout_w,
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
@@ -671,6 +730,7 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             right_stick=_parse_stick_arg(args.right_stick),
             allow_system_buttons=bool(args.allow_system_buttons),
             return_frame=_return_frame_spec(args),
+            timeout_s=explicit_timeout_w,
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
@@ -687,6 +747,7 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             right_stick=_parse_stick_arg(args.right_stick),
             allow_system_buttons=bool(args.allow_system_buttons),
             return_frame=_return_frame_spec(args),
+            timeout_s=explicit_timeout_w,
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
@@ -715,6 +776,7 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             interval_ms=int(args.interval_ms),
             allow_system_buttons=bool(args.allow_system_buttons),
             return_frame=_return_frame_spec(args),
+            timeout_s=explicit_timeout_w,
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
@@ -722,6 +784,7 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
         data = client.input_neutral(
             clear_all=bool(args.clear_all),
             return_frame=_return_frame_spec(args),
+            timeout_s=explicit_timeout_w,
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
@@ -758,8 +821,9 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     try:
+        client_timeout = 5.0 if args.timeout is None else float(args.timeout)
         client, rec = ControlClient.from_discovery(
-            app_dir, profile=args.profile, timeout=float(args.timeout)
+            app_dir, profile=args.profile, timeout=client_timeout
         )
     except ValueError as exc:
         return _emit_error("discovery_failed", str(exc), as_json=as_json)

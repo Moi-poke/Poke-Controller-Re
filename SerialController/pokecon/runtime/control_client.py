@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import threading
 import urllib.parse
 from pathlib import Path
@@ -241,15 +242,32 @@ class ControlClient:
         timeout: float | None = None,
     ) -> tuple[bytes, dict[str, str]]:
         headers = self._headers(extra_headers)
+        effective_timeout = self.timeout if timeout is None else float(timeout)
         # 冪等な GET のみ、アイドル Keep-Alive 切断時に 1 回再接続する（POST 二重実行は避ける）
         attempts = 2 if method == "GET" else 1
         with self._conn_lock:
             for idx in range(attempts):
                 try:
                     status, raw, hdrs = self._send_once(
-                        method, path, body=body, headers=headers, timeout=timeout
+                        method,
+                        path,
+                        body=body,
+                        headers=headers,
+                        timeout=effective_timeout,
                     )
                     break
+                except TimeoutError as exc:
+                    self._close_locked()
+                    if idx + 1 < attempts:
+                        continue
+                    details: dict[str, Any] = {"timeout_s": effective_timeout}
+                    if method != "GET":
+                        details["may_have_executed"] = True
+                    raise ControlApiError(
+                        f"Control API の応答がタイムアウトしました（{effective_timeout:.2f}s）: {exc}",
+                        code="timeout",
+                        details=details,
+                    ) from None
                 except (
                     http.client.RemoteDisconnected,
                     http.client.BadStatusLine,
@@ -259,15 +277,23 @@ class ControlClient:
                     self._close_locked()
                     if idx + 1 < attempts:
                         continue
+                    disc_details = (
+                        {"may_have_executed": True} if method != "GET" else None
+                    )
                     raise ControlApiError(
                         f"Control API との接続が切断されました: {exc}",
                         code="connection_error",
+                        details=disc_details,
                     ) from None
                 except (http.client.HTTPException, OSError) as exc:
                     self._close_locked()
+                    conn_details = (
+                        {"may_have_executed": True} if method != "GET" else None
+                    )
                     raise ControlApiError(
                         f"Control API へ接続できません: {exc}",
                         code="connection_error",
+                        details=conn_details,
                     ) from None
 
         if status >= 400:
@@ -361,6 +387,19 @@ class ControlClient:
         qs = urllib.parse.urlencode({"tab": tab, "since": since, "limit": limit})
         return dict(self._request_json("GET", f"/v1/logs?{qs}"))
 
+    def _resolve_timeout(
+        self, timeout_s: float | None, estimated_s: float | None = None
+    ) -> float:
+        """timeout_s 明示時は短縮指定を含めそのまま尊重し、省略時のみ見積り＋既定値を使う。"""
+        if timeout_s is not None:
+            val = float(timeout_s)
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError("timeout_s は正の有限数値で指定してください")
+            return val
+        if estimated_s is not None:
+            return max(self.timeout, float(estimated_s))
+        return self.timeout
+
     def frame(
         self,
         *,
@@ -368,12 +407,21 @@ class ControlClient:
         max_width: int | None = None,
         quality: int = 85,
         crop: tuple[int, int, int, int] | None = None,
+        diff_crop: bool = False,
+        diff_reset: bool = False,
+        diff_mode: str = "auto",
     ) -> tuple[bytes, dict[str, str]]:
         params: dict[str, str] = {"format": fmt, "quality": str(quality)}
         if max_width is not None:
             params["max_width"] = str(max_width)
         if crop is not None:
             params["crop"] = ",".join(str(v) for v in crop)
+        if diff_crop:
+            params["diff_crop"] = "1"
+        if diff_reset:
+            params["diff_reset"] = "1"
+        if diff_mode and diff_mode != "auto":
+            params["diff_mode"] = diff_mode
         qs = urllib.parse.urlencode(params)
         return self._request_raw(
             "GET",
@@ -392,6 +440,7 @@ class ControlClient:
         allow_input: bool,
         answers: dict[str, Any] | None = None,
         input_policy: str = "fail",
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "target": target,
@@ -401,12 +450,23 @@ class ControlClient:
         }
         if answers is not None:
             payload["answers"] = answers
-        return dict(self._request_json("POST", "/v1/commands/run", payload=payload))
-
-    def control_command(self, action: str) -> dict[str, Any]:
+        effective = self._resolve_timeout(timeout_s)
         return dict(
             self._request_json(
-                "POST", "/v1/commands/control", payload={"action": action}
+                "POST", "/v1/commands/run", payload=payload, timeout=effective
+            )
+        )
+
+    def control_command(
+        self, action: str, *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/commands/control",
+                payload={"action": action},
+                timeout=effective,
             )
         )
 
@@ -441,9 +501,7 @@ class ControlClient:
             settle_ms=int(settle_ms) if settle_ms > 0 else 0,
             return_frame_settle_ms=rf_settle_ms,
         )
-        effective = max(self.timeout, needed)
-        if timeout_s is not None and timeout_s > 0:
-            effective = max(effective, float(timeout_s))
+        effective = self._resolve_timeout(timeout_s, needed)
         return dict(
             self._request_json(
                 "POST",
@@ -465,6 +523,7 @@ class ControlClient:
         allow_system_buttons: bool = False,
         return_frame: bool | dict[str, Any] = False,
         settle_ms: int = 0,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "ttl_ms": int(ttl_ms),
@@ -479,11 +538,21 @@ class ControlClient:
             payload["left_stick"] = left_stick
         if right_stick is not None:
             payload["right_stick"] = right_stick
+        rf_settle_ms = 0
         if return_frame:
             payload["return_frame"] = return_frame
             if settle_ms > 0:
                 payload["settle_ms"] = int(settle_ms)
-        return dict(self._request_json("POST", "/v1/input/posture", payload=payload))
+            rf_settle_ms = _extract_rf_settle_ms(return_frame, settle_ms)
+        estimated = (
+            (rf_settle_ms / 1000.0 + _INPUT_TIMEOUT_MARGIN_S) if return_frame else None
+        )
+        effective = self._resolve_timeout(timeout_s, estimated)
+        return dict(
+            self._request_json(
+                "POST", "/v1/input/posture", payload=payload, timeout=effective
+            )
+        )
 
     def input_hold(
         self,
@@ -521,9 +590,7 @@ class ControlClient:
         needed = estimate_input_hold_timeout_s(
             duration_ms, return_frame_settle_ms=rf_settle_ms
         )
-        effective = max(self.timeout, needed)
-        if timeout_s is not None and timeout_s > 0:
-            effective = max(effective, float(timeout_s))
+        effective = self._resolve_timeout(timeout_s, needed)
         return dict(
             self._request_json(
                 "POST", "/v1/input/hold", payload=payload, timeout=effective
@@ -558,9 +625,7 @@ class ControlClient:
         needed = estimate_input_trajectory_timeout_s(
             waypoints, return_frame_settle_ms=rf_settle_ms
         )
-        effective = max(self.timeout, needed)
-        if timeout_s is not None and timeout_s > 0:
-            effective = max(effective, float(timeout_s))
+        effective = self._resolve_timeout(timeout_s, needed)
         return dict(
             self._request_json(
                 "POST", "/v1/input/trajectory", payload=payload, timeout=effective
@@ -573,10 +638,21 @@ class ControlClient:
         clear_all: bool = False,
         return_frame: bool | dict[str, Any] = False,
         settle_ms: int = 0,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"all": bool(clear_all)}
+        rf_settle_ms = 0
         if return_frame:
             payload["return_frame"] = return_frame
             if settle_ms > 0:
                 payload["settle_ms"] = int(settle_ms)
-        return dict(self._request_json("POST", "/v1/input/neutral", payload=payload))
+            rf_settle_ms = _extract_rf_settle_ms(return_frame, settle_ms)
+        estimated = (
+            (rf_settle_ms / 1000.0 + _INPUT_TIMEOUT_MARGIN_S) if return_frame else None
+        )
+        effective = self._resolve_timeout(timeout_s, estimated)
+        return dict(
+            self._request_json(
+                "POST", "/v1/input/neutral", payload=payload, timeout=effective
+            )
+        )

@@ -450,3 +450,101 @@ def test_pokecon_mcp_expect_change_and_diff_crop_meta(tmp_path: Path) -> None:
         assert meta["frame"]["width"] == 160
     finally:
         server.stop()
+
+
+def test_pokecon_mcp_frame_diff_crop_and_unified_timeout_s(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _McpReadProvider(app_dir)
+    provider.frame = np.zeros((120, 160, 3), dtype=np.uint8)
+
+    class _SlowPostureWriter(_McpWriteProvider):
+        def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]:
+            import time
+
+            time.sleep(0.35)
+            return super().set_input_posture(request)
+
+        def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+            provider.frame = provider.frame.copy()
+            provider.frame[40:60, 60:80] = (255, 255, 255)
+            return super().input_actions(request)
+
+    writer = _SlowPostureWriter()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="mcp_diff_to", write_provider=writer
+    )
+    server.start()
+    try:
+        resps = _run_mcp_session(
+            app_dir,
+            [
+                # 1) 初回 pokecon_frame diff_crop -> baseline
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_frame",
+                        "arguments": {"diff_crop": True, "max_width": 640},
+                    },
+                },
+                # 2) 画面を局所変化させる
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_input_actions",
+                        "arguments": {
+                            "actions": [{"buttons": ["A"], "duration_ms": 10}],
+                            "allow_input": True,
+                        },
+                    },
+                },
+                # 3) 2回目の pokecon_frame diff_crop -> 差分領域のみ返却
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_frame",
+                        "arguments": {"diff_crop": True, "max_width": 640},
+                    },
+                },
+                # 4) 短縮 timeout_s を明示すると尊重され code="timeout" + may_have_executed=True
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_input_posture",
+                        "arguments": {
+                            "ttl_ms": 300,
+                            "buttons": ["A"],
+                            "allow_input": True,
+                            "timeout_s": 0.08,
+                        },
+                    },
+                },
+            ],
+            enable_write=True,
+        )
+        assert [r["id"] for r in resps] == [1, 2, 3, 4]
+        meta1 = json.loads(resps[0]["result"]["content"][0]["text"])
+        assert meta1["diff_crop"] is False
+        assert meta1["diff_mode"] == "baseline"
+        assert meta1["width"] == 160
+
+        meta3 = json.loads(resps[2]["result"]["content"][0]["text"])
+        assert meta3["diff_crop"] is True
+        assert meta3["width"] < 160
+        assert meta3["diff_bbox"] is not None
+        assert len(meta3["diff_regions"]) == 1
+
+        err4 = resps[3]["result"]
+        assert err4["isError"] is True
+        err4_body = json.loads(err4["content"][0]["text"])
+        assert err4_body["code"] == "timeout"
+        assert err4_body["details"]["may_have_executed"] is True
+    finally:
+        server.stop()

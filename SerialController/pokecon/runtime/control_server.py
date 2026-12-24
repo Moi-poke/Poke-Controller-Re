@@ -124,7 +124,7 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_frame(self, params: dict[str, list[str]]) -> None:
         fq = parse_frame_query(params)
-        frame, frame_ts = self._owner._provider.get_latest_frame()
+        frame, frame_ts, _seq = read_frame_with_seq(self._owner._provider, copy=True)
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
             self._send_error_json(
                 404,
@@ -132,12 +132,35 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                 "最新フレームを取得できません（カメラ未接続または停止中）",
             )
             return
-        raw, ctype, w, h, src_w, src_h = _encode_frame(
-            frame,
+
+        src_h, src_w = int(frame.shape[0]), int(frame.shape[1])
+        cur_gray = _to_gray_u8(frame)
+        prev_gray = self._owner.swap_last_frame_gray(cur_gray)
+        img_to_encode = frame
+        crop_arg = fq.crop
+        diff_meta: dict[str, Any] | None = None
+        if fq.diff_crop:
+            if fq.diff_reset or prev_gray is None or prev_gray.shape != cur_gray.shape:
+                diff_meta = {
+                    "diff_crop": False,
+                    "diff_mode": "baseline",
+                    "diff_bbox": None,
+                    "diff_regions": [],
+                    "diff_ratio": 0.0,
+                    "diff_area_ratio": 1.0,
+                }
+            else:
+                img_to_encode, diff_meta = _compute_diff_image(
+                    prev_gray, frame, cur_gray, mode=fq.diff_mode
+                )
+                crop_arg = None
+
+        raw, ctype, w, h, _enc_sw, _enc_sh = _encode_frame(
+            img_to_encode,
             fmt=fq.fmt,
             max_width=fq.max_width,
             quality=fq.quality,
-            crop=fq.crop,
+            crop=crop_arg,
         )
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -148,6 +171,32 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Source-Width", str(src_w))
         self.send_header("X-Source-Height", str(src_h))
         self.send_header("X-Frame-Ts", f"{frame_ts:.6f}")
+        if diff_meta is not None:
+            self.send_header(
+                "X-Diff-Crop", "true" if diff_meta["diff_crop"] else "false"
+            )
+            self.send_header("X-Diff-Mode", str(diff_meta["diff_mode"]))
+            self.send_header("X-Diff-Ratio", f"{diff_meta['diff_ratio']:.6f}")
+            self.send_header("X-Diff-Area-Ratio", f"{diff_meta['diff_area_ratio']:.6f}")
+            if diff_meta.get("diff_bbox") is not None:
+                self.send_header(
+                    "X-Diff-Bbox",
+                    ",".join(str(v) for v in diff_meta["diff_bbox"]),
+                )
+            self.send_header(
+                "X-Diff-Regions",
+                json.dumps(diff_meta.get("diff_regions", []), separators=(",", ":")),
+            )
+            if "diff_tiles" in diff_meta:
+                scaled_tiles = _scale_diff_tiles(
+                    diff_meta["diff_tiles"],
+                    int(img_to_encode.shape[1]),
+                    w,
+                )
+                self.send_header(
+                    "X-Diff-Tiles",
+                    json.dumps(scaled_tiles, separators=(",", ":")),
+                )
         source_meta = _frame_source_meta(self._owner._provider, frame)
         self.send_header(
             "X-Camera-Opened",
@@ -331,7 +380,13 @@ _EXPECT_CHANGED_FRACTION = 0.002
 _DIFF_PIXEL_DELTA = 16
 _DIFF_MIN_RATIO = 0.0005
 _DIFF_MAX_AREA_RATIO = 0.85
+_DIFF_AUTO_TILE_TRIGGER_RATIO = 0.40
+_DIFF_MAX_AE_SHIFT = 35.0
+_DIFF_MAX_ADAPTIVE_THRESHOLD = 64.0
 _DIFF_PAD = 24
+_DIFF_TILE_GAP = 4
+_DIFF_MAX_REGIONS = 4
+_DIFF_MIN_COMPONENT_PIXELS = 4
 _SIGNATURE_STRIDE = 4
 
 
@@ -595,10 +650,277 @@ def _dispatch_actions_verified(
     }
 
 
+def _to_gray_u8(frame: np.ndarray) -> np.ndarray:
+    """BGR / グレースケール配列を 2 次元 uint8 グレースケールへ変換する。"""
+    if frame.ndim == 3 and frame.shape[2] >= 3:
+        return np.asarray(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), dtype=np.uint8)
+    if frame.ndim == 3:
+        return np.asarray(frame.mean(axis=2), dtype=np.uint8)
+    return np.asarray(frame, dtype=np.uint8)
+
+
+def _merge_overlapping_regions(
+    regions: list[tuple[int, int, int, int, int]],
+) -> list[tuple[int, int, int, int, int]]:
+    """重なり合うパディング済み矩形 (x1, y1, x2, y2, active_px) を統合する。"""
+    items = list(regions)
+    merged = True
+    while merged:
+        merged = False
+        out: list[tuple[int, int, int, int, int]] = []
+        for cur in items:
+            cx1, cy1, cx2, cy2, cpx = cur
+            placed = False
+            for idx, existing in enumerate(out):
+                ex1, ey1, ex2, ey2, epx = existing
+                if cx1 <= ex2 and cx2 >= ex1 and cy1 <= ey2 and cy2 >= ey1:
+                    out[idx] = (
+                        min(cx1, ex1),
+                        min(cy1, ey1),
+                        max(cx2, ex2),
+                        max(cy2, ey2),
+                        cpx + epx,
+                    )
+                    placed = True
+                    merged = True
+                    break
+            if not placed:
+                out.append(cur)
+        items = out
+    items.sort(key=lambda r: r[4], reverse=True)
+    return items
+
+
+def _pack_diff_tiles(
+    frame: np.ndarray,
+    regions: list[tuple[int, int, int, int, int]],
+    gap: int = _DIFF_TILE_GAP,
+) -> tuple[np.ndarray, list[dict[str, list[int]]]]:
+    """複数領域を面積最小になる配置（横並び / 縦並び / 2 列グリッド）で 1 枚に合成する。"""
+    boxes = [(r[0], r[1], r[2], r[3]) for r in regions]
+    sizes = [(x2 - x1, y2 - y1) for x1, y1, x2, y2 in boxes]
+
+    candidates: list[tuple[int, int, list[tuple[int, int]]]] = []
+    # 横一列
+    hw = sum(bw for bw, _bh in sizes) + gap * (len(sizes) - 1)
+    hh = max(bh for _bw, bh in sizes)
+    hpos: list[tuple[int, int]] = []
+    cur_x = 0
+    for bw, _bh in sizes:
+        hpos.append((cur_x, 0))
+        cur_x += bw + gap
+    candidates.append((hw, hh, hpos))
+
+    # 縦一列
+    vw = max(bw for bw, _bh in sizes)
+    vh = sum(bh for _bw, bh in sizes) + gap * (len(sizes) - 1)
+    vpos: list[tuple[int, int]] = []
+    cur_y = 0
+    for _bw, bh in sizes:
+        vpos.append((0, cur_y))
+        cur_y += bh + gap
+    candidates.append((vw, vh, vpos))
+
+    # 3 領域以上なら 2 列グリッドも候補にする
+    if len(sizes) >= 3:
+        rows = [sizes[i : i + 2] for i in range(0, len(sizes), 2)]
+        col_w0 = max(row[0][0] for row in rows)
+        col_w1 = max(row[1][0] for row in rows if len(row) > 1)
+        gw = col_w0 + gap + col_w1
+        gh = sum(max(bh for _bw, bh in row) for row in rows) + gap * (len(rows) - 1)
+        gpos: list[tuple[int, int]] = []
+        ry = 0
+        for row in rows:
+            gpos.append((0, ry))
+            if len(row) > 1:
+                gpos.append((col_w0 + gap, ry))
+            ry += max(bh for _bw, bh in row) + gap
+        candidates.append((gw, gh, gpos))
+
+    canvas_w, canvas_h, positions = min(candidates, key=lambda c: c[0] * c[1])
+    if frame.ndim == 3:
+        canvas = np.zeros((canvas_h, canvas_w, frame.shape[2]), dtype=frame.dtype)
+    else:
+        canvas = np.zeros((canvas_h, canvas_w), dtype=frame.dtype)
+
+    tiles: list[dict[str, list[int]]] = []
+    for (x1, y1, x2, y2), (dx, dy) in zip(boxes, positions, strict=True):
+        bh = y2 - y1
+        bw = x2 - x1
+        canvas[dy : dy + bh, dx : dx + bw] = frame[y1:y2, x1:x2]
+        tiles.append({"src": [x1, y1, x2, y2], "dst": [dx, dy, dx + bw, dy + bh]})
+    return canvas, tiles
+
+
+def _scale_diff_tiles(
+    tiles: list[dict[str, list[int]]], canvas_w: int, out_w: int
+) -> list[dict[str, list[int]]]:
+    if canvas_w <= 0 or out_w == canvas_w:
+        return tiles
+    scale = out_w / float(canvas_w)
+    scaled: list[dict[str, list[int]]] = []
+    for entry in tiles:
+        dx1, dy1, dx2, dy2 = entry["dst"]
+        scaled.append(
+            {
+                "src": list(entry["src"]),
+                "dst": [
+                    int(round(dx1 * scale)),
+                    int(round(dy1 * scale)),
+                    int(round(dx2 * scale)),
+                    int(round(dy2 * scale)),
+                ],
+            }
+        )
+    return scaled
+
+
+def _compute_diff_image(
+    before: Any,
+    after_frame: np.ndarray,
+    after_gray: np.ndarray | None = None,
+    *,
+    mode: str = "auto",
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """2 フレームの差分から AE 補正・連結成分クラスタリング・タイル合成を適用した画像とメタを返す。"""
+    h, w = int(after_frame.shape[0]), int(after_frame.shape[1])
+    total_px = float(max(1, h * w))
+    fallback_meta: dict[str, Any] = {
+        "diff_crop": False,
+        "diff_mode": "none",
+        "diff_bbox": None,
+        "diff_regions": [],
+        "diff_ratio": 0.0,
+        "diff_area_ratio": 1.0,
+        "diff_ae_shift": 0.0,
+        "diff_threshold": float(_DIFF_PIXEL_DELTA),
+    }
+    if before is None or not isinstance(before, np.ndarray) or before.size == 0:
+        return after_frame, fallback_meta
+    before_gray = before if before.ndim == 2 else _to_gray_u8(before)
+    cur_gray = after_gray if after_gray is not None else _to_gray_u8(after_frame)
+    if before_gray.shape != cur_gray.shape:
+        return after_frame, fallback_meta
+
+    # AE 等の画面全体の明るさ変動（±35 以内）は符号付き中央値シフトで相殺する
+    signed = cur_gray.astype(np.float32) - before_gray.astype(np.float32)
+    raw_shift = float(np.median(signed))
+    ae_shift = raw_shift if abs(raw_shift) <= _DIFF_MAX_AE_SHIFT else 0.0
+    diff_mag = np.abs(signed - ae_shift)
+    mad = float(np.median(diff_mag))
+    threshold = float(
+        max(_DIFF_PIXEL_DELTA, min(_DIFF_MAX_ADAPTIVE_THRESHOLD, mad * 3.0 + 8.0))
+    )
+
+    mask = (diff_mag > threshold).astype(np.uint8)
+    ratio = float(mask.mean())
+    fallback_meta["diff_ratio"] = ratio
+    fallback_meta["diff_ae_shift"] = round(ae_shift, 2)
+    fallback_meta["diff_threshold"] = round(threshold, 2)
+    if ratio < _DIFF_MIN_RATIO:
+        return after_frame, fallback_meta
+
+    min_comp_area = max(_DIFF_MIN_COMPONENT_PIXELS, min(24, int(total_px * 0.00003)))
+    num_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        mask, connectivity=8
+    )
+    raw_regions: list[tuple[int, int, int, int, int]] = []
+    for lbl in range(1, int(num_labels)):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area < min_comp_area:
+            continue
+        rx = int(stats[lbl, cv2.CC_STAT_LEFT])
+        ry = int(stats[lbl, cv2.CC_STAT_TOP])
+        rw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+        rh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+        raw_regions.append(
+            (
+                max(0, rx - _DIFF_PAD),
+                max(0, ry - _DIFF_PAD),
+                min(w, rx + rw + _DIFF_PAD),
+                min(h, ry + rh + _DIFF_PAD),
+                area,
+            )
+        )
+    if not raw_regions:
+        return after_frame, fallback_meta
+
+    regions = _merge_overlapping_regions(raw_regions)
+    ux1 = min(r[0] for r in regions)
+    uy1 = min(r[1] for r in regions)
+    ux2 = max(r[2] for r in regions)
+    uy2 = max(r[3] for r in regions)
+    union_area_ratio = ((ux2 - ux1) * (uy2 - uy1)) / total_px
+
+    def _single_crop(
+        box: tuple[int, int, int, int], chosen_mode: str
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        bx1, by1, bx2, by2 = box
+        area_ratio = ((bx2 - bx1) * (by2 - by1)) / total_px
+        meta = dict(fallback_meta)
+        meta.update(
+            {
+                "diff_crop": True,
+                "diff_mode": chosen_mode,
+                "diff_bbox": [bx1, by1, bx2, by2],
+                "diff_regions": [[bx1, by1, bx2, by2]],
+                "diff_area_ratio": round(area_ratio, 6),
+            }
+        )
+        return after_frame[by1:by2, bx1:bx2], meta
+
+    if mode == "bbox":
+        if union_area_ratio > _DIFF_MAX_AREA_RATIO:
+            return after_frame, fallback_meta
+        return _single_crop((ux1, uy1, ux2, uy2), "bbox")
+
+    if mode == "primary":
+        top = regions[0]
+        top_ratio = ((top[2] - top[0]) * (top[3] - top[1])) / total_px
+        if top_ratio > _DIFF_MAX_AREA_RATIO:
+            return after_frame, fallback_meta
+        return _single_crop((top[0], top[1], top[2], top[3]), "primary")
+
+    want_tile = mode == "tile" or (
+        mode == "auto"
+        and len(regions) >= 2
+        and union_area_ratio > _DIFF_AUTO_TILE_TRIGGER_RATIO
+    )
+    if want_tile:
+        selected = regions[:_DIFF_MAX_REGIONS]
+        if len(selected) == 1:
+            only = selected[0]
+            only_ratio = ((only[2] - only[0]) * (only[3] - only[1])) / total_px
+            if only_ratio <= _DIFF_MAX_AREA_RATIO:
+                return _single_crop((only[0], only[1], only[2], only[3]), "bbox")
+            return after_frame, fallback_meta
+        canvas, tiles = _pack_diff_tiles(after_frame, selected)
+        canvas_ratio = (int(canvas.shape[0]) * int(canvas.shape[1])) / total_px
+        if canvas_ratio <= _DIFF_MAX_AREA_RATIO and (
+            mode == "tile" or canvas_ratio < union_area_ratio
+        ):
+            meta = dict(fallback_meta)
+            meta.update(
+                {
+                    "diff_crop": True,
+                    "diff_mode": "tile",
+                    "diff_bbox": [ux1, uy1, ux2, uy2],
+                    "diff_regions": [[r[0], r[1], r[2], r[3]] for r in selected],
+                    "diff_tiles": tiles,
+                    "diff_area_ratio": round(canvas_ratio, 6),
+                }
+            )
+            return canvas, meta
+
+    if union_area_ratio <= _DIFF_MAX_AREA_RATIO:
+        return _single_crop((ux1, uy1, ux2, uy2), "bbox")
+    return after_frame, fallback_meta
+
+
 def _diff_bbox(
     before: Any, after: Any
 ) -> tuple[tuple[int, int, int, int] | None, float]:
-    """2フレームの差分領域（pad付き・ソース座標）と変化率を返す。"""
+    """互換ヘルパ: 2 フレームの単一差分矩形（pad 付き）と変化率を返す。"""
     if (
         before is None
         or not isinstance(before, np.ndarray)
@@ -607,26 +929,14 @@ def _diff_bbox(
         or before.size == 0
     ):
         return None, 0.0
-
-    def _gray(arr: np.ndarray) -> np.ndarray:
-        if arr.ndim == 3:
-            return arr.mean(axis=2)
-        return arr.astype(np.float32)
-
-    diff = np.abs(_gray(before) - _gray(after))
-    mask = diff > _DIFF_PIXEL_DELTA
-    ratio = float(mask.mean())
-    if ratio < _DIFF_MIN_RATIO:
-        return None, ratio
-    ys, xs = np.nonzero(mask)
-    h, w = int(mask.shape[0]), int(mask.shape[1])
-    x1 = max(0, int(xs.min()) - _DIFF_PAD)
-    y1 = max(0, int(ys.min()) - _DIFF_PAD)
-    x2 = min(w, int(xs.max()) + 1 + _DIFF_PAD)
-    y2 = min(h, int(ys.max()) + 1 + _DIFF_PAD)
-    if ((x2 - x1) * (y2 - y1)) / float(w * h) > _DIFF_MAX_AREA_RATIO:
-        return None, ratio
-    return (x1, y1, x2, y2), ratio
+    _img, meta = _compute_diff_image(before, after, mode="bbox")
+    bbox_list = meta.get("diff_bbox")
+    bbox = (
+        (bbox_list[0], bbox_list[1], bbox_list[2], bbox_list[3])
+        if isinstance(bbox_list, list) and len(bbox_list) == 4
+        else None
+    )
+    return bbox, float(meta.get("diff_ratio", 0.0))
 
 
 def _frame_source_meta(provider: ControlReadProvider, frame: Any) -> dict[str, Any]:
@@ -655,26 +965,28 @@ def _capture_frame_inline(
 ) -> dict[str, Any] | None:
     """settle_ms 待機後に最新フレームを取得し、base64 画像辞書へ変換する（未取得時は None）。
 
-    diff_crop 指定時は baseline_frame との差分領域だけを切り出して返す。
+    diff_crop 指定時は baseline_frame との差分領域（連結成分・タイル合成・AE 補正対応）だけを返す。
     """
     if spec.settle_ms > 0:
         time.sleep(spec.settle_ms / 1000.0)
     frame, frame_ts, _seq = read_frame_with_seq(provider, copy=True)
     if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
         return None
-    crop = spec.crop
-    diff_bbox: tuple[int, int, int, int] | None = None
-    diff_ratio = 0.0
+    src_h, src_w = int(frame.shape[0]), int(frame.shape[1])
+    img_to_encode = frame
+    crop_arg = spec.crop
+    diff_meta: dict[str, Any] | None = None
     if spec.diff_crop:
-        diff_bbox, diff_ratio = _diff_bbox(baseline_frame, frame)
-        if diff_bbox is not None:
-            crop = diff_bbox
-    raw, ctype, w, h, src_w, src_h = _encode_frame(
-        frame,
+        img_to_encode, diff_meta = _compute_diff_image(
+            baseline_frame, frame, mode=spec.diff_mode
+        )
+        crop_arg = None
+    raw, ctype, w, h, _enc_sw, _enc_sh = _encode_frame(
+        img_to_encode,
         fmt=spec.fmt,
         max_width=spec.max_width,
         quality=spec.quality,
-        crop=crop,
+        crop=crop_arg,
     )
     result: dict[str, Any] = {
         "format": spec.fmt,
@@ -686,10 +998,14 @@ def _capture_frame_inline(
         "frame_ts": frame_ts,
         "data_base64": base64.b64encode(raw).decode("ascii"),
     }
-    if spec.diff_crop:
-        result["diff_crop"] = diff_bbox is not None
-        result["diff_ratio"] = diff_ratio
-        result["diff_bbox"] = list(diff_bbox) if diff_bbox is not None else None
+    if diff_meta is not None:
+        result.update(diff_meta)
+        if "diff_tiles" in diff_meta:
+            result["diff_tiles"] = _scale_diff_tiles(
+                diff_meta["diff_tiles"],
+                int(img_to_encode.shape[1]),
+                w,
+            )
     result.update(_frame_source_meta(provider, frame))
     return result
 
@@ -961,7 +1277,16 @@ class ControlServer:
         self._record: DiscoveryRecord | None = None
         self._started_monotonic: float = 0.0
         self._lock = threading.Lock()
+        self._diff_lock = threading.Lock()
+        self._last_frame_gray: np.ndarray | None = None
         self._atexit_registered = False
+
+    def swap_last_frame_gray(self, cur_gray: np.ndarray) -> np.ndarray | None:
+        """前回 GET /v1/frame 返却時のグレースケール画像を返し、現在フレームで原子的に更新する。"""
+        with self._diff_lock:
+            prev = self._last_frame_gray
+            self._last_frame_gray = cur_gray.copy()
+            return prev
 
     @property
     def record(self) -> DiscoveryRecord | None:

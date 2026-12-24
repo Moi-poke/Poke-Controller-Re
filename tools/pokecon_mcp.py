@@ -46,7 +46,7 @@ _PROFILE_PROP: dict[str, Any] = {
 _RETURN_FRAME_PROPS: dict[str, Any] = {
     "return_frame": {
         "type": ["boolean", "object"],
-        "description": "true または {format, max_width, quality, crop, settle_ms, diff_crop} を指定すると操作直後の画像を MCP image ブロックで同時返却する。diff_crop=true では操作前フレームとの差分領域だけを切り出して返し、メタに diff_bbox/diff_ratio を含める",
+        "description": "true または {format, max_width, quality, crop, settle_ms, diff_crop, diff_mode} を指定すると操作直後の画像を MCP image ブロックで同時返却する。diff_crop=true では操作前フレームとの差分領域だけを切り出して返し（diff_mode: auto/bbox/primary/tile、AE 変動補正＋遠隔複数領域タイル合成対応）、メタに diff_bbox/diff_regions/diff_tiles/diff_ratio/diff_area_ratio を含める",
     },
     "settle_ms": {
         "type": "integer",
@@ -54,6 +54,12 @@ _RETURN_FRAME_PROPS: dict[str, Any] = {
         "maximum": 2000,
         "description": "return_frame 取得前の待機ミリ秒（既定: 0）",
     },
+}
+
+_TIMEOUT_S_PROP: dict[str, Any] = {
+    "type": "number",
+    "exclusiveMinimum": 0,
+    "description": "この操作の応答待ちタイムアウト秒。明示指定時は短縮値も含めそのまま尊重し（省略時は自動見積り）、POST でタイムアウトした場合は再送せず error.details.may_have_executed=true を返す",
 }
 
 
@@ -115,7 +121,7 @@ def _read_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_frame",
-            "description": "Switch キャプチャの最新フレームを画像ブロックとして取得する。",
+            "description": "Switch キャプチャの最新フレームを画像ブロックとして取得する。diff_crop=true で前回取得フレームとの差分領域のみ返却できる（初回または diff_reset=true で全体ベースライン更新）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -143,6 +149,22 @@ def _read_tools() -> list[dict[str, Any]]:
                         "minItems": 4,
                         "maxItems": 4,
                         "description": "[x1, y1, x2, y2]",
+                    },
+                    "diff_crop": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "true で前回取得フレームとの差分領域だけを切り出して返す（crop とは同時指定不可）",
+                    },
+                    "diff_reset": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "true で前回ベースラインを無視し全体フレームで再初期化する",
+                    },
+                    "diff_mode": {
+                        "type": "string",
+                        "enum": ["auto", "bbox", "primary", "tile"],
+                        "default": "auto",
+                        "description": "差分切り出し方式（auto: 遠隔複数領域なら自動タイル合成 / bbox: 単一外接矩形 / primary: 最大クラスタのみ / tile: 複数領域タイル合成）",
                     },
                 },
                 "additionalProperties": False,
@@ -237,11 +259,7 @@ def _write_tools() -> list[dict[str, Any]]:
                         "description": "必須: true で実行を許可",
                     },
                     "allow_system_buttons": {"type": "boolean", "default": False},
-                    "timeout_s": {
-                        "type": "number",
-                        "minimum": 0,
-                        "description": "この操作の応答待ちタイムアウト秒（見積もられた必要時間より短くはならない。長押し等で明示したい場合に指定）",
-                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
                     **_RETURN_FRAME_PROPS,
                 },
                 "required": ["actions", "allow_input"],
@@ -269,6 +287,7 @@ def _write_tools() -> list[dict[str, Any]]:
                         "description": "必須: true で実行を許可",
                     },
                     "allow_system_buttons": {"type": "boolean", "default": False},
+                    "timeout_s": _TIMEOUT_S_PROP,
                     **_RETURN_FRAME_PROPS,
                 },
                 "required": ["ttl_ms", "allow_input"],
@@ -301,11 +320,7 @@ def _write_tools() -> list[dict[str, Any]]:
                         "description": "必須: true で実行を許可",
                     },
                     "allow_system_buttons": {"type": "boolean", "default": False},
-                    "timeout_s": {
-                        "type": "number",
-                        "minimum": 0,
-                        "description": "この操作の応答待ちタイムアウト秒（見積もられた必要時間より短くはならない）",
-                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
                     **_RETURN_FRAME_PROPS,
                 },
                 "required": ["duration_ms", "allow_input"],
@@ -343,11 +358,7 @@ def _write_tools() -> list[dict[str, Any]]:
                         "description": "必須: true で実行を許可",
                     },
                     "allow_system_buttons": {"type": "boolean", "default": False},
-                    "timeout_s": {
-                        "type": "number",
-                        "minimum": 0,
-                        "description": "この操作の応答待ちタイムアウト秒（見積もられた必要時間より短くはならない）",
-                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
                     **_RETURN_FRAME_PROPS,
                 },
                 "required": ["waypoints", "allow_input"],
@@ -362,6 +373,7 @@ def _write_tools() -> list[dict[str, Any]]:
                 "properties": {
                     "profile": _PROFILE_PROP,
                     "all": {"type": "boolean", "default": False},
+                    "timeout_s": _TIMEOUT_S_PROP,
                     **_RETURN_FRAME_PROPS,
                 },
                 "additionalProperties": False,
@@ -383,6 +395,7 @@ def _write_tools() -> list[dict[str, Any]]:
                         "enum": ["fail", "default"],
                         "default": "fail",
                     },
+                    "timeout_s": _TIMEOUT_S_PROP,
                 },
                 "required": ["target", "max_seconds", "allow_input"],
                 "additionalProperties": False,
@@ -399,6 +412,7 @@ def _write_tools() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["stop", "pause", "resume", "reload"],
                     },
+                    "timeout_s": _TIMEOUT_S_PROP,
                 },
                 "required": ["action"],
                 "additionalProperties": False,
@@ -586,6 +600,9 @@ class PokeConMcpServer:
                 max_width=int(args.get("max_width", DEFAULT_RETURN_FRAME_WIDTH)),
                 quality=int(args.get("quality", DEFAULT_RETURN_FRAME_QUALITY)),
                 crop=crop,
+                diff_crop=bool(args.get("diff_crop", False)),
+                diff_reset=bool(args.get("diff_reset", False)),
+                diff_mode=str(args.get("diff_mode", "auto")),
             )
             mime = hdrs.get("content-type", f"image/{fmt}").split(";", 1)[0].strip()
             cam_opened_raw = hdrs.get("x-camera-opened")
@@ -594,7 +611,7 @@ class PokeConMcpServer:
                 if cam_opened_raw == "true"
                 else (False if cam_opened_raw == "false" else None)
             )
-            meta = {
+            meta: dict[str, Any] = {
                 "format": fmt,
                 "mime_type": mime,
                 "width": int(hdrs.get("x-frame-width", "0")),
@@ -605,6 +622,27 @@ class PokeConMcpServer:
                 "camera_opened": camera_opened,
                 "blank": hdrs.get("x-frame-blank") == "true",
             }
+            if "x-diff-crop" in hdrs:
+                meta["diff_crop"] = hdrs.get("x-diff-crop") == "true"
+                meta["diff_mode"] = hdrs.get("x-diff-mode", "none")
+                meta["diff_ratio"] = float(hdrs.get("x-diff-ratio", "0"))
+                meta["diff_area_ratio"] = float(hdrs.get("x-diff-area-ratio", "1"))
+                raw_bbox = hdrs.get("x-diff-bbox")
+                meta["diff_bbox"] = (
+                    [int(v) for v in raw_bbox.split(",")] if raw_bbox else None
+                )
+                raw_regions = hdrs.get("x-diff-regions")
+                if raw_regions:
+                    try:
+                        meta["diff_regions"] = json.loads(raw_regions)
+                    except json.JSONDecodeError:
+                        meta["diff_regions"] = []
+                raw_tiles = hdrs.get("x-diff-tiles")
+                if raw_tiles:
+                    try:
+                        meta["diff_tiles"] = json.loads(raw_tiles)
+                    except json.JSONDecodeError:
+                        pass
             return {
                 "content": [
                     _text_block(meta),
@@ -638,14 +676,14 @@ class PokeConMcpServer:
                 }
             )
             return {"content": [_text_block(res_h)], "isError": False}
+        raw_timeout_s = args.get("timeout_s")
+        timeout_s = (
+            float(raw_timeout_s)
+            if isinstance(raw_timeout_s, (int, float))
+            and not isinstance(raw_timeout_s, bool)
+            else None
+        )
         if name == "pokecon_input_actions":
-            raw_timeout_s = args.get("timeout_s")
-            timeout_s = (
-                float(raw_timeout_s)
-                if isinstance(raw_timeout_s, (int, float))
-                and not isinstance(raw_timeout_s, bool)
-                else None
-            )
             res_a = client.input_actions(
                 list(args["actions"]),
                 allow_input=bool(args.get("allow_input", False)),
@@ -666,16 +704,10 @@ class PokeConMcpServer:
                 allow_system_buttons=bool(args.get("allow_system_buttons", False)),
                 return_frame=args.get("return_frame", False),
                 settle_ms=int(args.get("settle_ms", 0)),
+                timeout_s=timeout_s,
             )
             return _extract_inline_image_result(res_p)
         if name == "pokecon_hold":
-            raw_timeout_s = args.get("timeout_s")
-            timeout_s = (
-                float(raw_timeout_s)
-                if isinstance(raw_timeout_s, (int, float))
-                and not isinstance(raw_timeout_s, bool)
-                else None
-            )
             res_hold = client.input_hold(
                 duration_ms=int(args["duration_ms"]),
                 allow_input=bool(args.get("allow_input", False)),
@@ -690,13 +722,6 @@ class PokeConMcpServer:
             )
             return _extract_inline_image_result(res_hold)
         if name == "pokecon_input_trajectory":
-            raw_timeout_s = args.get("timeout_s")
-            timeout_s = (
-                float(raw_timeout_s)
-                if isinstance(raw_timeout_s, (int, float))
-                and not isinstance(raw_timeout_s, bool)
-                else None
-            )
             res_traj = client.input_trajectory(
                 list(args["waypoints"]),
                 allow_input=bool(args.get("allow_input", False)),
@@ -713,6 +738,7 @@ class PokeConMcpServer:
                 clear_all=bool(args.get("all", False)),
                 return_frame=args.get("return_frame", False),
                 settle_ms=int(args.get("settle_ms", 0)),
+                timeout_s=timeout_s,
             )
             return _extract_inline_image_result(res_n)
         if name == "pokecon_run_command":
@@ -722,9 +748,10 @@ class PokeConMcpServer:
                 allow_input=bool(args.get("allow_input", False)),
                 answers=args.get("answers"),
                 input_policy=str(args.get("input_policy", "fail")),
+                timeout_s=timeout_s,
             )
             return {"content": [_text_block(res_r)], "isError": False}
-        res_c = client.control_command(str(args["action"]))
+        res_c = client.control_command(str(args["action"]), timeout_s=timeout_s)
         return {"content": [_text_block(res_c)], "isError": False}
 
     def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:

@@ -897,3 +897,171 @@ def test_control_server_hold_trajectory_and_timeout_estimates(tmp_path: Path) ->
             assert exc_sys.value.code == "forbidden_button"
     finally:
         server.stop()
+
+
+def test_diff_crop_multi_region_tile_primary_and_ae_compensation(
+    tmp_path: Path,
+) -> None:
+    app_dir = tmp_path / "app"
+    base = np.full((360, 640, 3), (40, 40, 40), dtype=np.uint8)
+    # 画面左上（入力欄相当）と右下（キーボードフォーカス相当）の遠い 2 領域が同時に変化
+    two_spots = base.copy()
+    two_spots[20:50, 30:110] = (230, 230, 230)
+    two_spots[290:320, 520:570] = (230, 230, 230)
+
+    # AE による全体輝度変動（+18）＋局所変化 1 箇所
+    ae_plus_spot = np.clip(base.astype(np.int16) + 18, 0, 255).astype(np.uint8)
+    ae_plus_spot[150:190, 280:340] = (240, 240, 240)
+
+    # 純粋な AE 全体輝度変動（+15 のみ、局所変化なし）
+    ae_only = np.clip(base.astype(np.int16) + 15, 0, 255).astype(np.uint8)
+
+    provider = _FakeProvider(app_dir, frame=base.copy())
+    writer = _FrameChangingWriter(
+        provider, [two_spots, two_spots, ae_plus_spot, ae_only]
+    )
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="diff_adv", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        # 1) 遠い 2 領域 -> auto が tile 合成を選び、面積が 40% 以下に収まる
+        res_tile = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "diff_mode": "auto", "max_width": 640},
+        )
+        fm_tile = res_tile["frame"]
+        assert fm_tile["diff_crop"] is True
+        assert fm_tile["diff_mode"] == "tile"
+        assert fm_tile["diff_area_ratio"] < 0.40
+        assert len(fm_tile["diff_regions"]) == 2
+        assert len(fm_tile["diff_tiles"]) == 2
+
+        # 2) primary モード -> 最大クラスタ 1 領域のみ切り出し
+        provider.frame = base.copy()
+        res_pri = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "diff_mode": "primary", "max_width": 640},
+        )
+        fm_pri = res_pri["frame"]
+        assert fm_pri["diff_crop"] is True
+        assert fm_pri["diff_mode"] == "primary"
+        assert len(fm_pri["diff_regions"]) == 1
+        assert fm_pri["diff_area_ratio"] < 0.15
+
+        # 3) AE 輝度シフト(+18) + 局所変化 -> AE シフト相殺して局所領域だけ切り出す
+        provider.frame = base.copy()
+        res_ae = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "max_width": 640},
+        )
+        fm_ae = res_ae["frame"]
+        assert fm_ae["diff_crop"] is True
+        assert fm_ae["diff_ae_shift"] == pytest.approx(18.0)
+        assert fm_ae["diff_area_ratio"] < 0.15
+
+        # 4) 純粋な AE シフト(+15) のみ -> 誤検出せず全体フォールバック
+        provider.frame = base.copy()
+        res_ae_only = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "max_width": 640},
+        )
+        fm_ae_only = res_ae_only["frame"]
+        assert fm_ae_only["diff_crop"] is False
+        assert fm_ae_only["width"] == 640
+    finally:
+        server.stop()
+
+
+def test_get_frame_diff_crop_and_reset(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    base = np.zeros((180, 320, 3), dtype=np.uint8)
+    provider = _FakeProvider(app_dir, frame=base.copy())
+    server = ControlServer(provider, base_dir=app_dir, profile="get_diff")
+    rec = server.start()
+    try:
+        with ControlClient.from_record(rec) as client:
+            # 1回目: 初回ベースライン取得（全体返却）
+            _raw1, hdr1 = client.frame(max_width=640, diff_crop=True)
+            assert hdr1.get("x-diff-crop") == "false"
+            assert hdr1.get("x-diff-mode") == "baseline"
+            assert int(hdr1["x-frame-width"]) == 320
+
+            # 2回目: 局所変化あり -> 差分領域のみ返却
+            changed = base.copy()
+            changed[50:80, 100:140] = (255, 255, 255)
+            provider.frame = changed
+            _raw2, hdr2 = client.frame(max_width=640, diff_crop=True)
+            assert hdr2.get("x-diff-crop") == "true"
+            assert int(hdr2["x-frame-width"]) < 320
+            assert hdr2.get("x-diff-bbox") is not None
+
+            # 3回目: diff_reset=True -> 全体ベースラインを再取得
+            _raw3, hdr3 = client.frame(max_width=640, diff_crop=True, diff_reset=True)
+            assert hdr3.get("x-diff-crop") == "false"
+            assert hdr3.get("x-diff-mode") == "baseline"
+            assert int(hdr3["x-frame-width"]) == 320
+    finally:
+        server.stop()
+
+
+def test_timeout_s_short_override_and_may_have_executed(tmp_path: Path) -> None:
+    class _SlowAllWriter(_FakeWriteProvider):
+        def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+            time.sleep(0.45)
+            return super().input_actions(request)
+
+        def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]:
+            time.sleep(0.45)
+            return super().set_input_posture(request)
+
+        def control_command(self, action: str) -> dict[str, Any]:
+            time.sleep(0.45)
+            return super().control_command(action)
+
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=None)
+    writer = _SlowAllWriter()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="to_short", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        with ControlClient.from_record(rec, timeout=5.0) as client:
+            # 短縮 timeout_s はそのまま尊重され、POST タイムアウト時は may_have_executed=True を返す
+            with pytest.raises(ControlApiError) as exc_a:
+                client.input_actions(
+                    [{"press": "A", "duration_ms": 10}],
+                    allow_input=True,
+                    timeout_s=0.08,
+                )
+            assert exc_a.value.code == "timeout"
+            assert exc_a.value.details is not None
+            assert exc_a.value.details["may_have_executed"] is True
+
+            with pytest.raises(ControlApiError) as exc_p:
+                client.input_posture(
+                    ttl_ms=300, allow_input=True, buttons=["A"], timeout_s=0.08
+                )
+            assert exc_p.value.code == "timeout"
+            assert exc_p.value.details is not None
+            assert exc_p.value.details["may_have_executed"] is True
+
+            with pytest.raises(ControlApiError) as exc_c:
+                client.control_command("reload", timeout_s=0.08)
+            assert exc_c.value.code == "timeout"
+            assert exc_c.value.details is not None
+            assert exc_c.value.details["may_have_executed"] is True
+
+            # timeout_s 省略時は自動見積り（5s+）により正常完了する
+            ok_res = client.input_actions(
+                [{"press": "A", "duration_ms": 10}], allow_input=True
+            )
+            assert ok_res["steps_executed"] == 1
+    finally:
+        server.stop()

@@ -491,3 +491,30 @@ def test_parse_input_hold_and_trajectory() -> None:
     assert exc_traj_sys.value.code == "forbidden_button"
     assert exc_traj_sys.value.status == 403
     assert parse_frame_return({"return_frame": False}) is None
+
+
+def test_parse_frame_query_and_return_diff_options() -> None:
+    fq = parse_frame_query(
+        {"diff_crop": ["1"], "diff_reset": ["true"], "diff_mode": ["tile"]}
+    )
+    assert fq.diff_crop is True
+    assert fq.diff_reset is True
+    assert fq.diff_mode == "tile"
+
+    with pytest.raises(ValueError):
+        parse_frame_query({"diff_crop": ["1"], "crop": ["0,0,10,10"]})
+    with pytest.raises(ValueError):
+        parse_frame_query({"diff_mode": ["unknown"]})
+    with pytest.raises(ValueError):
+        parse_frame_query({"diff_crop": ["maybe"]})
+
+    rf = parse_frame_return(
+        {"return_frame": {"diff_crop": True, "diff_mode": "primary"}}
+    )
+    assert rf is not None
+    assert rf.diff_crop is True
+    assert rf.diff_mode == "primary"
+
+    with pytest.raises(ControlOperationError) as exc_dm:
+        parse_frame_return({"return_frame": {"diff_crop": True, "diff_mode": "bad"}})
+    assert exc_dm.value.code == "invalid_request"

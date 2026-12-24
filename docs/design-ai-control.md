@@ -99,7 +99,7 @@ Phase 2 では副作用ゼロ（読み取り専用）のローカル制御口を
 | `GET /v1/state` | — | 接続状態（`phase`, `port`, `transport`, `bcon_player_led`）、カメラ状態、実行中コマンド・`paused`、手動入力 ON/OFF |
 | `GET /v1/commands` | `?tag=&q=` | 読込済み全コマンドの `name`, `kind`, `tags`, `inputs`（`POKECON_INPUTS`）, `file` |
 | `GET /v1/logs` | `?tab=main\|problem\|input&since=0&limit=200` | `next_seq`, `dropped`, `entries`（`seq`, `ts`, `level`, `text`, `pin`） |
-| `GET /v1/frame` | `?format=jpeg\|png&max_width=640&quality=80&crop=x1,y1,x2,y2` | 画像バイナリ（`X-Frame-Width`, `X-Frame-Height`, `X-Source-Width`, `X-Source-Height`, `X-Frame-Ts` ヘッダ付き） |
+| `GET /v1/frame` | `?format=jpeg\|png&max_width=640&quality=80&crop=x1,y1,x2,y2&diff_crop=1&diff_reset=1&diff_mode=auto\|bbox\|primary\|tile` | 画像バイナリ（`X-Frame-Width`, `X-Frame-Height`, `X-Source-Width`, `X-Source-Height`, `X-Frame-Ts`, `X-Camera-Opened`, `X-Frame-Blank`、差分時は `X-Diff-Crop`, `X-Diff-Mode`, `X-Diff-Ratio`, `X-Diff-Area-Ratio`, `X-Diff-Bbox`, `X-Diff-Regions`, `X-Diff-Tiles` ヘッダ付き） |
 | `POST /v1/vision/eval` | `kind`（`template` / `hsv` / `gemini`）+ パラメータ | 既存認識器による数値・判定結果 JSON（生画像を AI へ渡さず判定可能） |
 
 ### 2.4 `tools/pokecon_ctl.py` 想定コマンド
@@ -170,9 +170,13 @@ LLM / AI エージェントへの導入・各クライアント設定テンプ�
 - `expect_change` は入力なしステップには指定できない。再送の最悪ケース時間（押下＋待機＋検証待機の試行倍＋バックオフ合計＋再確認）は従来の合計 10 秒上限に算入される。
 - 画面に変化が現れない入力（例: ボタンテスト画面でのスティック傾け）は `false` になるため、検証は画面変化が期待できる操作に使う。
 
-`return_frame` オプション `diff_crop: true` は、リクエスト実行前フレームとの差分領域（pad 24px）だけを切り出して返し、フレームメタに `diff_crop` / `diff_bbox` / `diff_ratio` を含める。変化なし、または差分領域が画面の 85% 超の場合は全体フレームへフォールバックする。`crop` との同時指定は不可。差分クロップにより、操作結果確認で返す画像トークンを削減できる。
+`return_frame` オプション `diff_crop: true` および `GET /v1/frame?diff_crop=1`（P1-4 / P2-1）は、ベースラインとの差分領域だけを切り出して返し、画像トークンを削減する。
 
-通信タイムアウトは、起動時引数（`pokecon_mcp.py --timeout` / `pokecon_ctl.py --timeout`）に加えて、`pokecon_input_actions` / `pokecon_hold` / `pokecon_input_trajectory` のツール引数 `timeout_s` で操作毎に指定できる（見積もられた必要実行時間より短くはならない）。5 秒を超える長押し（B ダッシュの溜め等）は `POST /v1/input/hold`（`pokecon_hold`、最大 60 秒・内部デッドマン自動更新）を使い、連続回転等の軌跡操作は `POST /v1/input/trajectory`（`pokecon_input_trajectory`、最大 128 ウェイポイント・合計 60 秒・線形補間可）を使う。いずれも別接続からの `POST /v1/input/neutral` で即時中断・解放できる。
+- **AE 変動補正と連結成分クラスタリング**: 画面全体の明るさ変動（±35 以内）を符号付き中央値シフトで相殺し、MAD ベースの適応しきい値（16〜64）で微小ノイズを除去したうえで 8 近傍連結成分（`cv2.connectedComponentsWithStats`）を抽出し、pad 24px 付与後に重なりを統合する。
+- **`diff_mode`（`auto` / `bbox` / `primary` / `tile`）**: 既定の `auto` では、遠隔した複数領域により単一外接矩形が画面の 40% を超える場合に上位最大 4 領域を最小面積配置（横・縦・2 列グリッド）で 1 枚にタイル合成する（`diff_mode: "tile"`、`diff_regions` / `diff_tiles` に元座標と配置先座標を返却）。`primary` は最大クラスタのみ切り出し、`bbox` は単一外接矩形、`tile` は強制タイル合成。変化なしまたは面積 85% 超時は全体フレームへフォールバックし、`crop` との同時指定は不可。
+- **GET `/v1/frame` 差分クロップ（P2-1）**: `ControlServer` インスタンス（1 プロファイル）単位で `threading.Lock` 保護下の前回返却グレースケール画像を保持する。初回または `diff_reset=1`・解像度変化時は全体フレームを返しつつベースラインを更新（`X-Diff-Crop: false`, `X-Diff-Mode: baseline`）し、次回から差分領域のみを返す（`X-Diff-*` ヘッダにメタ情報を付与）。
+
+通信タイムアウト（P2-2）は、起動時引数（`pokecon_mcp.py --timeout` / `pokecon_ctl.py --timeout`）に加えて、全書き込みツール（`pokecon_input_actions` / `pokecon_input_posture` / `pokecon_hold` / `pokecon_input_trajectory` / `pokecon_input_neutral` / `pokecon_run_command` / `pokecon_control_command`）の `timeout_s` で統一的に指定できる。`timeout_s` を明示した場合は**短縮指定も含めてそのまま尊重**し（省略時のみ実行時間の自動見積り＋既定値を使用）、POST がタイムアウトした場合は二重実行を防ぐため再送せず `code: "timeout"` と `details.may_have_executed: true`（`timeout_s` 同梱）を返す。5 秒を超える長押し（B ダッシュの溜め等）は `POST /v1/input/hold`（`pokecon_hold`、最大 60 秒・内部デッドマン自動更新）を使い、連続回転等の軌跡操作は `POST /v1/input/trajectory`（`pokecon_input_trajectory`、最大 128 ウェイポイント・合計 60 秒・線形補間可）を使う。いずれも別接続からの `POST /v1/input/neutral` で即時中断・解放できる。
 
 フレーム応答には出所識別メタ `camera_opened` / `blank` を含める（GET `/v1/frame` では `X-Camera-Opened` / `X-Frame-Blank` ヘッダ）。プロセス版カメラは初フレーム前に共有メモリの黒画像を返すため、`blank: true` かつ `camera_opened: false` のフレームは実画面ではない。`camera_opened: true` での全面黒は接続確立済みだが信号がない状態を疑う。
 

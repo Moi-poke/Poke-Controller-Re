@@ -427,5 +427,39 @@ def test_pokecon_ctl_run_and_control_commands(tmp_path: Path) -> None:
         neu_ok = _run_ctl("neutral", "--app-dir", str(app_dir), "--json")
         assert neu_ok.returncode == 0, neu_ok.stderr
         assert json.loads(neu_ok.stdout)["data"]["status"] == "neutral"
+
+        # GET /v1/frame --diff-crop: 1回目は baseline、画面変更後の 2回目は差分切り出し
+        diff1_out = tmp_path / "diff1.jpg"
+        f1 = _run_ctl(
+            "frame",
+            "--diff-crop",
+            "--out",
+            str(diff1_out),
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert f1.returncode == 0, f1.stderr
+        f1_data = json.loads(f1.stdout)["data"]
+        assert f1_data["diff_crop"] is False
+        assert f1_data["diff_mode"] == "baseline"
+
+        provider.frame = provider.frame.copy()
+        provider.frame[20:40, 40:60] = (240, 240, 240)
+        diff2_out = tmp_path / "diff2.jpg"
+        f2 = _run_ctl(
+            "frame",
+            "--diff-crop",
+            "--out",
+            str(diff2_out),
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert f2.returncode == 0, f2.stderr
+        f2_data = json.loads(f2.stdout)["data"]
+        assert f2_data["diff_crop"] is True
+        assert f2_data["width"] < 128
+        assert diff2_out.is_file()
     finally:
         server.stop()

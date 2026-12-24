@@ -30,6 +30,7 @@ AI_CONTROL_SOURCE = "ai_control"
 
 VALID_LOG_TABS: tuple[str, ...] = ("main", "problem", "input")
 VALID_FRAME_FORMATS: tuple[str, ...] = ("jpeg", "png")
+VALID_DIFF_MODES: tuple[str, ...] = ("auto", "bbox", "primary", "tile")
 VALID_CONTROL_ACTIONS: tuple[str, ...] = ("stop", "pause", "resume", "reload")
 VALID_INPUT_POLICIES: tuple[str, ...] = ("fail", "default")
 
@@ -196,6 +197,15 @@ class DiscoveryRecord:
         )
 
 
+def _parse_bool_query(raw: str, label: str) -> bool:
+    val = raw.strip().lower()
+    if not val or val in ("0", "false", "no", "off"):
+        return False
+    if val in ("1", "true", "yes", "on"):
+        return True
+    raise ValueError(f"{label} は true/false（または 1/0）で指定してください")
+
+
 @dataclass(frozen=True, slots=True)
 class FrameQuery:
     """GET /v1/frame の検証済みクエリ引数。"""
@@ -204,6 +214,9 @@ class FrameQuery:
     max_width: int | None = None
     quality: int = DEFAULT_FRAME_QUALITY
     crop: tuple[int, int, int, int] | None = None
+    diff_crop: bool = False
+    diff_reset: bool = False
+    diff_mode: str = "auto"
 
 
 def parse_frame_query(params: Mapping[str, list[str]]) -> FrameQuery:
@@ -256,7 +269,25 @@ def parse_frame_query(params: Mapping[str, list[str]]) -> FrameQuery:
             raise ValueError("crop は 0 <= x1 < x2 かつ 0 <= y1 < y2 にしてください")
         crop = (x1, y1, x2, y2)
 
-    return FrameQuery(fmt=raw_fmt, max_width=max_width, quality=quality, crop=crop)
+    diff_crop = _parse_bool_query(params.get("diff_crop", [""])[0], "diff_crop")
+    diff_reset = _parse_bool_query(params.get("diff_reset", [""])[0], "diff_reset")
+    raw_dm = (params.get("diff_mode", ["auto"])[0] or "auto").strip().lower()
+    if raw_dm not in VALID_DIFF_MODES:
+        raise ValueError(
+            f"diff_mode は {', '.join(VALID_DIFF_MODES)} のいずれかを指定してください"
+        )
+    if diff_crop and crop is not None:
+        raise ValueError("diff_crop と crop は同時に指定できません")
+
+    return FrameQuery(
+        fmt=raw_fmt,
+        max_width=max_width,
+        quality=quality,
+        crop=crop,
+        diff_crop=diff_crop,
+        diff_reset=diff_reset,
+        diff_mode=raw_dm,
+    )
 
 
 def parse_logs_query(params: Mapping[str, list[str]]) -> tuple[str, int, int]:
@@ -563,6 +594,7 @@ class FrameReturnSpec:
     crop: tuple[int, int, int, int] | None = None
     settle_ms: int = 0
     diff_crop: bool = False
+    diff_mode: str = "auto"
 
 
 def _parse_int_bounded(
@@ -813,6 +845,17 @@ def parse_frame_return(payload: Mapping[str, Any]) -> FrameReturnSpec | None:
             "return_frame.diff_crop と crop は同時に指定できません",
             status=400,
         )
+    raw_dm = raw_rf.get("diff_mode")
+    if raw_dm is None:
+        diff_mode = "auto"
+    elif isinstance(raw_dm, str) and raw_dm.strip().lower() in VALID_DIFF_MODES:
+        diff_mode = raw_dm.strip().lower()
+    else:
+        raise ControlOperationError(
+            "invalid_request",
+            f"return_frame.diff_mode は {', '.join(VALID_DIFF_MODES)} のいずれかを指定してください",
+            status=400,
+        )
     return FrameReturnSpec(
         fmt=fq.fmt,
         max_width=fq.max_width,
@@ -820,6 +863,7 @@ def parse_frame_return(payload: Mapping[str, Any]) -> FrameReturnSpec | None:
         crop=fq.crop,
         settle_ms=settle_ms,
         diff_crop=diff_crop,
+        diff_mode=diff_mode,
     )
 
 
