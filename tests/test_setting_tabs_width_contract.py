@@ -381,9 +381,7 @@ def test_serial_primary_controls_fit_the_visible_scrolled_notebook(
             assert left + widget.winfo_width() <= right
             assert widget.winfo_rooty() - scroll.body.winfo_rooty() >= 0
             assert (
-                widget.winfo_rooty()
-                - scroll.body.winfo_rooty()
-                + widget.winfo_height()
+                widget.winfo_rooty() - scroll.body.winfo_rooty() + widget.winfo_height()
                 <= max(scroll.body.winfo_height(), scroll.canvas.winfo_height())
             )
 
