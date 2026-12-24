@@ -102,7 +102,13 @@ VideoRenderer (pokecon/domain/preview_renderer.py)    … アプリが知る唯�
 
 ## 検証の考え方
 
-`task ci`（ruff check / format --check / mypy / bounds / userapi / api / docs / test）が緑であることを確認する。実機なしで回せる純粋ロジックは [`tests/`](../tests) の pytest で確認する（例: Transport の間引き、`CommandRunner` の状態遷移、未知 capability の legacy 等価動作）。COM ポート・キャプチャボードが必要な動作は実機でのみ確認できる。
+`task ci`（ruff check / format --check / mypy / bounds / userapi / api / docs / test）が緑であることを確認する。開発ループ中の高速確認には `task fast`（静的ゲート 7 種）＋ `task test -- -k <式>` を使う。実機なしで回せる純粋ロジックは [`tests/`](../tests) の pytest で確認する（例: Transport の間引き、`CommandRunner` の状態遷移、未知 capability の legacy 等価動作）。COM ポート・キャプチャボードが必要な動作は実機でのみ確認できる。
+
+## Python バージョン運用方針
+
+- **下限（floor）**: EOL まで 1 年超の余裕がある最古バージョン（毎年 10 月に見直し）。現行は `requires-python >=3.12`。
+- **固定（pin）**: 安定マイナーの最新パッチを [`.python-version`](../.python-version) で固定（現行 `3.12.15`、3.12 EOL は 2028-10）。
+- **次回見直し（2027-10）**: 3.13（2026-10 から security-only）より 3.14 を優先検討。Windows の 3.14 は Tcl/Tk 9.0.4 を採用するため GUI・実機検証が必須（free-threading は当面対象外）。
 
 ## ワーカーと GUI の受け渡し
 

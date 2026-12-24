@@ -1,68 +1,51 @@
 # AGENTS.md — Poke-Controller Re:
 
-tkinter desktop app that automates a Switch via serial (Arduino Leonardo / Pico) + capture-board video. Primarily used on Windows, but mac/Linux users exist — serial open and other OS-dependent paths must at least fail gracefully without crashing. Python >=3.12, pinned to 3.12.15 in `.python-version`.
+Nintendo Switch 向け操作・自動化デスクトップアプリ（tkinter + シリアル通信 + キャプチャ映像・音声認識）。Windows 主対象だが mac/Linux でも起動・OS 依存経路は例外で落とさず劣化する。Python >=3.12（[`.python-version`](.python-version) で 3.12.15 固定、`uv` 管理）。
 
-## Setup / run
+> **運用方針**: このファイルは「全タスク共通の憲法＋地図（マップ）」に留める。モジュール固有の制約は該当サブディレクトリの `AGENTS.md` または `docs/` に置く。
+
+## 必須コマンド
 
 ```cmd
-pip install "uv>=0.13.5"
-uv sync
-.\.venv\Scripts\activate
-python .\SerialController\Window.py
+uv sync                          # 依存同期（正本: pyproject.toml + uv.lock）
+task fast                        # 開発ループ用（静的ゲート 7 種を並列実行）
+task test -- -k <式> -q          # 単体テスト絞り込み
+task ci                          # 最終ゲート（静的 7 種 + pytest 全件）
+task gui-probe -- --json         # 実機を掴まずに実画面を撮影・クリッピング検査
 ```
 
-- Source layout: the app code is the `pokecon` package under `SerialController/` — `app/` (assembly, settings, entry), `domain/` (tkinter-free logic), `runtime/` (procedures), `ui/` (Tk parts), `plugins/` (extension host for transport manifests). `SerialController/` itself stays the runtime root: `settings*.ini`, `Template/`, `db/`, `assets/`, `Commands/` (user scripts). Three entry points, all landing in `pokecon.app.Window.main`: `python SerialController/Window.py` (compat, used by the launcher), `python -m pokecon` from `SerialController/`, and `python -m SerialController` from the repo root.
-- [`uv.lock`](uv.lock) + [`pyproject.toml`](pyproject.toml) are the source of truth for deps (`requirements.txt` was deleted; install flow is in README).
-- Task runner: `task <name>` (needs `winget install Task.Task` once + `task setup_dev` for hooks). Without it, run the `uv run ...` lines inside [`taskfile.yml`](taskfile.yml) directly. Tasks: `sync` / `lint` / `format` / `typecheck` / `bounds` / `userapi` / `api` / `docs` / `test` / `check` (fix mode) / `ci` (no-touch mode) / `app` / `launcher` / `clean`.
-- Gate: `ruff check` + `ruff format --check` + `mypy` + `bounds` + `userapi` + `api` + `docs` + `test` must all pass (`task ci`). The tree is fully typed; don't add new type errors. tkinter/`cv2` stub friction is handled with `Any`-boundaries and a few commented `type: ignore`s — prefer those over restructuring.
-- Multi-instance: `python .\SerialController\launcher.py` (profile picker) or `python .\SerialController\Window.py --profile <name> [--transport <name>]`. Each profile gets `SerialController/settings.<name>.ini` (auto-created with defaults) and a `pokecon[.profile].lock` file — never commit/remove locks manually.
-- Tests in [`tests/`](tests) run via `task test`; CI (`.github/workflows/ci.yml`) runs `task ci` equivalent. Verify with the gate above + `python -m py_compile <file>` and, if possible, a real GUI run. Full verification needs hardware (COM-port microcontroller + capture board), so most changes can't be exercised headless — say so in the summary. `task docs` checks shared agent documentation links, Claude imports, `task` names, and `opencode.json` prompt paths. Never report a check you did not run as passed; say "not run" and why.
-- [`tools/`](tools) is split by role: [`gates/`](tools/gates) are the checks `task ci` runs (never import hardware), [`probes/`](tools/probes) are hardware measurement scripts (never collected by pytest), and `blockly_agent.py` is the shared Blockly CLI. Add new measurement scratch to `probes/`, not the repo root.
+`task` が無い環境では [`taskfile.yml`](taskfile.yml) の `uv run --frozen ...` を直接実行する。
 
-## Architecture ([`SerialController/pokecon/`](SerialController/pokecon) is the package; [`SerialController/`](SerialController) is the runtime root; details in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md))
+## 全タスク共通の絶対ルール
 
-- [`Window.py`](SerialController/Window.py) — entry point, `PokeControllerApp`. Does `os.chdir(BASE_DIR)` at startup; resolve all resource paths from `BASE_DIR`, never from cwd. Owns only assembly (init/settings/exit/title); panels live in [`pokecon/ui/`](SerialController/pokecon/ui) (`camera_panel` / `serial_panel` / `controller_panel` / `command_panel` / `history_panel` / `log_panel` / `audio_panel` / `bcon_panel` / `layout_panel` mixins; `bcon/`, `blockly/`, `blockly_editor`, `controller_dock`, and `command_dialog` are separate `pokecon/ui/` modules), execution lifecycle in [`pokecon/runtime/command_runner.py`](SerialController/pokecon/runtime/command_runner.py), serial/manual-input/IMU/Blockly-authoring procedures in [`pokecon/runtime/`](SerialController/pokecon/runtime) (`serial_service.py`, `manual_input_service.py`, `audio_service.py`, `imu_service.py`, `blockly/` — all tkinter-free; [`pokecon/ui/`](SerialController/pokecon/ui) must not import `Window`; see [`tools/gates/check_core.py`](tools/gates/check_core.py)). Stateless UI helpers live in [`pokecon/domain/`](SerialController/pokecon/domain) (`CommandTags` / `CommandStats` / `bcon_status` / `hidhide_policy` / `imu/` / `preview/win32_clock.py`) and in [`pokecon/ui/`](SerialController/pokecon/ui) (`LogPane` / `WindowUtils` / `WindowGeometry`).
-- [`Commands/PythonCommands/`](SerialController/Commands/PythonCommands) — user automation scripts, auto-discovered by `CommandLoader` via `Utility.importAllModules`. New command = new `.py` there with a class subclassing `PythonCommand` (inputs only), `ImageProcPythonCommand` (inputs + OpenCV vision), or `AudioPythonCommand` (inputs + audio detection via `waitTone`/`waitSound`) that sets a non-empty `NAME`. One broken file must not break the rest (loader imports per-module) — keep that behavior. Reload happens live via `CommandLoader.reload()`, so avoid module-level side effects. The `Commands.*` import paths use the frozen contract: the seven modules that existed in the published Poke-Controller Modified (`CommandBase` / `Keys` / `McuCommandBase` / `PythonCommandBase` / `Sender` / `StickCommand` / `UnitCommand`) are listed in [`pokecon/domain/api_surface.py`](SerialController/pokecon/domain/api_surface.py) (enforced by `task api`; legacy provisional submodules like `CommandVision`/`WakeLink` were consolidated onto `Commands/PythonCommandBase.py` and `PROVISIONAL_COMMANDS_SUBS` is empty). Both contracts live in [`pokecon/domain/user_api_allowlist.py`](SerialController/pokecon/domain/user_api_allowlist.py), enforced by `task userapi`; internals live in [`pokecon/domain/`](SerialController/pokecon/domain) (`serial/` for Sender+live+posture+Arbiter+encoding, `transport/` for base+text_serial+registry+bcon*).
-- [`Commands/McuCommands/`](SerialController/Commands/McuCommands) — serial-only scripts subclassing `McuCommand`. [`pokecon/domain/serial/sender.py`](SerialController/pokecon/domain/serial/sender.py) owns button/stick state + input log; [`pokecon/domain/transport/`](SerialController/pokecon/domain/transport) owns the wire (`TextSerialTransport`, `BconProcTransport` out-of-process as canonical `switch-bcon`, `BconTransport` as internal `switch-bcon-inproc`; built-in presets are `legacy_text` / `switch-bcon`, with legacy aliases `bcon` and `switch-bcon-proc` resolved in `registry.py`). Don't mix the two layers.
-- [`pokecon/domain/Camera.py`](SerialController/pokecon/domain/Camera.py) — capture thread/process serves only the latest frame (`LatestFrame`: Condition + one snapshot; no queue/backlog). `LatestFrame` also wakes subscribers on publish (`Camera.wait_for_frame`/`subscribe_frames`). Sets MJPG FourCC *before* resolution — order matters for USB2.0 bandwidth. The capture side is abstracted by [`pokecon/domain/camera_backend.py`](SerialController/pokecon/domain/camera_backend.py) (`CameraBackend`): renderers never know which backend produced a frame.
-- [`pokecon/domain/preview_pump.py`](SerialController/pokecon/domain/preview_pump.py) — preview rendering for the GDI surface runs on its own thread, woken by frame publication (not a clock), so Tk stalls don't drop frames; see [`docs/superpowers/specs/2026-10-30-frame-driven-preview-pump-design.md`](docs/superpowers/specs/2026-10-30-frame-driven-preview-pump-design.md). The pump never touches Tk; `VideoRenderer.cross_thread_render` decides who draws (GDI yes; photo and SDL no — they stay on the Tk thread). Stop the pump (via `stopCapture`) before `surface.release()`. Never add your own `after(1)` chain: this Tk stalls for up to ~265ms every few seconds once three 1ms timers are pending (measured 2026-10-31 with a watchdog chain; two chains never stalled). Ride on `PreviewClock.set_poll_hook` instead — that is how the Tk-thread surfaces draw a frame within ~1.5ms of publication.
-- Preview drawing is behind [`pokecon/domain/preview_renderer.py`](SerialController/pokecon/domain/preview_renderer.py) (`VideoRenderer`); `settings.renderer` (`auto`/`sdl`/`gdi`/`photo`) picks one. `auto` starts at [`pokecon/domain/sdl_surface.py`](SerialController/pokecon/domain/sdl_surface.py) (GPU: D3D11 on Windows, OpenGL on Linux, SDL2 shipped by pygame) and falls back to GDI then PhotoImage if it cannot be built **or** attached. Don't add OS-specific drawing to the app layer — put it behind `SdlSurfaceApi`, or add a new surface. Design and measured timings: [`docs/superpowers/specs/2026-10-30-gpu-preview-renderer-design.md`](docs/superpowers/specs/2026-10-30-gpu-preview-renderer-design.md).
-- Blockly: [`pokecon/ui/blockly_editor.py`](SerialController/pokecon/ui/blockly_editor.py) + [`pokecon/ui/blockly/`](SerialController/pokecon/ui/blockly) + [`pokecon/runtime/blockly/`](SerialController/pokecon/runtime/blockly) + [`pokecon/runtime/blockly_*`](SerialController/pokecon/runtime) + [`pokecon/domain/blockly_validate.py`](SerialController/pokecon/domain/blockly_validate.py) + [`assets/blockly/`](SerialController/assets/blockly) — visual editor; see [`docs/BLOCKLY_EDITOR.md`](docs/BLOCKLY_EDITOR.md).
-- BCON: [`BconSetup.py`](SerialController/pokecon/ui/BconSetup.py) + [`pokecon/ui/bcon/`](SerialController/pokecon/ui/bcon) + [`pokecon/ui/bcon_panel.py`](SerialController/pokecon/ui/bcon_panel.py) + [`pokecon/domain/bcon_status.py`](SerialController/pokecon/domain/bcon_status.py) + [`pokecon/domain/transport/bcon*.py`](SerialController/pokecon/domain/transport) — Pico 2 W binary transport; see [`docs/BCON_TRANSPORT.md`](docs/BCON_TRANSPORT.md).
-- SDL/HID: [`pokecon/domain/sdl_pad.py`](SerialController/pokecon/domain/sdl_pad.py) / `sdl_sensor.py` / `pad_source.py` / `nintendo_hid.py` / `hidhide.py` — pad and gyro input; see [`docs/HIDHIDE.md`](docs/HIDHIDE.md).
-- [`Settings.py`](SerialController/pokecon/app/Settings.py) — `GuiSettings` (Tk mirror + file IO) reads/writes `settings*.ini`; profile names are sanitized (`sanitize_profile`, keep in sync with [`launcher.py`](SerialController/launcher.py)). Format knowledge (defaults, backfill, migration) lives in tkinter-free [`config.py`](SerialController/pokecon/domain/config.py) — add new settings there, not ad hoc. The ini format is frozen for existing user files.
-- Logging is `loguru` (`PokeConLogger.root_logger()` once at startup). GUI log pane is fed via queued redirect (`LogPane`; rendering lives in `pokecon/ui/log_panel.py` / `pokecon/ui/log_view.py`, with the line model in `pokecon/domain/log_model.py`), never write to widgets from worker threads.
-- [`pokecon/domain/`](SerialController/pokecon/domain) holds GUI-independent logic (no tkinter, no app/ui/runtime imports; enforced by `task bounds`). [`pokecon/runtime/`](SerialController/pokecon/runtime) holds procedures using domain (also no tkinter, no UI/app/Commands imports; same gate). Moves into [`pokecon/domain/`](SerialController/pokecon/domain) keep the same filename with an explicit re-export shim at the old location (`from pokecon.domain.X import Y as Y`) so existing `from Commands.X import ...` keeps working. New code imports from `pokecon.domain` directly.
+- **配置と import**: アプリ本体は [`SerialController/pokecon/`](SerialController/pokecon)（`app/`・`domain/`・`runtime/`・`ui/`・`plugins/`）、実行時ルートは [`SerialController/`](SerialController)。相対 import 禁止（`SerialController/` 起点の絶対 import）。リソースパスは `BASE_DIR` から解決し、cwd に依存しない。
+- **日本語・型・境界**: コメントとユーザー向け文字列は日本語。`ruff` / `mypy` / `task bounds` / `task api` / `task userapi` / `task docs` を常に緑に保つ。tkinter / `cv2` スタブ摩擦は `Any` 境界と理由付き `type: ignore` で扱う。
+- **凍結契約**: 利用者スクリプト公開面（`Commands.*` 7 経路）と `settings*.ini` の既存書式は破壊しない。`settings*.ini` は終了時に上書きされるため起動中の手編集禁止。`pokecon[.profile].lock` は手動編集・コミットしない。
+- **検証の誠実さ**: 未実行チェックを「通った」と報告しない（実機・GPU・ホバー等が必要な項目は「未確認」と理由を明記）。新規計測スクリプトは [`tools/probes/`](tools/probes) に置き、リポジトリルートに散らかさない。
+- **ハーネス更新順**: 同じミスが 2 回起きたら再発防止策を入れる。優先順位は **① 機械ゲート（`tools/gates/`・テスト）→ ② サブディレクトリ `AGENTS.md` → ③ ルート `AGENTS.md`**。2 回修正しても解決しない場合は止まって原因と不足を報告する。
 
-## Conventions / gotchas
+## タスク別・最小読込マップ
 
-- UI は主ラベルだけで説明し、セカンダリラベル（`回数（1〜100）` のような範囲・単位・補足の重ね書き）を可能な限り避ける。範囲はスピンボックスの上下限、意味は配置・アイコン・プレースホルダ・ツールチップに持たせる。Blockly のフィールド名も同じ。
-- Absolute imports as if [`SerialController/`](SerialController) is on `sys.path` (e.g. `from Commands.Keys import Button`), never relative imports. Comments and user-visible strings are Japanese — match that.
-- Python floor is 3.12 (`requires-python >=3.12`): `X | None`, builtin generics, `super()`, `type` statements, `except*`, and `Self` are fine. Style and typing are enforced by ruff/mypy configured in [`pyproject.toml`](pyproject.toml) — don't restate those rules here.
-- Python version policy: floor = oldest version with >1 year of EOL runway left (review each October); pin = latest patch of a stable minor. Current pin: 3.12.15 (3.12 EOL 2028-10; 3.12.16 is released but not yet available as a uv-managed build). Next review Oct 2027: prefer 3.14 over 3.13 (3.13 is security-only since 2026-10; 3.14 on Windows uses Tcl/Tk 9.0.4, so GUI/hardware verification is required; free-threading is out until further notice).
-- Windows-only deps: `timeBeginPeriod` in `PythonCommandBase`, and the ctypes COM calls in [`pokecon/domain/dshow_devices.py`](SerialController/pokecon/domain/dshow_devices.py) (DirectShow camera enumeration via `ICreateDevEnum`; no pythonnet/DirectShowLib — that combination failed to load depending on path/CLR). Don't add POSIX-only assumptions; `os.name == "nt"` branches are load-bearing. mac/Linux users exist: `Transport.open` posix/Darwin branches and other OS-dependent paths must at least fail gracefully without crashing (return False + log, never raise on bad baud/port). `chmod 0o600` in `Settings` is posix-only guarded.
-- New connection method (beyond the built-in `legacy_text` / `switch-bcon`): add a `Transport` subclass + `register_transport(name, factory, description)`. Unknown `capability` names are accepted (treated as legacy-equivalent, sync `send_row`, no live worker); worker-backed methods add their name to `Transport.LIVE_WORKER_CAPABILITIES`. `open/openSerial` accept `**extra` for future params (VID/PID, IP, etc.). Logging policy: file (`logger`) for almost everything, GUI (`print` → LogPane) only for critical user-actionable failures (open failure, write timeout, SerialException, resolve/create fallback).
-- 実行時エラーの回復は [`pokecon/domain/recovery.py`](SerialController/pokecon/domain/recovery.py) が型で分類する（回復可能: `RecoverableError` / `SerialException` / `ConnectionError` / `TimeoutError`、それ以外は致命的）。画像・カメラの読み取りは操作単位で再試行し、拾えなかった回復可能エラーだけ `do_safe` が最初から再実行を尋ねる。新しい外部I/Oを足すときは、直せる失敗を `RecoverableError`（`hint` つき）にする。自動再試行は冪等な読み取りだけにし、ボタン送信のような副作用のある操作は自動で繰り返さない。
-- `Sender` send interval (`Transport.MIN_SEND_INTERVAL`) is derived from baud rate with a 0.02s cap — no flow control on the wire, so don't lower it blindly.
-- `pynput` のキーボード監視は**PokeCon の窓がフォーカスされている間だけ**持つ（`serial_panel._syncKeyboardFocus` が FocusOut で `stop_keyboard()`、FocusIn で作り直す）。`WH_KEYBOARD_LL` フックは OS 全体の入力経路で同期的に走るため、窓外に残すと Start メニューなど他アプリの打鍵を落とす（pynput #15）。起動時に張りっぱなしにしない。
-- `export_py.py`（未使用）と旧 AVR LUFA 用のルート `makefile` は削除済み（`Joystick.c` 等のソースも LUFA 本体もリポジトリに無く、ビルド不能だった）。The old `pico_firmware/` (underscore) was deleted; current `pico-firmware/` (hyphen) is a new design workspace. The protocol reference is the separate repo `Moi-poke/pico-wakeCon`（旧Pico UART方式の参考。現行UIの組み込みプリセットではない）.
-- Legacy pico-wakeCon wire compat (verified against its `main` branch, no hardware; not a current built-in preset): UART0 115200 8N1 + USB CDC, CRLF, `S <6 hex>` inputs, `O <4 hex> → color ...` replies, 200ms watchdog (keepalive <200ms required), `N` is sent without waiting for a reply. Pico UART (legacy text) connections must use 115200, not the 9600 default; BCON uses 1 Mbps.
-- `settings*.ini` は**アプリ終了時に保存**される。起動中に ini を手編集すると終了時に旧値で上書きされるので、編集はアプリを閉じてから行う。
+全ファイルを読まず、担当領域の正本だけを開く。
 
-## Working rules
+| 作業テーマ | 最初に読む正本 | 主な検証 |
+|---|---|---|
+| 全体構成・層責務・Python 方針 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | `task bounds` |
+| `domain/`（Camera・Sender・Transport・回復・OS 分岐） | [`SerialController/pokecon/domain/AGENTS.md`](SerialController/pokecon/domain/AGENTS.md) | `task fast` / `task test -- -k domain` |
+| `ui/`（Tk・プレビュー・pynput・ラベル方針） | [`SerialController/pokecon/ui/AGENTS.md`](SerialController/pokecon/ui/AGENTS.md) | `task fast` / `task gui-probe -- --json` |
+| テスト設計・実機非依存の規約 | [`tests/AGENTS.md`](tests/AGENTS.md) | `task test` |
+| ext 互換 API・公開面監査 | [`SerialController/pokecon/app/python_command_base.py`](SerialController/pokecon/app/python_command_base.py), [`SerialController/pokecon/domain/user_api_allowlist.py`](SerialController/pokecon/domain/user_api_allowlist.py), [`tools/probes/ext_compat_audit.py`](tools/probes/ext_compat_audit.py) | `task api` / `task userapi` |
+| BCON 通信（Pico 2 W） | [`docs/BCON_TRANSPORT.md`](docs/BCON_TRANSPORT.md) | `task test -- -k bcon` |
+| IMU / ジャイロ / HidHide | [`docs/IMU.md`](docs/IMU.md), [`docs/HIDHIDE.md`](docs/HIDHIDE.md) | `task test -- -k imu` |
+| ログ欄（Win32 GDI / `log_model`） | [`docs/LOG_VIEW.md`](docs/LOG_VIEW.md) | `task test -- -k log` |
+| 音声モニター・トーン検知 | [`docs/AUDIO.md`](docs/AUDIO.md) | `task test -- -k audio` |
+| Blockly 自動作成・部分編集・ライブ編集 | [`docs/AI_AUTOMATION.md`](docs/AI_AUTOMATION.md), [`docs/blockly-agent/README.md`](docs/blockly-agent/README.md), [`tools/blockly_agent.py`](tools/blockly_agent.py) | `task test -- -k blockly` |
+| AI 操作効率化（Phase 1 / Phase 2 設計） | [`docs/design-ai-control.md`](docs/design-ai-control.md) | `task fast` / `task gui-probe -- --json` |
+| 実画面確認・独立レビュー | [`.opencode/skills/gui-probe/SKILL.md`](.opencode/skills/gui-probe/SKILL.md), [`.opencode/agents/gui-verifier.md`](.opencode/agents/gui-verifier.md), [`.opencode/agents/project-reviewer.md`](.opencode/agents/project-reviewer.md) | `task gui-probe -- --json` |
+| リリース・Wiki 同期 | [`.opencode/skills/pokecon-release-workflow/SKILL.md`](.opencode/skills/pokecon-release-workflow/SKILL.md) | `task ci` |
+| Orca 統括・作業役（`docs/tasks/Txx.md` 時のみ） | [`docs/agents/coordinator.md`](docs/agents/coordinator.md), [`docs/agents/orca-worker.md`](docs/agents/orca-worker.md) | `task ci` |
 
-- This file is the entry point. Keep it to project-wide rules and load-bearing gotchas; put long subsystem detail in `docs/` (say when and why to read it) or in a skill.
-- When the same mistake happens twice, fix the harness — this file or a check — not just the current change. If two fixes for the same cause fail, stop and report the cause and what is missing.
-- For an independent second pass, use the read-only [`.opencode/agents/project-reviewer.md`](.opencode/agents/project-reviewer.md). It cannot edit or run commands, so treat its findings as hypotheses to verify.
-- For real-screen checks, use [`.opencode/skills/gui-probe/SKILL.md`](.opencode/skills/gui-probe/SKILL.md) or the read-only [`.opencode/agents/gui-verifier.md`](.opencode/agents/gui-verifier.md).
-- 外部エージェントでローカル clone を使う導入は [`docs/AI_AUTOMATION.md`](docs/AI_AUTOMATION.md) を読む。
-- 完了した実装計画とレビュー往復は [`docs/archive/`](docs/archive/README.md) に置く（削除しない・読み口には出さない）。設計書（`docs/superpowers/specs/`）は現在の設計根拠なので main の `docs/` に残す。新規の計画は issue/PR に書き、完了後に archive へ移す。
-- Blockly を自動で組む・編集するときは共通の [`docs/blockly-agent/README.md`](docs/blockly-agent/README.md) と [`tools/blockly_agent.py`](tools/blockly_agent.py) を使う（新規は仕様 → `check` → `build --write`。保存済み作品は workspace の部分編集。`.py` を直接書かない）。
+## ドキュメント配置ルール
 
-## Orca 作業役（worker）
-
-`docs/tasks/Txx.md` 指示書を受けて動く場合だけ、[`docs/agents/orca-worker.md`](docs/agents/orca-worker.md) の追加規律に従う。
-
-## IMU (ジャイロ)
-
-IMU・HID・ジャイロ・0x30/0x40 に触るときは [`docs/IMU.md`](docs/IMU.md) を読む。
+- 現在の設計根拠は `docs/superpowers/specs/` および `docs/design-*.md` に残す。
+- 完了した実装計画・レビュー往復は [`docs/archive/`](docs/archive/README.md) に退避する（削除しない・通常作業では読まない）。

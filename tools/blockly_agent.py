@@ -327,7 +327,19 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_utf8_stdio() -> None:
+    """Windows の既定コードページ（cp932 等）でも JSON/日本語出力が化けないよう UTF-8 へ揃える。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     args = _build_parser().parse_args(argv)
     if args.command == "catalog":
         return _cmd_catalog(args)

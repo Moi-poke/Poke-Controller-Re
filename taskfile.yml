@@ -5,6 +5,9 @@
 
 version: '3'
 
+env:
+  PYTHONUTF8: '1'
+
 vars:
   FILES: SerialController tools tests
 
@@ -67,6 +70,24 @@ tasks:
       - task: api
       - task: docs
       - task: test
+
+  fast:
+    desc: 静的ゲート 7 種（ruff / format --check / mypy / bounds / userapi / api / docs）の高速並列実行
+    deps:
+      - lint
+      - task: format
+        vars:
+          CLI_ARGS: --check
+      - typecheck
+      - bounds
+      - userapi
+      - api
+      - docs
+
+  gui-probe:
+    desc: "実機シリアル/カメラを掴まずに GUI を撮影・クリッピング診断する（例: task gui-probe -- --themes light,dark --json）"
+    cmds:
+      - uv run --frozen python tools/probes/gui_probe.py {{.CLI_ARGS}}
 
   ci:
     desc: 検査＋整形確認＋型検査＋境界検査＋公開API面＋参照検査＋単体検査（修正なし・CI用、並列実行）
