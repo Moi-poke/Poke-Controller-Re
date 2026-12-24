@@ -142,6 +142,41 @@ self.press(Button.A)
 - **Blockly / 外部 AI**: ヘッダ右上の **`🧩 Blockly`** からエディタを開けます（[docs/BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md)）。Codex や Claude Code などから Blockly CLI で作品を作る手順は [docs/AI_AUTOMATION.md](docs/AI_AUTOMATION.md) にまとめています（本体への LLM 組込みは不要）。
 - **その他の同梱機能**: ソフトウェアキーボード入力の最短経路サンプル（SciPy 利用）、Pokémon HOME 連携のフォルム CSV（[`SerialController/db/poke_form_name.csv`](SerialController/db/poke_form_name.csv)）、マクロ記録、Discord 通知も利用できます。
 
+### Poke-Controller Modified Extension 互換 API
+
+`Poke-Controller-Modified-Extension`（ext 版）向けの Switch 自動化スクリプトをそのまま動かせるよう、公開 API 仕様に基づく互換レイヤをクリーンルーム実装で備えています。従来の Modified / Re: スクリプトとの後方互換も維持しています。
+
+#### 対応機能一覧
+
+| 分野 | 対応 API・引数 | 内容 |
+| --- | --- | --- |
+| 画像認識 | `isContainTemplate` / `isContainTemplate_max` / `isContainTemplateGPU` / `isContainedImage` | `crop_fmt`（`""` / `1`〜`4` / `11`〜`14`）、`BGR_range`、`threshold_binary`、`crop_template`、`color`、`not_show_false`、`use_gpu`、`show_image` に対応。`template_path` / `mask_path` への `numpy.ndarray` 直接渡しと、事前画像に対する逆方向照合（`isContainedImage`）をサポート |
+| 画像 I/O・パス | `getCameraImage` / `setTemplateDir` / `template_path_name` / `get_filespec` / `openImage` / `saveCapture` / `popupImage` | 切り抜き付きカメラ取得・保存、インスタンス単位のテンプレート参照先切替（実行開始時に既定 `Template/` へ自動リセット）、日本語パス対応の画像読込、別窓ポップアップ表示 |
+| プレビュー描画 | `displayRectangle` / `deleteRectangle` / `displayText` / `deleteText` | タグ・表示時間（`ms=0` で常駐）・色指定付きの矩形・テキスト描画。`SDL` / `GDI` / `Photo` の 3 面レンダラすべてに対応 |
+| 操作・キーボード | `holdChange`、`Commands.SwitchKeyboard`（`KEY`）、`KeyBoard_Init` / `PressKey` / `ReleaseKey` / `TypeKey` / `TypeString` / `TypeStringln` | ホールド対象の一括切替と、USB HID ベースの Switch キーボード入力（コマンド終了・停止時に押下中キーを自動解放） |
+| 2 画面ログ出力 | `print_t1` / `print_t2` / `print_t` / `print_s` / `print_ts`、`print_t1b` / `print_t2b` / `print_tb` / `print_tbs` | 標準ログ（`出力ログ`）と副ログ（`問題・重要`）への振り分け出力、`a`（追記）／`w`（クリア後書込）／`d`（クリア）のモード指定に対応 |
+| 入力ダイアログ | `dialogue` / `dialogue6widget` | `desc`（説明文ラベル）および `["Next"]` による複数列レイアウトに対応。従来の位置引数 `dialogue(title, message, dict)` も自動判別で維持 |
+| 通知 | `discord_text` / `discord_image` / `LINE_text` / `LINE_image` | `discord_image` の `crop_fmt` / `crop` 切り抜き送信、Webhook 名を解決する `keys` 引数に対応。`LINE_*` は非破壊の互換スタブを提供 |
+| 通信連携 | `socket_*`（接続・切断・送受信・ヘッダ絞込）、`mqtt_*`（設定・Publish・Subscribe） | 停止要求（Stop）で即座に割り込める TCP Socket 通信および MQTT 通信（終了時に開いているソケットを自動クローズ） |
+
+#### ext 版からの移行時の注意点
+
+- **LINE Notify（`LINE_text` / `LINE_image`）**: LINE Notify サービス終了に伴い、実送信は行いません。スクリプトが落ちないよう警告ログを記録して `False` を返す互換スタブとして動作します（通知が必要な場合は `discord_text()` / `discord_image()` へ移行してください）。
+- **Discord 通知の `keys` 引数**: Re: は `SerialController/discord.yml` で Webhook を管理します。`name` 未指定時に `keys` が既定値（`"DISCORD_WEBHOOK"`）以外で `discord.yml` 内の Webhook 名と一致する場合、その Webhook へ送信します。
+- **Switch キーボード入力（`Commands.SwitchKeyboard` / `TypeString` 系）**: 有線 `switch-bcon` 接続（USB HID キーボード対応ファームウェア）が必要です。非対応の通信方式（`legacy_text` 等）では例外で止めず、警告ログを出して `False` を返します。また、`TypeString` / `TypeStringln` は US 配列 ASCII 文字が対象です。
+- **MQTT 通信（`mqtt_*`）**: `paho-mqtt` は既定の依存に含めず遅延 import しています。未導入環境で呼ぶと回復可能エラー（`MqttDependencyError`）で案内されるため、利用する場合のみ `uv pip install paho-mqtt` で導入してください（paho-mqtt v1 / v2 両対応）。
+- **GPU 照合（`use_gpu=True`）**: `isContainTemplate(..., use_gpu=True)` は CUDA 対応 OpenCV が無い環境では警告ログを出して CPU 照合へ自動フォールバックします（`isContainTemplateGPU` を直接呼んだ場合は従来どおりエラーになります）。
+- **2 画面ログの対応先**: `print_t1` / `print_s` / `print_ts` は「出力ログ」タブ、`print_t2` / `print_t` は「問題・重要」タブへ出力されます。
+- **対象外スコープ**: ext 版独自の GUI レイアウト・メニュー構成、および Switch 以外の機種向け API（3DS / DS / GC 向け `Touch` 等）は対象外です。
+
+#### 手元スクリプトの事前互換チェック
+
+ext 版向けスクリプトを配置する前に、付属の AST 診断ツールで未対応の import・メソッド・引数を事前確認できます。
+
+```cmd
+uv run --frozen python tools/probes/ext_compat_audit.py scan "<スクリプトまたはフォルダのパス>"
+```
+
 ## 設定・ログ・不具合報告
 
 - **不具合の報告**: ヘッダ右上の **`ツール ▾ → ヘルプ → エラー報告をコピー...`** から、実行環境・エラー内容・ログ末尾をまとめた文面をコピーして [Issue](https://github.com/Moi-poke/Poke-Controller-Re/issues) へ貼り付けられます。`settings.ini` の中身や Discord Webhook URL などの機密情報は含まれません。
@@ -174,6 +209,8 @@ self.press(Button.A)
 - 実行前入力（`POKECON_INPUTS`）の型と UI を拡張し（`float` / `bool` / `str`、`詳細...` ダイアログ、セッション内の前回値記憶）、タグ 2 行超過時の `+N 個 ▾` 折りたたみ、仮想コントローラのフローティング表示、操作ログの間引き設定を追加しました。
 - 接続済み BCON のプレイヤー LED（1P–8P）を下部ステータスバーに表示し、Bluetooth タイムアウト時の消灯と「一覧更新」からの Switch 再接続要求に対応しました。
 - 破損した設定ファイルの退避と、ランチャーのプロファイル複製時の文字コード・改行保持に対応しました。
+- `Poke-Controller-Modified-Extension`（ext 版）向けの互換 API をクリーンルーム実装で追加しました（`crop_fmt` / `BGR_range` / 二値化 / `ndarray` 入力 / `isContainedImage` / 画像 I/O、3 面レンダラ対応の `displayRectangle`・`displayText`・`popupImage`、`Commands.SwitchKeyboard`、`holdChange`、2 画面ログ `print_*`、`dialogue` の `desc`・`["Next"]` 複数列、切り抜き付き Discord 通知、`LINE_*` 互換スタブ、Socket / MQTT 通信）。
+- スクリプト互換性を事前診断する [`tools/probes/ext_compat_audit.py`](tools/probes/ext_compat_audit.py) を追加しました。
 
 <details>
 <summary>旧 Poke-Controller Modified 時代（ver4.0.2 以前）の変更履歴</summary>
