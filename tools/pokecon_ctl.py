@@ -450,6 +450,75 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_return_frame_args(pos_p)
 
+    hold_p = sub.add_parser(
+        "hold",
+        parents=[common],
+        help="指定姿勢を最大 60 秒間サーバ側で保持してから解放（neutral で即時中断可）",
+    )
+    hold_p.add_argument(
+        "--duration-ms",
+        type=int,
+        required=True,
+        help="保持時間ミリ秒（1〜60000）",
+    )
+    hold_p.add_argument(
+        "--buttons", default=None, help="保持するボタン（カンマ区切り 例: A,B）"
+    )
+    hold_p.add_argument(
+        "--hat", default=None, help="十字キー（TOP / CENTER / 0..8 等）"
+    )
+    hold_p.add_argument(
+        "--left-stick", default=None, help="左スティック（UP / x,y / angle:mag）"
+    )
+    hold_p.add_argument(
+        "--right-stick", default=None, help="右スティック（UP / x,y / angle:mag）"
+    )
+    hold_p.add_argument(
+        "--allow-input",
+        action="store_true",
+        help="実機への直接入力送信への明示同意フラグ（必須）",
+    )
+    hold_p.add_argument(
+        "--allow-system-buttons",
+        action="store_true",
+        help="HOME / CAPTURE ボタンの送信を明示許可する",
+    )
+    _add_return_frame_args(hold_p)
+
+    traj_p = sub.add_parser(
+        "trajectory",
+        parents=[common],
+        help="ウェイポイント列をサーバ側で連続再生してから解放（neutral で即時中断可）",
+    )
+    traj_p.add_argument(
+        "--waypoints-json", default=None, help="ウェイポイント配列 JSON 文字列"
+    )
+    traj_p.add_argument(
+        "--waypoints-file", default=None, help="ウェイポイント配列 JSON ファイル"
+    )
+    traj_p.add_argument(
+        "--interpolate",
+        action="store_true",
+        help="隣接ウェイポイント間のスティック座標を線形補間する",
+    )
+    traj_p.add_argument(
+        "--interval-ms",
+        type=int,
+        default=20,
+        help="補間・更新の周期ミリ秒（8〜200、既定: 20）",
+    )
+    traj_p.add_argument(
+        "--allow-input",
+        action="store_true",
+        help="実機への直接入力送信への明示同意フラグ（必須）",
+    )
+    traj_p.add_argument(
+        "--allow-system-buttons",
+        action="store_true",
+        help="HOME / CAPTURE ボタンの送信を明示許可する",
+    )
+    _add_return_frame_args(traj_p)
+
     neu_p = sub.add_parser(
         "neutral",
         parents=[common],
@@ -605,6 +674,50 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
+    if args.command == "hold":
+        hat_val_h: str | int | None = None
+        if args.hat is not None:
+            hat_val_h = int(args.hat) if args.hat.isdigit() else args.hat.upper()
+        data = client.input_hold(
+            duration_ms=args.duration_ms,
+            allow_input=True,
+            buttons=_parse_csv_buttons(args.buttons),
+            hat=hat_val_h,
+            left_stick=_parse_stick_arg(args.left_stick),
+            right_stick=_parse_stick_arg(args.right_stick),
+            allow_system_buttons=bool(args.allow_system_buttons),
+            return_frame=_return_frame_spec(args),
+        )
+        _save_inline_frame_if_needed(data, args.out)
+        return data
+    if args.command == "trajectory":
+        if args.waypoints_file is not None:
+            raw_wp = json.loads(Path(args.waypoints_file).read_text(encoding="utf-8"))
+            waypoints = (
+                list(raw_wp["waypoints"])
+                if isinstance(raw_wp, dict)
+                and isinstance(raw_wp.get("waypoints"), list)
+                else list(raw_wp)
+            )
+        elif args.waypoints_json is not None:
+            parsed_wp = json.loads(args.waypoints_json)
+            if not isinstance(parsed_wp, list):
+                raise ValueError("--waypoints-json は JSON 配列にしてください")
+            waypoints = list(parsed_wp)
+        else:
+            raise ValueError(
+                "--waypoints-json または --waypoints-file を指定してください"
+            )
+        data = client.input_trajectory(
+            waypoints,
+            allow_input=True,
+            interpolate=bool(args.interpolate),
+            interval_ms=int(args.interval_ms),
+            allow_system_buttons=bool(args.allow_system_buttons),
+            return_frame=_return_frame_spec(args),
+        )
+        _save_inline_frame_if_needed(data, args.out)
+        return data
     if args.command == "neutral":
         data = client.input_neutral(
             clear_all=bool(args.clear_all),
@@ -634,7 +747,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_OK
 
-    if args.command in ("run", "input", "posture") and not args.allow_input:
+    if (
+        args.command in ("run", "input", "posture", "hold", "trajectory")
+        and not args.allow_input
+    ):
         return _emit_error(
             "input_not_allowed",
             "実行・直接入力には --allow-input の明示指定が必要です",

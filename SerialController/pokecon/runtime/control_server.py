@@ -43,8 +43,10 @@ from pokecon.domain.control_protocol import (
     parse_control_payload,
     parse_frame_query,
     parse_input_actions_payload,
+    parse_input_hold_payload,
     parse_input_neutral_payload,
     parse_input_posture_payload,
+    parse_input_trajectory_payload,
     parse_logs_query,
     parse_run_payload,
     verify_bearer_token,
@@ -232,6 +234,8 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                 )
         except ValueError as exc:
             self._send_error_json(400, "invalid_request", str(exc))
+        except (BrokenPipeError, ConnectionResetError):
+            logger.debug(f"control_api GET {route}: クライアントが切断されました")
         except Exception as exc:
             logger.exception(f"control_api GET {route} で例外: {exc}")
             self._send_error_json(500, "internal_error", "内部エラーが発生しました")
@@ -245,6 +249,8 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             "/v1/commands/control",
             "/v1/input/actions",
             "/v1/input/posture",
+            "/v1/input/hold",
+            "/v1/input/trajectory",
             "/v1/input/neutral",
         )
         if route != "/v1/vision/eval" and route not in write_routes:
@@ -282,6 +288,8 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_error_json(exc.status, exc.code, str(exc), details=exc.details)
         except ValueError as exc:
             self._send_error_json(400, "invalid_request", str(exc))
+        except (BrokenPipeError, ConnectionResetError):
+            logger.debug(f"control_api POST {route}: クライアントが切断されました")
         except Exception as exc:
             logger.exception(f"control_api POST {route} で例外: {exc}")
             self._send_error_json(500, "internal_error", "内部エラーが発生しました")
@@ -308,6 +316,12 @@ def _dispatch_write_route(
     if route == "/v1/input/posture":
         req_p = parse_input_posture_payload(payload)
         return wp.set_input_posture(req_p), req_p.return_frame
+    if route == "/v1/input/hold":
+        req_h = parse_input_hold_payload(payload)
+        return wp.input_hold(req_h), req_h.return_frame
+    if route == "/v1/input/trajectory":
+        req_t = parse_input_trajectory_payload(payload)
+        return wp.input_trajectory(req_t), req_t.return_frame
     req_n = parse_input_neutral_payload(payload)
     return wp.input_neutral(req_n), req_n.return_frame
 
@@ -413,14 +427,18 @@ def wait_for_signature_change(
     timeout_s: float,
     *,
     check_immediate: bool = False,
+    abort_event: threading.Event | None = None,
 ) -> tuple[bool, int | None, bool]:
     """timeout_s 秒以内に before_sig から変化したフレームが届くか待つ。
 
     戻り値: (changed, latest_seq, saw_new_frame)
     フレーム世代番号（frame_seq）対応の provider では新フレームごとに署名比較し、
     旧フレームのまま無変化と誤判定して早期終了しない。
+    abort_event がセットされた場合は即座に中断して戻る。
     """
     if provider is None:
+        return False, last_seq, False
+    if abort_event is not None and abort_event.is_set():
         return False, last_seq, False
     cur_seq = last_seq
     saw_new_frame = False
@@ -438,7 +456,11 @@ def wait_for_signature_change(
         return False, cur_seq, saw_new_frame
 
     if cur_seq is None:
-        time.sleep(timeout)
+        if abort_event is not None:
+            if abort_event.wait(timeout):
+                return False, cur_seq, False
+        else:
+            time.sleep(timeout)
         frame, _ts, seq = read_frame_with_seq(provider, copy=True)
         sig = frame_gray_small(frame)
         changed = sig is not None and signature_changed(before_sig, sig)
@@ -446,23 +468,33 @@ def wait_for_signature_change(
 
     deadline = time.monotonic() + timeout
     while True:
+        if abort_event is not None and abort_event.is_set():
+            return False, cur_seq, saw_new_frame
         remain = deadline - time.monotonic()
         if remain <= 0.0:
             break
+        wait_slice = min(remain, 0.025) if abort_event is not None else remain
         t_iter = time.monotonic()
         prev_seq = cur_seq
-        frame, _ts, new_seq = wait_for_new_frame(provider, prev_seq, remain)
+        frame, _ts, new_seq = wait_for_new_frame(provider, prev_seq, wait_slice)
         if new_seq is not None and new_seq != prev_seq:
             saw_new_frame = True
             cur_seq = new_seq
         sig = frame_gray_small(frame)
         if sig is not None and signature_changed(before_sig, sig):
             return True, cur_seq, saw_new_frame
+        if abort_event is not None and abort_event.is_set():
+            return False, cur_seq, saw_new_frame
         if new_seq is None or new_seq == prev_seq:
             elapsed = time.monotonic() - t_iter
             left = deadline - time.monotonic()
             if elapsed < 0.002 and left > 0.0:
-                time.sleep(min(0.005, left))
+                pause = min(0.005, left)
+                if abort_event is not None:
+                    if abort_event.wait(pause):
+                        return False, cur_seq, saw_new_frame
+                else:
+                    time.sleep(pause)
             elif left <= 0.0:
                 break
     return False, cur_seq, saw_new_frame

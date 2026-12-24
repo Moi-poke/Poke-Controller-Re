@@ -44,6 +44,14 @@ MAX_ACTION_WAIT_MS = 5000
 MAX_INPUT_TOTAL_MS = 10000
 MIN_POSTURE_TTL_MS = 50
 MAX_POSTURE_TTL_MS = 5000
+MAX_HOLD_DURATION_MS = 60000
+HOLD_DEADMAN_TTL_MS = 1500
+HOLD_DEADMAN_REFRESH_MS = 400
+MAX_TRAJECTORY_WAYPOINTS = 128
+MAX_TRAJECTORY_TOTAL_MS = 60000
+MIN_TRAJECTORY_INTERVAL_MS = 8
+MAX_TRAJECTORY_INTERVAL_MS = 200
+DEFAULT_TRAJECTORY_INTERVAL_MS = 20
 MAX_SETTLE_MS = 2000
 MAX_EXPECT_RETRIES = 3
 DEFAULT_EXPECT_SETTLE_MS = 350
@@ -860,6 +868,41 @@ class InputNeutralRequest:
     return_frame: FrameReturnSpec | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class InputHoldRequest:
+    """POST /v1/input/hold の検証済みリクエスト（最大 60 秒・内部デッドマン自動更新）。"""
+
+    buttons: tuple[Button, ...]
+    hat: Hat | None
+    left_stick: tuple[int, int]
+    right_stick: tuple[int, int]
+    duration_ms: int
+    allow_system_buttons: bool = False
+    return_frame: FrameReturnSpec | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TrajectoryWaypoint:
+    """連続軌跡の 1 ウェイポイント（区間姿勢と継続時間）。"""
+
+    buttons: tuple[Button, ...] = ()
+    hat: Hat | None = None
+    left_stick: tuple[int, int] = (STICK_CENTER, STICK_CENTER)
+    right_stick: tuple[int, int] = (STICK_CENTER, STICK_CENTER)
+    duration_ms: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class InputTrajectoryRequest:
+    """POST /v1/input/trajectory の検証済みリクエスト。"""
+
+    waypoints: tuple[TrajectoryWaypoint, ...]
+    interpolate: bool = False
+    interval_ms: int = DEFAULT_TRAJECTORY_INTERVAL_MS
+    allow_system_buttons: bool = False
+    return_frame: FrameReturnSpec | None = None
+
+
 def _require_allow_input(payload: Mapping[str, Any], message: str) -> None:
     if payload.get("allow_input") is not True:
         raise ControlOperationError("input_not_allowed", message, status=400)
@@ -1045,6 +1088,132 @@ def parse_input_neutral_payload(payload: Mapping[str, Any]) -> InputNeutralReque
     return InputNeutralRequest(clear_all=clear_all, return_frame=rf)
 
 
+def parse_input_hold_payload(payload: Mapping[str, Any]) -> InputHoldRequest:
+    """POST /v1/input/hold の本文を検証して返す（最大 60 秒・省略項目は中立扱い）。"""
+    _require_allow_input(
+        payload, "長時間保持には allow_input: true の明示同意が必要です"
+    )
+    allow_sys = payload.get("allow_system_buttons") is True
+    duration_ms = _parse_int_bounded(
+        payload.get("duration_ms"),
+        "duration_ms",
+        1,
+        MAX_HOLD_DURATION_MS,
+    )
+    buttons = _parse_buttons(
+        payload.get("buttons"),
+        allow_system_buttons=allow_sys,
+        field_name="buttons",
+    )
+    hat = _parse_hat(payload.get("hat"))
+    left_stick = _parse_stick(payload.get("left_stick"), "left")
+    right_stick = _parse_stick(payload.get("right_stick"), "right")
+    rf = parse_frame_return(payload)
+    return InputHoldRequest(
+        buttons=buttons,
+        hat=hat,
+        left_stick=left_stick,
+        right_stick=right_stick,
+        duration_ms=duration_ms,
+        allow_system_buttons=allow_sys,
+        return_frame=rf,
+    )
+
+
+def parse_input_trajectory_payload(
+    payload: Mapping[str, Any],
+) -> InputTrajectoryRequest:
+    """POST /v1/input/trajectory の本文を検証して返す。"""
+    _require_allow_input(
+        payload, "連続軌跡入力には allow_input: true の明示同意が必要です"
+    )
+    allow_sys = payload.get("allow_system_buttons") is True
+    raw_waypoints = payload.get("waypoints")
+    if not isinstance(raw_waypoints, list) or not raw_waypoints:
+        raise ControlOperationError(
+            "invalid_request",
+            "waypoints は 1 件以上の配列で指定してください",
+            status=400,
+        )
+    if len(raw_waypoints) > MAX_TRAJECTORY_WAYPOINTS:
+        raise ControlOperationError(
+            "invalid_request",
+            f"waypoints は最大 {MAX_TRAJECTORY_WAYPOINTS} 件までです",
+            status=400,
+        )
+    raw_interp = payload.get("interpolate")
+    if raw_interp not in (None, True, False):
+        raise ControlOperationError(
+            "invalid_request",
+            "interpolate は true/false で指定してください",
+            status=400,
+        )
+    interpolate = raw_interp is True
+    interval_ms = _parse_int_bounded(
+        payload.get("interval_ms"),
+        "interval_ms",
+        MIN_TRAJECTORY_INTERVAL_MS,
+        MAX_TRAJECTORY_INTERVAL_MS,
+        default=DEFAULT_TRAJECTORY_INTERVAL_MS,
+    )
+
+    waypoints: list[TrajectoryWaypoint] = []
+    total_ms = 0
+    for idx, entry in enumerate(raw_waypoints):
+        if not isinstance(entry, Mapping):
+            raise ControlOperationError(
+                "invalid_request",
+                f"waypoints[{idx}] はオブジェクトで指定してください",
+                status=400,
+            )
+        buttons = _parse_buttons(
+            entry.get("buttons", entry.get("press")),
+            allow_system_buttons=allow_sys,
+            field_name=f"waypoints[{idx}].buttons",
+        )
+        hat = _parse_hat(entry.get("hat"))
+        left_stick = _parse_stick(entry.get("left_stick"), "left")
+        right_stick = _parse_stick(entry.get("right_stick"), "right")
+        duration_ms = _parse_int_bounded(
+            entry.get("duration_ms"),
+            f"waypoints[{idx}].duration_ms",
+            0,
+            MAX_TRAJECTORY_TOTAL_MS,
+            default=0,
+        )
+        total_ms += duration_ms
+        waypoints.append(
+            TrajectoryWaypoint(
+                buttons=buttons,
+                hat=hat,
+                left_stick=left_stick,
+                right_stick=right_stick,
+                duration_ms=duration_ms,
+            )
+        )
+
+    if total_ms <= 0:
+        raise ControlOperationError(
+            "invalid_request",
+            "waypoints の合計 duration_ms は 1ms 以上にしてください",
+            status=400,
+        )
+    if total_ms > MAX_TRAJECTORY_TOTAL_MS:
+        raise ControlOperationError(
+            "invalid_request",
+            f"waypoints の合計時間（{total_ms}ms）が上限 {MAX_TRAJECTORY_TOTAL_MS}ms を超えています",
+            status=400,
+        )
+    rf = parse_frame_return(payload)
+    return InputTrajectoryRequest(
+        waypoints=tuple(waypoints),
+        interpolate=interpolate,
+        interval_ms=interval_ms,
+        allow_system_buttons=allow_sys,
+        return_frame=rf,
+    )
+
+
 class ControlWriteProvider(Protocol):
     """ControlServer がアプリ本体へコマンド制御・直接入力を委譲するための DI 契約（Tk 非依存）。"""
 
@@ -1055,5 +1224,9 @@ class ControlWriteProvider(Protocol):
     def input_actions(self, request: InputActionsRequest) -> dict[str, Any]: ...
 
     def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]: ...
+
+    def input_hold(self, request: InputHoldRequest) -> dict[str, Any]: ...
+
+    def input_trajectory(self, request: InputTrajectoryRequest) -> dict[str, Any]: ...
 
     def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]: ...

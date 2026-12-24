@@ -19,9 +19,12 @@ from pokecon.domain.control_protocol import (
     ControlOperationError,
     InputActionStep,
     InputActionsRequest,
+    InputHoldRequest,
     InputNeutralRequest,
     InputPostureRequest,
+    InputTrajectoryRequest,
     RunCommandRequest,
+    TrajectoryWaypoint,
 )
 from pokecon.domain.serial.sender import Sender
 from pokecon.domain.transport.base import Transport
@@ -669,4 +672,202 @@ def test_adapter_expect_change_waits_for_frame_seq_on_lag(
         assert transport.press_rows == 1
     finally:
         cam.cancel()
+        adapter.cancel_timers()
+
+
+def test_adapter_hold_refreshes_deadman_and_neutral_interrupts(tmp_path: Path) -> None:
+    transport = _FakeTransport(opened=True)
+    sender = Sender(False, if_print=False, transport=transport)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    try:
+        # 1) 通常保持（550ms -> 400ms 間隔のデッドマン自動更新が少なくとも 1 回走り、終了後に中立）
+        res = adapter.input_hold(
+            InputHoldRequest(
+                buttons=(Button.B,),
+                hat=None,
+                left_stick=(STICK_CENTER, 255),
+                right_stick=(STICK_CENTER, STICK_CENTER),
+                duration_ms=550,
+            )
+        )
+        assert res["status"] == "ok"
+        assert res["interrupted"] is False
+        assert res["deadman_refreshes"] >= 1
+        assert sender.snapshot()["btn"] == 0
+        assert sender.snapshot()["ly"] == STICK_CENTER
+
+        # 2) 長時間保持中に別スレッドから neutral で即時中断・同時実行は 409 busy
+        holder_result: dict[str, Any] = {}
+
+        def _run_hold() -> None:
+            holder_result.update(
+                adapter.input_hold(
+                    InputHoldRequest(
+                        buttons=(),
+                        hat=None,
+                        left_stick=(255, STICK_CENTER),
+                        right_stick=(STICK_CENTER, STICK_CENTER),
+                        duration_ms=5000,
+                    )
+                )
+            )
+
+        t = threading.Thread(target=_run_hold, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 1.0
+        while sender.snapshot()["lx"] != 255 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sender.snapshot()["lx"] == 255
+
+        # 進行中に別 hold を呼ぶと 409 busy
+        with pytest.raises(ControlOperationError) as exc_busy:
+            adapter.input_hold(
+                InputHoldRequest(
+                    buttons=(Button.A,),
+                    hat=None,
+                    left_stick=(STICK_CENTER, STICK_CENTER),
+                    right_stick=(STICK_CENTER, STICK_CENTER),
+                    duration_ms=200,
+                )
+            )
+        assert exc_busy.value.status == 409
+        assert exc_busy.value.code == "busy"
+
+        t_neu = time.monotonic()
+        neu = adapter.input_neutral(InputNeutralRequest(clear_all=False))
+        t.join(timeout=1.0)
+        elapsed_interrupt = time.monotonic() - t_neu
+        assert not t.is_alive()
+        assert elapsed_interrupt < 0.5
+        assert neu["interrupted_active"] is True
+        assert holder_result["status"] == "interrupted"
+        assert holder_result["interrupted"] is True
+        assert holder_result["held_ms"] < 2000.0
+        assert sender.snapshot()["lx"] == STICK_CENTER
+    finally:
+        adapter.cancel_timers()
+
+
+def test_adapter_trajectory_interpolate_and_neutral_interrupt(tmp_path: Path) -> None:
+    transport = _FakeTransport(opened=True)
+    sender = Sender(False, if_print=False, transport=transport)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    try:
+        # 1) 線形補間付き連続軌跡（終了後に中立復帰）
+        res = adapter.input_trajectory(
+            InputTrajectoryRequest(
+                waypoints=(
+                    TrajectoryWaypoint(left_stick=(128, 255), duration_ms=100),
+                    TrajectoryWaypoint(left_stick=(255, 128), duration_ms=100),
+                    TrajectoryWaypoint(left_stick=(128, 0), duration_ms=40),
+                ),
+                interpolate=True,
+                interval_ms=20,
+            )
+        )
+        assert res["status"] == "ok"
+        assert res["interrupted"] is False
+        assert res["waypoints_completed"] == 3
+        assert res["samples_sent"] >= 4
+        assert sender.snapshot()["lx"] == STICK_CENTER
+        assert sender.snapshot()["ly"] == STICK_CENTER
+
+        # 2) 長い軌跡の途中で neutral 即時中断
+        traj_result: dict[str, Any] = {}
+
+        def _run_traj() -> None:
+            traj_result.update(
+                adapter.input_trajectory(
+                    InputTrajectoryRequest(
+                        waypoints=(
+                            TrajectoryWaypoint(left_stick=(0, 128), duration_ms=3000),
+                            TrajectoryWaypoint(left_stick=(255, 128), duration_ms=3000),
+                        ),
+                        interpolate=True,
+                        interval_ms=20,
+                    )
+                )
+            )
+
+        t = threading.Thread(target=_run_traj, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 1.0
+        while sender.snapshot()["lx"] != 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sender.snapshot()["lx"] == 0
+
+        neu = adapter.input_neutral(InputNeutralRequest(clear_all=False))
+        t.join(timeout=1.0)
+        assert not t.is_alive()
+        assert neu["interrupted_active"] is True
+        assert traj_result["status"] == "interrupted"
+        assert traj_result["waypoints_completed"] == 0
+        assert sender.snapshot()["lx"] == STICK_CENTER
+    finally:
+        adapter.cancel_timers()
+
+
+def test_adapter_input_actions_expect_change_neutral_interrupts(tmp_path: Path) -> None:
+    # 画面が変化しないカメラ + 長め verify_settle_ms でも neutral で即中断できる
+    class _StaticCam:
+        def __init__(self) -> None:
+            self._buf = np.zeros((120, 160, 3), dtype=np.uint8)
+            self._seq = 1
+
+        def isOpened(self) -> bool:
+            return True
+
+        def readFrameWithSeq(self, copy: bool = False) -> tuple[np.ndarray, int]:
+            return (self._buf.copy() if copy else self._buf), self._seq
+
+        def frame_seq(self) -> int:
+            return self._seq
+
+    transport = _FakeTransport(opened=True)
+    sender = Sender(False, if_print=False, transport=transport)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    app.camera = _StaticCam()  # type: ignore[assignment]
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    try:
+        out: dict[str, Any] = {}
+
+        def _run_act() -> None:
+            out.update(
+                adapter.input_actions(
+                    InputActionsRequest(
+                        steps=(
+                            InputActionStep(
+                                buttons=(Button.A,),
+                                duration_ms=1500,
+                                expect_change=True,
+                                expect_retries=2,
+                                verify_settle_ms=1500,
+                            ),
+                        )
+                    )
+                )
+            )
+
+        t = threading.Thread(target=_run_act, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 1.0
+        while sender.snapshot()["btn"] == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert sender.snapshot()["btn"] == int(Button.A)
+
+        t0 = time.monotonic()
+        neu = adapter.input_neutral(InputNeutralRequest(clear_all=False))
+        t.join(timeout=1.0)
+        assert not t.is_alive()
+        assert time.monotonic() - t0 < 0.5
+        assert neu["interrupted_active"] is True
+        assert out["status"] == "interrupted"
+        assert out["interrupted"] is True
+        assert sender.snapshot()["btn"] == 0
+    finally:
         adapter.cancel_timers()

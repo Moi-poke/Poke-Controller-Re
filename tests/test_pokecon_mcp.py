@@ -13,8 +13,10 @@ import numpy as np
 from pokecon.domain.control_protocol import (
     ControlLogRing,
     InputActionsRequest,
+    InputHoldRequest,
     InputNeutralRequest,
     InputPostureRequest,
+    InputTrajectoryRequest,
     RunCommandRequest,
 )
 from pokecon.runtime.control_server import ControlServer
@@ -67,6 +69,8 @@ class _McpWriteProvider:
     def __init__(self) -> None:
         self.input_calls = 0
         self.posture_calls = 0
+        self.hold_calls = 0
+        self.trajectory_calls = 0
         self.neutral_calls = 0
 
     def run_command(self, request: RunCommandRequest) -> dict[str, Any]:
@@ -104,6 +108,32 @@ class _McpWriteProvider:
                 "rx": request.right_stick[0],
                 "ry": request.right_stick[1],
             },
+        }
+
+    def input_hold(self, request: InputHoldRequest) -> dict[str, Any]:
+        self.hold_calls += 1
+        return {
+            "status": "ok",
+            "interrupted": False,
+            "source": "ai_control",
+            "duration_ms": request.duration_ms,
+            "held_ms": 1.0,
+            "deadman_refreshes": 0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+    def input_trajectory(self, request: InputTrajectoryRequest) -> dict[str, Any]:
+        self.trajectory_calls += 1
+        return {
+            "status": "ok",
+            "interrupted": False,
+            "source": "ai_control",
+            "waypoints_total": len(request.waypoints),
+            "waypoints_completed": len(request.waypoints),
+            "samples_sent": len(request.waypoints),
+            "deadman_refreshes": 0,
+            "elapsed_ms": 2.0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
         }
 
     def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]:
@@ -273,6 +303,38 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
                     "id": 4,
                     "method": "tools/call",
                     "params": {
+                        "name": "pokecon_hold",
+                        "arguments": {
+                            "duration_ms": 300,
+                            "buttons": ["B"],
+                            "left_stick": "UP",
+                            "allow_input": True,
+                            "return_frame": True,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_input_trajectory",
+                        "arguments": {
+                            "waypoints": [
+                                {"left_stick": "UP", "duration_ms": 50},
+                                {"left_stick": "RIGHT", "duration_ms": 50},
+                            ],
+                            "interpolate": True,
+                            "interval_ms": 20,
+                            "allow_input": True,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {
                         "name": "pokecon_input_neutral",
                         "arguments": {},
                     },
@@ -280,13 +342,15 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
             ],
             enable_write=True,
         )
-        assert [r["id"] for r in resps] == [1, 2, 3, 4]
+        assert [r["id"] for r in resps] == [1, 2, 3, 4, 5, 6]
 
-        # --enable-write 時は 12 ツール公開
+        # --enable-write 時は 14 ツール公開
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 12
+        assert len(tool_names) == 14
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
+        assert "pokecon_hold" in tool_names
+        assert "pokecon_input_trajectory" in tool_names
         assert "pokecon_input_neutral" in tool_names
 
         # input_actions + return_frame -> MCP image ブロックが分離返却される
@@ -308,13 +372,29 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         assert pos_meta["posture"]["ly"] == 255
         assert pos_res["content"][1]["type"] == "image"
 
+        # pokecon_hold + return_frame
+        hold_res = resps[3]["result"]
+        assert hold_res["isError"] is False
+        assert len(hold_res["content"]) == 2
+        hold_meta = json.loads(hold_res["content"][0]["text"])
+        assert hold_meta["duration_ms"] == 300
+        assert hold_res["content"][1]["type"] == "image"
+
+        # pokecon_input_trajectory
+        traj_res = resps[4]["result"]
+        assert traj_res["isError"] is False
+        traj_meta = json.loads(traj_res["content"][0]["text"])
+        assert traj_meta["waypoints_completed"] == 2
+
         # input_neutral
-        neu_res = resps[3]["result"]
+        neu_res = resps[5]["result"]
         assert neu_res["isError"] is False
         assert json.loads(neu_res["content"][0]["text"])["status"] == "neutral"
 
         assert writer.input_calls == 1
         assert writer.posture_calls == 1
+        assert writer.hold_calls == 1
+        assert writer.trajectory_calls == 1
         assert writer.neutral_calls == 1
     finally:
         server.stop()

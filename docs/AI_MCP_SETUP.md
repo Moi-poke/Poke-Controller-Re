@@ -44,7 +44,7 @@ uv sync --frozen
 
 ### 1.3 MCP サーバ単体の動作チェック（本体未起動でも可）
 
-次のワンライナーで `initialize` と `tools/list` が返ることを確認する（`--enable-write` 指定時は 12 ツール、省略時は 7 ツールが返る）。
+次のワンライナーで `initialize` と `tools/list` が返ることを確認する（`--enable-write` 指定時は 14 ツール、省略時は 7 ツールが返る）。
 
 ```powershell
 $payload = @(
@@ -60,7 +60,7 @@ $payload | .\.venv\Scripts\python.exe .\tools\pokecon_mcp.py --enable-write
 
 利用中のクライアントに合わせて以下を設定する。
 
-- **リアルタイム操作＋コマンド制御を有効化**: 引数に `"--enable-write"` を含める（12 ツール公開）。
+- **リアルタイム操作＋コマンド制御を有効化**: 引数に `"--enable-write"` を含める（14 ツール公開）。
 - **読み取り専用（監視・画像取得のみ）**: `"--enable-write"` を外す（7 ツール公開）。
 - **複数プロファイル運用時**: `"--profile", "switch1"` を追加する（1 台のみ起動している場合は省略可）。
 
@@ -188,13 +188,15 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_vision_template` | `Template/` 画像照合スコア取得 | `profile?`, `template`, `threshold?`, `use_gray?`, `crop?` |
 | `pokecon_vision_hsv` | HSV 色範囲の画素割合判定 | `profile?`, `lower` (`[h,s,v]`), `upper` (`[h,s,v]`), `ratio?`, `crop?` |
 
-#### 直接リアルタイム操作・コマンド制御ツール（`--enable-write` 時 +5 本）
+#### 直接リアルタイム操作・コマンド制御ツール（`--enable-write` 時 +7 本）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
 | `pokecon_input_actions` | 単発・短い連続操作（最大 32 ステップ・合計 10 秒上限）。`expect_change: true` で保持中（解放前）＋`frame_seq` 待ち検証と自動リトライ | `actions`（`expect_change?`, `expect_retries?`, `verify_settle_ms?` 含む）, `allow_input: true`, `allow_system_buttons?`, `timeout_s?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
 | `pokecon_input_posture` | `ttl_ms`（50〜5000ms）デッドマン付き姿勢保持 | `ttl_ms`, `buttons?`, `hat?`, `left_stick?`, `right_stick?`, `allow_input: true`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
-| `pokecon_input_neutral` | `ai_control` の入力を即時中立・解放（`allow_input` 不要） | `all?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
+| `pokecon_hold` | 指定姿勢を最大 60 秒間サーバ側で保持（内部デッドマン自動更新）してから解放。別接続の `pokecon_input_neutral` で即時中断可 | `duration_ms` (`1..60000`), `buttons?`, `hat?`, `left_stick?`, `right_stick?`, `allow_input: true`, `allow_system_buttons?`, `timeout_s?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
+| `pokecon_input_trajectory` | ウェイポイント列（最大 128 件・合計最大 60 秒）をサーバ側で連続再生してから解放。`interpolate: true` で線形補間可、`neutral` で即時中断可 | `waypoints`, `interpolate?`, `interval_ms?` (`8..200`, 既定 `20`), `allow_input: true`, `allow_system_buttons?`, `timeout_s?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
+| `pokecon_input_neutral` | 進行中の時間付き入力を即時中断し、`ai_control` の入力を即時中立・解放（`allow_input` 不要） | `all?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
 | `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行 | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`) |
 | `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`) |
 
@@ -212,9 +214,9 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 1. **1 往復で「操作 → 結果確認」を完結させる**: `pokecon_input_actions` に `return_frame: true`（または `{"diff_crop": true, "max_width": 640}`）と `settle_ms: 150`〜`300` を付けると、操作後の画面（または変化領域のみ・`diff_bbox` / `diff_ratio` 付き）が MCP `image` ブロックで同時に返る。変化なしや画面面積 85% 超の場合は全体フレームへフォールバックし、`crop` とは同時指定できない。
 2. **検証付き入力（`expect_change`）で二重入力を防ぐ**: 各ステップに `expect_change: true`（`expect_retries` 既定 1・最大 3、`verify_settle_ms` 既定 350ms）を付けると、本体アダプタが**保持中（解放前）＋新フレーム世代（`frame_seq`）待ち**で変化を判定する。スティック傾けのように解放後に元へ戻る入力も検証でき、遅延フレーム時は 250ms の再確認を挟んでからバックオフ再送する（応答 `steps[{index, expect_change, attempts, changed}]`）。入力なしステップには指定不可で、再送の最悪時間も合計 10 秒上限へ算入される。
 3. **文字や細かい UI は `crop` / 高解像度で切り出す**: 全体確認は `max_width: 640` + `jpeg`、小さい文字や密集 UI は `max_width: 1280` や `[x1, y1, x2, y2]`・`diff_crop` で読み直す（検証判定自体は元フレームで実施）。
-4. **`timeout_s` と長押し運用**: `pokecon_input_actions` の `timeout_s` で操作毎の応答待ち秒数を指定できる（見積もられた必要時間より短くはならない）。ステップ 5 秒・合計 10 秒以内なら `duration_ms` で保持し、それ以上の長押しは `pokecon_input_posture`（`ttl_ms` 最大 5 秒）を期限前に再送して更新し、解放時に `pokecon_input_neutral` を呼ぶ。
+4. **長押し・連続軌跡・`timeout_s` 運用**: 5 秒超の長押し（最大 60 秒）は `pokecon_hold`（内部でデッドマン自動更新→終了後解放）を 1 コールで使い、スティックの連続回転などの軌跡操作は `pokecon_input_trajectory`（`interpolate: true` / `interval_ms` 既定 20ms）を使う。短時間の細かい手動更新が必要な場合のみ `pokecon_input_posture`（`ttl_ms` 最大 5 秒）を使う。`pokecon_input_actions` / `pokecon_hold` / `pokecon_input_trajectory` は `timeout_s` で応答待ち秒数を指定できる（見積り下限あり）。
 5. **フレーム出所メタ（`camera_opened` / `blank`）を確認する**: GET `/v1/frame` では `X-Camera-Opened` / `X-Frame-Blank` ヘッダが付く。プロセス版カメラは初フレーム前に黒画像を返すため、`blank: true` かつ `camera_opened: false` は未取得の黒、`camera_opened: true` での全面黒は無信号を疑う。
-6. **作業終了時や迷った時は `pokecon_input_neutral` を呼ぶ**: 押しっぱなしを確実に解除できる。
+6. **作業終了時・中断時は `pokecon_input_neutral` を呼ぶ**: 進行中の `actions`（`expect_change` 待機含む）/ `hold` / `trajectory` を即時中断し、押しっぱなしを確実に解除できる（応答 `interrupted_active: true`）。別の時間付き入力がすでに実行中のときは `409 busy` で拒否される。
 
 ### 実機検証画面の対応とスティック Y 軸表示（実機確認済み）
 

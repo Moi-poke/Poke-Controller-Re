@@ -28,13 +28,17 @@ from pokecon.domain.control_protocol import (
     DEFAULT_LOG_LIMIT,
     EXPECT_RECHECK_SETTLE_MS,
     EXPECT_RETRY_BACKOFF_MS,
+    HOLD_DEADMAN_REFRESH_MS,
+    HOLD_DEADMAN_TTL_MS,
     STICK_CENTER,
     ControlLogRing,
     ControlOperationError,
     InputActionStep,
     InputActionsRequest,
+    InputHoldRequest,
     InputNeutralRequest,
     InputPostureRequest,
+    InputTrajectoryRequest,
     RunCommandRequest,
     normalize_profile_key,
 )
@@ -128,6 +132,8 @@ class AppControlAdapter:
         self._input_lock = threading.Lock()
         self._deadman_timer: threading.Timer | None = None
         self._posture_gen: int = 0
+        self._active_op_gen: int = 0
+        self._active_abort: threading.Event | None = None
         self._ai_holding: bool = False
 
     def get_app_dir(self) -> str:
@@ -169,21 +175,27 @@ class AppControlAdapter:
             ) from None
 
     def cancel_timers(self) -> None:
-        """稼働中の上限時間・デッドマンタイマーを取り消し、AI 押下状態を安全に解放する。"""
+        """稼働中の上限時間・デッドマンタイマーおよび進行中入力を取り消し、AI 押下状態を安全に解放する。"""
         with self._timer_lock:
             timer = self._deadline_timer
             self._deadline_timer = None
             deadman = self._deadman_timer
             self._deadman_timer = None
             self._posture_gen += 1
+            active_abort = self._active_abort
+            self._active_abort = None
+            self._active_op_gen += 1
+        if active_abort is not None:
+            active_abort.set()
         if timer is not None:
             timer.cancel()
         if deadman is not None:
             deadman.cancel()
         try:
-            sender = self._get_sender_optional()
-            if sender is not None and self._ai_holding:
-                self._release_ai_owner(sender)
+            with self._input_lock:
+                sender = self._get_sender_optional()
+                if sender is not None and self._ai_holding:
+                    self._release_ai_owner(sender)
         except Exception:
             pass
 
@@ -706,6 +718,120 @@ class AppControlAdapter:
                 status=409,
             )
 
+    def _is_runner_busy(self) -> bool:
+        runner = getattr(self._app, "runner", None)
+        return runner is not None and bool(runner.is_busy())
+
+    def _begin_input_op(self) -> tuple[int, threading.Event]:
+        """排他的な時間付き直接入力操作（actions / hold / trajectory）を開始する。"""
+        with self._timer_lock:
+            if self._active_abort is not None and not self._active_abort.is_set():
+                raise ControlOperationError(
+                    "busy",
+                    "別の直接入力操作を実行中です（中断するには neutral を実行してください）",
+                    status=409,
+                )
+            prev_deadman = self._deadman_timer
+            self._deadman_timer = None
+            self._posture_gen += 1
+            self._active_op_gen += 1
+            gen = self._active_op_gen
+            abort = threading.Event()
+            self._active_abort = abort
+        if prev_deadman is not None:
+            prev_deadman.cancel()
+        return gen, abort
+
+    def _abort_active_op(self) -> tuple[bool, bool]:
+        """進行中の時間付き直接入力操作とデッドマンを即時中断する。
+
+        戻り値: (interrupted_active, deadman_cancelled)
+        """
+        with self._timer_lock:
+            deadman = self._deadman_timer
+            self._deadman_timer = None
+            self._posture_gen += 1
+            active = self._active_abort
+            self._active_abort = None
+            interrupted = active is not None and not active.is_set()
+            self._active_op_gen += 1
+        if active is not None:
+            active.set()
+        if deadman is not None:
+            deadman.cancel()
+        return interrupted, deadman is not None
+
+    def _is_current_op(self, gen: int) -> bool:
+        with self._timer_lock:
+            return gen == self._active_op_gen
+
+    def _arm_deadman_if_op(self, op_gen: int, ttl_ms: int) -> bool:
+        """op_gen がまだアクティブなときだけデッドマンを更新する（neutral 後の誤再武装防止）。"""
+        with self._timer_lock:
+            if op_gen != self._active_op_gen:
+                return False
+            prev = self._deadman_timer
+            self._posture_gen += 1
+            dgen = self._posture_gen
+            timer = threading.Timer(
+                ttl_ms / 1000.0, self._on_deadman_expired, args=(dgen,)
+            )
+            timer.daemon = True
+            self._deadman_timer = timer
+        if prev is not None:
+            prev.cancel()
+        timer.start()
+        return True
+
+    def _finish_input_op(self, op_gen: int, sender: Any) -> None:
+        """時間付き直接入力操作の終了時に、自分が現所有者であればデッドマン解除・解放を行う。"""
+        deadman: threading.Timer | None = None
+        with self._input_lock:
+            with self._timer_lock:
+                is_current = op_gen == self._active_op_gen
+                if is_current:
+                    self._active_abort = None
+                    deadman = self._deadman_timer
+                    self._deadman_timer = None
+                    self._posture_gen += 1
+            if is_current:
+                self._release_ai_owner(sender)
+        if deadman is not None:
+            deadman.cancel()
+
+    def _apply_if_current(
+        self,
+        sender: Any,
+        op_gen: int,
+        *,
+        buttons: tuple[Button, ...],
+        hat: Hat | None,
+        left_stick: tuple[int, int] | None,
+        right_stick: tuple[int, int] | None,
+        replace: bool = True,
+    ) -> bool:
+        """op_gen がアクティブな間だけ _input_lock を短時間保持して Sender へ反映する。"""
+        with self._input_lock:
+            if not self._is_current_op(op_gen):
+                return False
+            self._require_runner_idle()
+            self._apply_ai_posture(
+                sender,
+                buttons=buttons,
+                hat=hat,
+                left_stick=left_stick,
+                right_stick=right_stick,
+                replace=replace,
+            )
+            return True
+
+    def _release_if_current(self, sender: Any, op_gen: int) -> bool:
+        with self._input_lock:
+            if not self._is_current_op(op_gen):
+                return False
+            self._release_ai_owner(sender)
+            return True
+
     def _cancel_deadman(self) -> bool:
         with self._timer_lock:
             deadman = self._deadman_timer
@@ -874,7 +1000,16 @@ class AppControlAdapter:
                 pass
         return {}
 
-    def _execute_step_once(self, sender: Any, step: InputActionStep) -> None:
+    def _execute_step_once(
+        self,
+        sender: Any,
+        step: InputActionStep,
+        op_gen: int,
+        abort: threading.Event,
+    ) -> bool:
+        """ステップを 1 回実行する。中断時は False を返す（_input_lock は反映瞬間のみ保持）。"""
+        if abort.is_set():
+            return False
         has_input = (
             bool(step.buttons)
             or step.hat is not None
@@ -882,19 +1017,25 @@ class AppControlAdapter:
             or step.right_stick is not None
         )
         if has_input:
-            self._apply_ai_posture(
+            if not self._apply_if_current(
                 sender,
+                op_gen,
                 buttons=step.buttons,
                 hat=step.hat,
                 left_stick=step.left_stick,
                 right_stick=step.right_stick,
                 replace=True,
-            )
+            ):
+                return False
             if step.duration_ms > 0:
-                time.sleep(step.duration_ms / 1000.0)
-            self._release_ai_owner(sender)
+                if abort.wait(step.duration_ms / 1000.0):
+                    return False
+            if not self._release_if_current(sender, op_gen):
+                return False
         if step.wait_ms > 0:
-            time.sleep(step.wait_ms / 1000.0)
+            if abort.wait(step.wait_ms / 1000.0):
+                return False
+        return not abort.is_set()
 
     def _hold_and_check_change(
         self,
@@ -902,29 +1043,42 @@ class AppControlAdapter:
         step: InputActionStep,
         before_sig: Any,
         cur_seq: int | None,
-    ) -> tuple[bool, int | None, bool]:
-        """姿勢を適用して保持中（解放前）に画面変化を監視し、指定時間満了後に解放する。"""
-        self._apply_ai_posture(
+        op_gen: int,
+        abort: threading.Event,
+    ) -> tuple[bool, int | None, bool, bool]:
+        """姿勢を適用して保持中（解放前）に画面変化を監視し、指定時間満了後に解放する。
+
+        戻り値: (held_changed, latest_seq, saw_hold_new, interrupted)
+        """
+        if abort.is_set():
+            return False, cur_seq, False, True
+        if not self._apply_if_current(
             sender,
+            op_gen,
             buttons=step.buttons,
             hat=step.hat,
             left_stick=step.left_stick,
             right_stick=step.right_stick,
             replace=True,
-        )
+        ):
+            return False, cur_seq, False, True
         hold_s = step.duration_ms / 1000.0
         hold_deadline = time.monotonic() + hold_s
         held_changed = False
         saw_hold_new = False
+        interrupted = False
         try:
             if hold_s > 0.0:
                 held_changed, cur_seq, saw_hold_new = wait_for_signature_change(
-                    self, before_sig, cur_seq, hold_s
+                    self, before_sig, cur_seq, hold_s, abort_event=abort
                 )
-                remain = hold_deadline - time.monotonic()
-                if remain > 0.0:
-                    time.sleep(remain)
-            if not held_changed:
+                if abort.is_set():
+                    interrupted = True
+                else:
+                    remain = hold_deadline - time.monotonic()
+                    if remain > 0.0 and abort.wait(remain):
+                        interrupted = True
+            if not interrupted and not held_changed:
                 frame, _ts, seq = self.get_latest_frame_with_seq(copy=True)
                 if seq is not None and cur_seq is not None and seq != cur_seq:
                     saw_hold_new = True
@@ -933,30 +1087,41 @@ class AppControlAdapter:
                 if sig is not None and signature_changed(before_sig, sig):
                     held_changed = True
         finally:
-            self._release_ai_owner(sender)
-        return held_changed, cur_seq, saw_hold_new
+            if not interrupted and self._is_current_op(op_gen):
+                self._release_if_current(sender, op_gen)
+        return held_changed, cur_seq, saw_hold_new, interrupted
 
     def _execute_step_verified(
-        self, sender: Any, step: InputActionStep
-    ) -> tuple[int, bool | None]:
+        self,
+        sender: Any,
+        step: InputActionStep,
+        op_gen: int,
+        abort: threading.Event,
+    ) -> tuple[int, bool | None, bool]:
         """保持中検証（解放前）＋解放後検証＋frame_seq 待ちで expect_change ステップを実行する。"""
         base_frame, _ts, cur_seq = self.get_latest_frame_with_seq(copy=True)
         before_sig = frame_gray_small(base_frame)
         if before_sig is None:
-            self._execute_step_once(sender, step)
-            return 1, None
+            ok = self._execute_step_once(sender, step, op_gen, abort)
+            return 1, None, not ok
 
         attempts = 0
         changed = False
         while True:
+            if abort.is_set():
+                return attempts, None, True
             attempts += 1
-            held_changed, cur_seq, saw_hold_new = self._hold_and_check_change(
-                sender, step, before_sig, cur_seq
+            held_changed, cur_seq, saw_hold_new, interrupted = (
+                self._hold_and_check_change(
+                    sender, step, before_sig, cur_seq, op_gen, abort
+                )
             )
-            if step.wait_ms > 0:
-                time.sleep(step.wait_ms / 1000.0)
+            if interrupted:
+                return attempts, (True if held_changed else None), True
+            if step.wait_ms > 0 and abort.wait(step.wait_ms / 1000.0):
+                return attempts, (True if held_changed else None), True
             if held_changed:
-                return attempts, True
+                return attempts, True, False
 
             changed, cur_seq, saw_post_new = wait_for_signature_change(
                 self,
@@ -964,9 +1129,12 @@ class AppControlAdapter:
                 cur_seq,
                 step.verify_settle_ms / 1000.0,
                 check_immediate=True,
+                abort_event=abort,
             )
+            if abort.is_set():
+                return attempts, (True if changed else None), True
             if changed:
-                return attempts, True
+                return attempts, True, False
 
             saw_any_new = saw_hold_new or saw_post_new
             if attempts <= step.expect_retries or (
@@ -978,61 +1146,75 @@ class AppControlAdapter:
                     cur_seq,
                     EXPECT_RECHECK_SETTLE_MS / 1000.0,
                     check_immediate=True,
+                    abort_event=abort,
                 )
+                if abort.is_set():
+                    return attempts, (True if changed else None), True
                 if changed:
-                    return attempts, True
+                    return attempts, True, False
 
             if attempts > step.expect_retries:
-                return attempts, False
+                return attempts, False, False
 
-            time.sleep(EXPECT_RETRY_BACKOFF_MS * attempts / 1000.0)
+            if abort.wait(EXPECT_RETRY_BACKOFF_MS * attempts / 1000.0):
+                return attempts, None, True
             fresh_frame, _ts, fresh_seq = self.get_latest_frame_with_seq(copy=True)
             fresh_sig = frame_gray_small(fresh_frame)
             if fresh_sig is not None and signature_changed(before_sig, fresh_sig):
-                return attempts, True
+                return attempts, True, False
             if fresh_seq is not None:
                 cur_seq = fresh_seq
 
     def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
         self._require_runner_idle()
         sender = self._require_connected_sender()
-        self._cancel_deadman()
+        op_gen, abort = self._begin_input_op()
         t0 = time.monotonic()
         executed = 0
+        interrupted = False
         has_verify = any(step.expect_change for step in request.steps)
         step_results: list[dict[str, Any]] = []
-        with self._input_lock:
-            self._require_runner_idle()
-            try:
-                for idx, step in enumerate(request.steps):
-                    if step.expect_change:
-                        attempts, changed = self._execute_step_verified(sender, step)
+        try:
+            for idx, step in enumerate(request.steps):
+                if abort.is_set():
+                    interrupted = True
+                    break
+                if step.expect_change:
+                    attempts, changed, step_interrupted = self._execute_step_verified(
+                        sender, step, op_gen, abort
+                    )
+                    step_results.append(
+                        {
+                            "index": idx,
+                            "expect_change": True,
+                            "attempts": attempts,
+                            "changed": changed,
+                        }
+                    )
+                    if step_interrupted:
+                        interrupted = True
+                        break
+                else:
+                    if not self._execute_step_once(sender, step, op_gen, abort):
+                        interrupted = True
+                        break
+                    if has_verify:
                         step_results.append(
                             {
                                 "index": idx,
-                                "expect_change": True,
-                                "attempts": attempts,
-                                "changed": changed,
+                                "expect_change": False,
+                                "attempts": 1,
+                                "changed": None,
                             }
                         )
-                    else:
-                        self._execute_step_once(sender, step)
-                        if has_verify:
-                            step_results.append(
-                                {
-                                    "index": idx,
-                                    "expect_change": False,
-                                    "attempts": 1,
-                                    "changed": None,
-                                }
-                            )
-                    executed += 1
-            finally:
-                self._release_ai_owner(sender)
+                executed += 1
+        finally:
+            self._finish_input_op(op_gen, sender)
 
         elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
         result: dict[str, Any] = {
-            "status": "ok",
+            "status": "interrupted" if interrupted else "ok",
+            "interrupted": interrupted,
             "source": AI_CONTROL_SOURCE,
             "steps_executed": executed,
             "elapsed_ms": elapsed_ms,
@@ -1045,6 +1227,7 @@ class AppControlAdapter:
     def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]:
         self._require_runner_idle()
         sender = self._require_connected_sender()
+        self._abort_active_op()
         with self._input_lock:
             self._require_runner_idle()
             try:
@@ -1090,8 +1273,217 @@ class AppControlAdapter:
             "posture": self._sender_snapshot(sender),
         }
 
+    def input_hold(self, request: InputHoldRequest) -> dict[str, Any]:
+        """指定姿勢を最大 60 秒保持し、内部でデッドマンを自動更新してから解放する。"""
+        self._require_runner_idle()
+        sender = self._require_connected_sender()
+        op_gen, abort = self._begin_input_op()
+        t0 = time.monotonic()
+        deadline = t0 + request.duration_ms / 1000.0
+        refresh_s = HOLD_DEADMAN_REFRESH_MS / 1000.0
+        refreshes = 0
+        interrupted = False
+        try:
+            is_neutral = (
+                not request.buttons
+                and (request.hat is None or request.hat == Hat.CENTER)
+                and request.left_stick == (STICK_CENTER, STICK_CENTER)
+                and request.right_stick == (STICK_CENTER, STICK_CENTER)
+            )
+            if not is_neutral:
+                if not self._apply_if_current(
+                    sender,
+                    op_gen,
+                    buttons=request.buttons,
+                    hat=request.hat,
+                    left_stick=request.left_stick,
+                    right_stick=request.right_stick,
+                    replace=True,
+                ):
+                    interrupted = True
+                elif not self._arm_deadman_if_op(op_gen, HOLD_DEADMAN_TTL_MS):
+                    interrupted = True
+            while not interrupted:
+                remain = deadline - time.monotonic()
+                if remain <= 0.0:
+                    break
+                if abort.wait(min(remain, refresh_s)):
+                    interrupted = True
+                    break
+                if self._is_runner_busy():
+                    raise ControlOperationError(
+                        "busy",
+                        "コマンド実行が開始されたため長時間保持を中断しました",
+                        status=409,
+                    )
+                if not is_neutral and time.monotonic() < deadline:
+                    if not self._arm_deadman_if_op(op_gen, HOLD_DEADMAN_TTL_MS):
+                        interrupted = True
+                        break
+                    refreshes += 1
+        finally:
+            self._finish_input_op(op_gen, sender)
+
+        held_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        return {
+            "status": "interrupted" if interrupted else "ok",
+            "interrupted": interrupted,
+            "source": AI_CONTROL_SOURCE,
+            "duration_ms": request.duration_ms,
+            "held_ms": held_ms,
+            "deadman_refreshes": refreshes,
+            "posture": self._sender_snapshot(sender),
+        }
+
+    def input_trajectory(self, request: InputTrajectoryRequest) -> dict[str, Any]:
+        """ウェイポイント列をサーバ側で連続再生し（任意線形補間・デッドマン更新付き）、終了後に解放する。"""
+        self._require_runner_idle()
+        sender = self._require_connected_sender()
+        op_gen, abort = self._begin_input_op()
+        t0 = time.monotonic()
+        interval_s = request.interval_ms / 1000.0
+        refresh_s = HOLD_DEADMAN_REFRESH_MS / 1000.0
+        next_refresh = t0 + refresh_s
+        refreshes = 0
+        samples_sent = 0
+        completed = 0
+        interrupted = False
+        last_sent: (
+            tuple[tuple[Button, ...], Hat | None, tuple[int, int], tuple[int, int]]
+            | None
+        ) = None
+        try:
+            if not self._arm_deadman_if_op(op_gen, HOLD_DEADMAN_TTL_MS):
+                interrupted = True
+            for idx, wp in enumerate(request.waypoints):
+                if interrupted or abort.is_set():
+                    interrupted = True
+                    break
+                if self._is_runner_busy():
+                    raise ControlOperationError(
+                        "busy",
+                        "コマンド実行が開始されたため連続軌跡を中断しました",
+                        status=409,
+                    )
+                cur_state = (wp.buttons, wp.hat, wp.left_stick, wp.right_stick)
+                if cur_state != last_sent:
+                    if not self._apply_if_current(
+                        sender,
+                        op_gen,
+                        buttons=wp.buttons,
+                        hat=wp.hat,
+                        left_stick=wp.left_stick,
+                        right_stick=wp.right_stick,
+                        replace=True,
+                    ):
+                        interrupted = True
+                        break
+                    last_sent = cur_state
+                    samples_sent += 1
+                if wp.duration_ms <= 0:
+                    completed += 1
+                    continue
+
+                seg_start = time.monotonic()
+                seg_dur_s = wp.duration_ms / 1000.0
+                seg_end = seg_start + seg_dur_s
+                next_wp = (
+                    request.waypoints[idx + 1]
+                    if request.interpolate and idx + 1 < len(request.waypoints)
+                    else None
+                )
+                while True:
+                    now = time.monotonic()
+                    remain = seg_end - now
+                    if remain <= 0.0:
+                        break
+                    tick = min(remain, interval_s)
+                    if next_refresh - now > 0:
+                        tick = min(tick, next_refresh - now)
+                    if abort.wait(max(0.0, tick)):
+                        interrupted = True
+                        break
+                    if self._is_runner_busy():
+                        raise ControlOperationError(
+                            "busy",
+                            "コマンド実行が開始されたため連続軌跡を中断しました",
+                            status=409,
+                        )
+                    now = time.monotonic()
+                    if now >= next_refresh:
+                        if not self._arm_deadman_if_op(op_gen, HOLD_DEADMAN_TTL_MS):
+                            interrupted = True
+                            break
+                        refreshes += 1
+                        next_refresh = now + refresh_s
+                    if next_wp is not None:
+                        alpha = min(1.0, max(0.0, (now - seg_start) / seg_dur_s))
+                        ls = (
+                            int(
+                                round(
+                                    wp.left_stick[0]
+                                    + (next_wp.left_stick[0] - wp.left_stick[0]) * alpha
+                                )
+                            ),
+                            int(
+                                round(
+                                    wp.left_stick[1]
+                                    + (next_wp.left_stick[1] - wp.left_stick[1]) * alpha
+                                )
+                            ),
+                        )
+                        rs = (
+                            int(
+                                round(
+                                    wp.right_stick[0]
+                                    + (next_wp.right_stick[0] - wp.right_stick[0])
+                                    * alpha
+                                )
+                            ),
+                            int(
+                                round(
+                                    wp.right_stick[1]
+                                    + (next_wp.right_stick[1] - wp.right_stick[1])
+                                    * alpha
+                                )
+                            ),
+                        )
+                        interp_state = (wp.buttons, wp.hat, ls, rs)
+                        if interp_state != last_sent:
+                            if not self._apply_if_current(
+                                sender,
+                                op_gen,
+                                buttons=wp.buttons,
+                                hat=wp.hat,
+                                left_stick=ls,
+                                right_stick=rs,
+                                replace=True,
+                            ):
+                                interrupted = True
+                                break
+                            last_sent = interp_state
+                            samples_sent += 1
+                if interrupted:
+                    break
+                completed += 1
+        finally:
+            self._finish_input_op(op_gen, sender)
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        return {
+            "status": "interrupted" if interrupted else "ok",
+            "interrupted": interrupted,
+            "source": AI_CONTROL_SOURCE,
+            "waypoints_total": len(request.waypoints),
+            "waypoints_completed": completed,
+            "samples_sent": samples_sent,
+            "deadman_refreshes": refreshes,
+            "elapsed_ms": elapsed_ms,
+            "posture": self._sender_snapshot(sender),
+        }
+
     def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]:
-        deadman_cancelled = self._cancel_deadman()
+        interrupted_active, deadman_cancelled = self._abort_active_op()
         sender = self._get_sender_optional()
         if sender is None:
             self._ai_holding = False
@@ -1101,6 +1493,7 @@ class AppControlAdapter:
                 "scope": "all" if request.clear_all else AI_CONTROL_SOURCE,
                 "was_holding": False,
                 "deadman_cancelled": deadman_cancelled,
+                "interrupted_active": interrupted_active,
                 "posture": {},
             }
         with self._input_lock:
@@ -1111,5 +1504,6 @@ class AppControlAdapter:
             "scope": "all" if request.clear_all else AI_CONTROL_SOURCE,
             "was_holding": was_holding,
             "deadman_cancelled": deadman_cancelled,
+            "interrupted_active": interrupted_active,
             "posture": self._sender_snapshot(sender),
         }

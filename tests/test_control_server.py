@@ -16,14 +16,18 @@ from pokecon.domain.control_protocol import (
     ControlLogRing,
     ControlOperationError,
     InputActionsRequest,
+    InputHoldRequest,
     InputNeutralRequest,
     InputPostureRequest,
+    InputTrajectoryRequest,
     RunCommandRequest,
 )
 from pokecon.runtime.control_client import (
     ControlApiError,
     ControlClient,
     estimate_input_actions_timeout_s,
+    estimate_input_hold_timeout_s,
+    estimate_input_trajectory_timeout_s,
 )
 from pokecon.runtime.control_server import ControlServer
 
@@ -205,6 +209,8 @@ class _FakeWriteProvider:
         self.actions: list[str] = []
         self.input_action_reqs: list[InputActionsRequest] = []
         self.posture_reqs: list[InputPostureRequest] = []
+        self.hold_reqs: list[InputHoldRequest] = []
+        self.trajectory_reqs: list[InputTrajectoryRequest] = []
         self.neutral_reqs: list[InputNeutralRequest] = []
         self.busy = False
         self.require_input = False
@@ -258,6 +264,32 @@ class _FakeWriteProvider:
             },
         }
 
+    def input_hold(self, request: InputHoldRequest) -> dict[str, Any]:
+        self.hold_reqs.append(request)
+        return {
+            "status": "ok",
+            "interrupted": False,
+            "source": "ai_control",
+            "duration_ms": request.duration_ms,
+            "held_ms": 1.0,
+            "deadman_refreshes": 0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+    def input_trajectory(self, request: InputTrajectoryRequest) -> dict[str, Any]:
+        self.trajectory_reqs.append(request)
+        return {
+            "status": "ok",
+            "interrupted": False,
+            "source": "ai_control",
+            "waypoints_total": len(request.waypoints),
+            "waypoints_completed": len(request.waypoints),
+            "samples_sent": len(request.waypoints),
+            "deadman_refreshes": 0,
+            "elapsed_ms": 2.0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
     def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]:
         self.neutral_reqs.append(request)
         return {
@@ -297,6 +329,18 @@ def test_control_server_readonly_rejects_write_endpoints(tmp_path: Path) -> None
             client.input_posture(ttl_ms=200, allow_input=True, buttons=["A"])
         assert exc_pos.value.status == 403
         assert exc_pos.value.code == "mode_readonly"
+
+        with pytest.raises(ControlApiError) as exc_hold:
+            client.input_hold(duration_ms=500, allow_input=True, buttons=["B"])
+        assert exc_hold.value.status == 403
+        assert exc_hold.value.code == "mode_readonly"
+
+        with pytest.raises(ControlApiError) as exc_traj:
+            client.input_trajectory(
+                [{"left_stick": "UP", "duration_ms": 100}], allow_input=True
+            )
+        assert exc_traj.value.status == 403
+        assert exc_traj.value.code == "mode_readonly"
 
         with pytest.raises(ControlApiError) as exc_neu:
             client.input_neutral()
@@ -794,5 +838,62 @@ def test_return_frame_diff_crop_copies_baseline_against_inplace_update(
         )
         assert res["frame"]["diff_crop"] is True
         assert res["frame"]["diff_bbox"] == [36, 16, 124, 104]
+    finally:
+        server.stop()
+
+
+def test_control_server_hold_trajectory_and_timeout_estimates(tmp_path: Path) -> None:
+    assert estimate_input_hold_timeout_s(
+        12000, return_frame_settle_ms=200
+    ) == pytest.approx(17.2)
+    assert estimate_input_trajectory_timeout_s(
+        [{"duration_ms": 400}, {"duration_ms": 600}], return_frame_settle_ms=100
+    ) == pytest.approx(6.1)
+
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=_block_frame())
+    writer = _FakeWriteProvider()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="hold_traj", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        with ControlClient.from_record(rec) as client:
+            res_h = client.input_hold(
+                duration_ms=1200,
+                allow_input=True,
+                buttons=["B"],
+                left_stick="UP",
+                return_frame=True,
+            )
+            assert res_h["status"] == "ok"
+            assert res_h["duration_ms"] == 1200
+            assert res_h["frame"]["mime_type"] == "image/jpeg"
+            assert len(writer.hold_reqs) == 1
+            assert writer.hold_reqs[0].left_stick == (128, 255)
+
+            res_t = client.input_trajectory(
+                [
+                    {"left_stick": "UP", "duration_ms": 100},
+                    {"left_stick": "RIGHT", "duration_ms": 100},
+                    {"left_stick": "DOWN", "duration_ms": 100},
+                ],
+                allow_input=True,
+                interpolate=True,
+                interval_ms=16,
+                return_frame=True,
+            )
+            assert res_t["status"] == "ok"
+            assert res_t["waypoints_completed"] == 3
+            assert res_t["frame"]["mime_type"] == "image/jpeg"
+            assert len(writer.trajectory_reqs) == 1
+            assert writer.trajectory_reqs[0].interpolate is True
+            assert writer.trajectory_reqs[0].interval_ms == 16
+
+            # HOME ボタンは allow_system_buttons 無しで 403 forbidden_button
+            with pytest.raises(ControlApiError) as exc_sys:
+                client.input_hold(duration_ms=300, allow_input=True, buttons=["HOME"])
+            assert exc_sys.value.status == 403
+            assert exc_sys.value.code == "forbidden_button"
     finally:
         server.stop()

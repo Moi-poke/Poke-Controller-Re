@@ -69,6 +69,39 @@ def estimate_input_actions_timeout_s(
     return total_ms / 1000.0 + _INPUT_TIMEOUT_MARGIN_S
 
 
+def _extract_rf_settle_ms(return_frame: bool | dict[str, Any], settle_ms: int) -> int:
+    rf_settle = int(settle_ms) if settle_ms > 0 else 0
+    if isinstance(return_frame, dict):
+        raw_rf_settle = return_frame.get("settle_ms", 0)
+        if isinstance(raw_rf_settle, int) and not isinstance(raw_rf_settle, bool):
+            rf_settle += raw_rf_settle
+    return rf_settle
+
+
+def estimate_input_hold_timeout_s(
+    duration_ms: int,
+    *,
+    settle_ms: int = 0,
+    return_frame_settle_ms: int = 0,
+) -> float:
+    """input_hold の実行時間＋余裕から必要タイムアウト秒数を見積もる。"""
+    total_ms = int(duration_ms) + int(settle_ms) + int(return_frame_settle_ms)
+    return total_ms / 1000.0 + _INPUT_TIMEOUT_MARGIN_S
+
+
+def estimate_input_trajectory_timeout_s(
+    waypoints: list[dict[str, Any]],
+    *,
+    settle_ms: int = 0,
+    return_frame_settle_ms: int = 0,
+) -> float:
+    """input_trajectory の合計区間時間＋余裕から必要タイムアウト秒数を見積もる。"""
+    total_ms = int(settle_ms) + int(return_frame_settle_ms)
+    for wp in waypoints:
+        total_ms += _action_int(wp, "duration_ms", 0)
+    return total_ms / 1000.0 + _INPUT_TIMEOUT_MARGIN_S
+
+
 class ControlApiError(RuntimeError):
     """Control API 呼び出しの失敗（HTTP エラー・通信失敗・JSON 不正）。"""
 
@@ -451,6 +484,88 @@ class ControlClient:
             if settle_ms > 0:
                 payload["settle_ms"] = int(settle_ms)
         return dict(self._request_json("POST", "/v1/input/posture", payload=payload))
+
+    def input_hold(
+        self,
+        *,
+        duration_ms: int,
+        allow_input: bool,
+        buttons: list[str] | None = None,
+        hat: str | int | None = None,
+        left_stick: Any = None,
+        right_stick: Any = None,
+        allow_system_buttons: bool = False,
+        return_frame: bool | dict[str, Any] = False,
+        settle_ms: int = 0,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "duration_ms": int(duration_ms),
+            "allow_input": bool(allow_input),
+            "allow_system_buttons": bool(allow_system_buttons),
+        }
+        if buttons is not None:
+            payload["buttons"] = buttons
+        if hat is not None:
+            payload["hat"] = hat
+        if left_stick is not None:
+            payload["left_stick"] = left_stick
+        if right_stick is not None:
+            payload["right_stick"] = right_stick
+        rf_settle_ms = 0
+        if return_frame:
+            payload["return_frame"] = return_frame
+            if settle_ms > 0:
+                payload["settle_ms"] = int(settle_ms)
+            rf_settle_ms = _extract_rf_settle_ms(return_frame, settle_ms)
+        needed = estimate_input_hold_timeout_s(
+            duration_ms, return_frame_settle_ms=rf_settle_ms
+        )
+        effective = max(self.timeout, needed)
+        if timeout_s is not None and timeout_s > 0:
+            effective = max(effective, float(timeout_s))
+        return dict(
+            self._request_json(
+                "POST", "/v1/input/hold", payload=payload, timeout=effective
+            )
+        )
+
+    def input_trajectory(
+        self,
+        waypoints: list[dict[str, Any]],
+        *,
+        allow_input: bool,
+        interpolate: bool = False,
+        interval_ms: int = 20,
+        allow_system_buttons: bool = False,
+        return_frame: bool | dict[str, Any] = False,
+        settle_ms: int = 0,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "waypoints": waypoints,
+            "allow_input": bool(allow_input),
+            "interpolate": bool(interpolate),
+            "interval_ms": int(interval_ms),
+            "allow_system_buttons": bool(allow_system_buttons),
+        }
+        rf_settle_ms = 0
+        if return_frame:
+            payload["return_frame"] = return_frame
+            if settle_ms > 0:
+                payload["settle_ms"] = int(settle_ms)
+            rf_settle_ms = _extract_rf_settle_ms(return_frame, settle_ms)
+        needed = estimate_input_trajectory_timeout_s(
+            waypoints, return_frame_settle_ms=rf_settle_ms
+        )
+        effective = max(self.timeout, needed)
+        if timeout_s is not None and timeout_s > 0:
+            effective = max(effective, float(timeout_s))
+        return dict(
+            self._request_json(
+                "POST", "/v1/input/trajectory", payload=payload, timeout=effective
+            )
+        )
 
     def input_neutral(
         self,

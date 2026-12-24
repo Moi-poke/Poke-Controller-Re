@@ -276,6 +276,85 @@ def _write_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_hold",
+            "description": "指定姿勢を最大 60 秒間サーバ側で保持し、内部でデッドマンを自動更新してから解放する。別接続の pokecon_input_neutral で即時中断できる。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "duration_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 60000,
+                        "description": "保持時間ミリ秒（1〜60000）",
+                    },
+                    "buttons": {"type": "array", "items": {"type": "string"}},
+                    "hat": {"type": ["string", "integer", "null"]},
+                    "left_stick": {
+                        "description": "方向名 / {x,y} / {angle,mag} / null"
+                    },
+                    "right_stick": {
+                        "description": "方向名 / {x,y} / {angle,mag} / null"
+                    },
+                    "allow_input": {
+                        "type": "boolean",
+                        "description": "必須: true で実行を許可",
+                    },
+                    "allow_system_buttons": {"type": "boolean", "default": False},
+                    "timeout_s": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "この操作の応答待ちタイムアウト秒（見積もられた必要時間より短くはならない）",
+                    },
+                    **_RETURN_FRAME_PROPS,
+                },
+                "required": ["duration_ms", "allow_input"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_input_trajectory",
+            "description": "ウェイポイント列（方向/座標/ボタン＋区間時間）をサーバ側で連続再生してから解放する（合計最大 60 秒）。interpolate=true でスティック座標を線形補間でき、別接続の pokecon_input_neutral で即時中断できる。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "waypoints": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 128,
+                        "items": {"type": "object"},
+                        "description": "[{buttons/press, hat, left_stick, right_stick, duration_ms}]",
+                    },
+                    "interpolate": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "true で隣接ウェイポイント間のスティック座標を線形補間する",
+                    },
+                    "interval_ms": {
+                        "type": "integer",
+                        "minimum": 8,
+                        "maximum": 200,
+                        "default": 20,
+                        "description": "更新周期ミリ秒（8〜200、既定: 20）",
+                    },
+                    "allow_input": {
+                        "type": "boolean",
+                        "description": "必須: true で実行を許可",
+                    },
+                    "allow_system_buttons": {"type": "boolean", "default": False},
+                    "timeout_s": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "この操作の応答待ちタイムアウト秒（見積もられた必要時間より短くはならない）",
+                    },
+                    **_RETURN_FRAME_PROPS,
+                },
+                "required": ["waypoints", "allow_input"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pokecon_input_neutral",
             "description": "AI が保持している入力を即時中立・解放する。",
             "inputSchema": {
@@ -417,6 +496,8 @@ class PokeConMcpServer:
         write_names = {
             "pokecon_input_actions",
             "pokecon_input_posture",
+            "pokecon_hold",
+            "pokecon_input_trajectory",
             "pokecon_input_neutral",
             "pokecon_run_command",
             "pokecon_control_command",
@@ -587,6 +668,46 @@ class PokeConMcpServer:
                 settle_ms=int(args.get("settle_ms", 0)),
             )
             return _extract_inline_image_result(res_p)
+        if name == "pokecon_hold":
+            raw_timeout_s = args.get("timeout_s")
+            timeout_s = (
+                float(raw_timeout_s)
+                if isinstance(raw_timeout_s, (int, float))
+                and not isinstance(raw_timeout_s, bool)
+                else None
+            )
+            res_hold = client.input_hold(
+                duration_ms=int(args["duration_ms"]),
+                allow_input=bool(args.get("allow_input", False)),
+                buttons=args.get("buttons"),
+                hat=args.get("hat"),
+                left_stick=args.get("left_stick"),
+                right_stick=args.get("right_stick"),
+                allow_system_buttons=bool(args.get("allow_system_buttons", False)),
+                return_frame=args.get("return_frame", False),
+                settle_ms=int(args.get("settle_ms", 0)),
+                timeout_s=timeout_s,
+            )
+            return _extract_inline_image_result(res_hold)
+        if name == "pokecon_input_trajectory":
+            raw_timeout_s = args.get("timeout_s")
+            timeout_s = (
+                float(raw_timeout_s)
+                if isinstance(raw_timeout_s, (int, float))
+                and not isinstance(raw_timeout_s, bool)
+                else None
+            )
+            res_traj = client.input_trajectory(
+                list(args["waypoints"]),
+                allow_input=bool(args.get("allow_input", False)),
+                interpolate=bool(args.get("interpolate", False)),
+                interval_ms=int(args.get("interval_ms", 20)),
+                allow_system_buttons=bool(args.get("allow_system_buttons", False)),
+                return_frame=args.get("return_frame", False),
+                settle_ms=int(args.get("settle_ms", 0)),
+                timeout_s=timeout_s,
+            )
+            return _extract_inline_image_result(res_traj)
         if name == "pokecon_input_neutral":
             res_n = client.input_neutral(
                 clear_all=bool(args.get("all", False)),

@@ -128,24 +128,26 @@ Phase 2 では副作用ゼロ（読み取り専用）のローカル制御口を
 ### 3.1 オプトイン境界と安全ガード
 
 - `--control-api`（`mode: "readonly"`）は従来どおり読み取り専用を維持し、すべての書き込み・入力エンドポイントは `403 mode_readonly` で拒否する。
-- `--control-api-write`（`mode: "readwrite"`）を指定した場合のみ、以下の 5 本を開放する。
-- **所有者分離と調停統合**: 直接入力はすべて `Sender` へ `source="ai_control"` として投入し、`arbitration`（`human` モード時は `409 arbitration_rejected`）および live/legacy 送信経路と共存する。コマンド実行中は `409 busy`、未接続時は `409 not_connected` で拒否する。
-- **同意・時間上限・デッドマン**: `commands/run`・`input/actions`・`input/posture` は `allow_input: true` 必須。`HOME` / `CAPTURE` は `allow_system_buttons: true` 無しで `403 forbidden_button`。`input/posture` は `ttl_ms`（50〜5000ms）必須で、更新途絶時に自動解放する。`input/actions` は合計 10 秒上限＋`finally` で必ず解放する。
+- `--control-api-write`（`mode: "readwrite"`）を指定した場合のみ、以下の 7 本を開放する。
+- **所有者分離と調停統合**: 直接入力はすべて `Sender` へ `source="ai_control"` として投入し、`arbitration`（`human` モード時は `409 arbitration_rejected`）および live/legacy 送信経路と共存する。コマンド実行中や別の時間付き直接入力（`actions` / `hold` / `trajectory`）の実行中は `409 busy`、未接続時は `409 not_connected` で拒否する。
+- **同意・時間上限・デッドマン・即時中断**: `commands/run`・`input/actions`・`input/posture`・`input/hold`・`input/trajectory` は `allow_input: true` 必須。`HOME` / `CAPTURE` は `allow_system_buttons: true` 無しで `403 forbidden_button`。`input/posture` は `ttl_ms`（50〜5000ms）必須で、更新途絶時に自動解放する。`input/hold` / `input/trajectory` は最大 60 秒で、内部デッドマン（1500ms）を 400ms 間隔で自動更新し、`finally` で必ず解放する。`AppControlAdapter` は `_input_lock` を `Sender` 反映・解放の瞬間のみ保持し、待機は `_active_abort`（`threading.Event`）＋世代カウンタ（`_active_op_gen`）で管理するため、どの入力中（`expect_change` 検証待機含む）でも `POST /v1/input/neutral` で即座に中断・解放できる。
 - **GUI スレッド委譲**: コマンド実行・停止・リロードは `UiInbox.post`＋タイムアウト付き `Future`（5 秒上限）で GUI スレッドへ委譲し、HTTP サーバスレッドから Tk を直接触らない。
 
 ### 3.2 追加エンドポイント・CLI
 
 | エンドポイント | CLI 例（`uv run --frozen python tools/pokecon_ctl.py ...`） | 動作・エラー契約 |
 |---|---|---|
-| `POST /v1/input/actions` | `input --press A,B --left-stick UP --duration-ms 80 --allow-input [--return-frame --out .tmp/f.jpg] --json` | 短い操作列（最大 32 件・合計 10 秒上限）を本体側で高精度実行し、終了後に `ai_control` を解放。`return_frame` 指定時は直後のフレームを 1 往復で同時返却。 |
+| `POST /v1/input/actions` | `input --press A,B --left-stick UP --duration-ms 80 --allow-input [--return-frame --out .tmp/f.jpg] --json` | 短い操作列（最大 32 件・合計 10 秒上限）を本体側で高精度実行し、終了後に `ai_control` を解放。`neutral` で即時中断可（`status: "interrupted"`）。`return_frame` 指定時は直後のフレームを 1 往復で同時返却。 |
 | `POST /v1/input/posture` | `posture --ttl-ms 300 --buttons ZL --left-stick 90:1.0 --allow-input [--return-frame] --json` | デッドマンタイマー付きで姿勢保持（省略項目は中立）。更新が途絶えると自動解放。 |
-| `POST /v1/input/neutral` | `neutral [--all] [--return-frame] --json` | `ai_control`（`--all` で全所有者）を即時中立化（`allow_input` 不要）。 |
+| `POST /v1/input/hold` | `hold --duration-ms 12000 --buttons B --left-stick UP --allow-input [--return-frame] --json` | 指定姿勢を最大 60 秒保持（内部デッドマン自動更新）してから解放。途中 `neutral` で即時中断可。クライアント切断時は上限時間到達または `neutral` で解放。 |
+| `POST /v1/input/trajectory` | `trajectory --waypoints-json '[...]' [--interpolate --interval-ms 20] --allow-input [--return-frame] --json` | ウェイポイント列（最大 128 件・合計最大 60 秒）を連続再生（任意線形補間・更新周期 8〜200ms、既定 20ms）してから解放。途中 `neutral` で即時中断可。 |
+| `POST /v1/input/neutral` | `neutral [--all] [--return-frame] --json` | 進行中の時間付き入力を即時中断（`interrupted_active`）し、`ai_control`（`--all` で全所有者）を即時中立化（`allow_input` 不要）。 |
 | `POST /v1/commands/run` | `run "MyScript" --max-seconds 30 --allow-input [--answers ans.json] [--input-policy fail\|default] --json` | `NAME` / `class_name` / 相対 `file` でコマンド解決。`POKECON_INPUTS` 不足時は `400 input_required`＋`details.missing`。上限到達で自動停止。 |
 | `POST /v1/commands/control` | `control stop\|pause\|resume\|reload --json` | `stop` は最優先停止、`pause` / `resume` は冪等切替、`reload` は待機中のみモジュール再読込。 |
 
 ### 3.3 常駐 stdio MCP サーバ（`tools/pokecon_mcp.py`）
 
-外部 SDK 依存ゼロ（標準ライブラリのみ）の JSON-RPC 2.0 over stdio サーバ。プロファイル別に Keep-Alive `ControlClient` を保持し、読み取り 7 本（既定）＋`--enable-write` 時に制御・直接入力 5 本（計 12 本）を公開する。`pokecon_frame` および `return_frame` 付き入力の結果は MCP `image` コンテンツブロックとして直接返却するため、一時ファイル経由の読み込みが不要になる。
+外部 SDK 依存ゼロ（標準ライブラリのみ）の JSON-RPC 2.0 over stdio サーバ。プロファイル別に Keep-Alive `ControlClient` を保持し、読み取り 7 本（既定）＋`--enable-write` 時に制御・直接入力 7 本（計 14 本）を公開する。`pokecon_frame` および `return_frame` 付き入力の結果は MCP `image` コンテンツブロックとして直接返却するため、一時ファイル経由の読み込みが不要になる。
 
 ```powershell
 # 1. 本体起動（利用者が 1 回起動しておく）
@@ -170,7 +172,7 @@ LLM / AI エージェントへの導入・各クライアント設定テンプ�
 
 `return_frame` オプション `diff_crop: true` は、リクエスト実行前フレームとの差分領域（pad 24px）だけを切り出して返し、フレームメタに `diff_crop` / `diff_bbox` / `diff_ratio` を含める。変化なし、または差分領域が画面の 85% 超の場合は全体フレームへフォールバックする。`crop` との同時指定は不可。差分クロップにより、操作結果確認で返す画像トークンを削減できる。
 
-通信タイムアウトは、起動時引数（`pokecon_mcp.py --timeout` / `pokecon_ctl.py --timeout`）に加えて、`pokecon_input_actions` のツール引数 `timeout_s` で操作毎に指定できる（見積もられた必要実行時間より短くはならない）。長押し（B ダッシュの溜め等）は、`input/actions` のステップ上限 5 秒・合計 10 秒以内なら `duration_ms` で保持できる。超過する長押しは `input/posture`（`ttl_ms` 最大 5 秒）で保持し、期限前に同じ姿勢を再送してデッドマンを更新し、解放タイミングで `input/neutral` を使う。
+通信タイムアウトは、起動時引数（`pokecon_mcp.py --timeout` / `pokecon_ctl.py --timeout`）に加えて、`pokecon_input_actions` / `pokecon_hold` / `pokecon_input_trajectory` のツール引数 `timeout_s` で操作毎に指定できる（見積もられた必要実行時間より短くはならない）。5 秒を超える長押し（B ダッシュの溜め等）は `POST /v1/input/hold`（`pokecon_hold`、最大 60 秒・内部デッドマン自動更新）を使い、連続回転等の軌跡操作は `POST /v1/input/trajectory`（`pokecon_input_trajectory`、最大 128 ウェイポイント・合計 60 秒・線形補間可）を使う。いずれも別接続からの `POST /v1/input/neutral` で即時中断・解放できる。
 
 フレーム応答には出所識別メタ `camera_opened` / `blank` を含める（GET `/v1/frame` では `X-Camera-Opened` / `X-Frame-Blank` ヘッダ）。プロセス版カメラは初フレーム前に共有メモリの黒画像を返すため、`blank: true` かつ `camera_opened: false` のフレームは実画面ではない。`camera_opened: true` での全面黒は接続確立済みだが信号がない状態を疑う。
 

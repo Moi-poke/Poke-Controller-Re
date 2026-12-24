@@ -14,8 +14,10 @@ from pokecon.domain.control_protocol import (
     parse_frame_query,
     parse_frame_return,
     parse_input_actions_payload,
+    parse_input_hold_payload,
     parse_input_neutral_payload,
     parse_input_posture_payload,
+    parse_input_trajectory_payload,
     parse_logs_query,
     parse_run_payload,
     verify_bearer_token,
@@ -412,4 +414,80 @@ def test_parse_input_posture_and_neutral() -> None:
     neu = parse_input_neutral_payload({"all": True, "return_frame": True})
     assert neu.clear_all is True
     assert neu.return_frame is not None
+
+
+def test_parse_input_hold_and_trajectory() -> None:
+    hold = parse_input_hold_payload(
+        {
+            "allow_input": True,
+            "duration_ms": 12000,
+            "buttons": ["B"],
+            "left_stick": "UP",
+            "return_frame": True,
+        }
+    )
+    assert hold.duration_ms == 12000
+    assert hold.buttons == (Button.B,)
+    assert hold.left_stick == (128, 255)
+    assert hold.right_stick == (STICK_CENTER, STICK_CENTER)
+    assert hold.return_frame is not None
+
+    with pytest.raises(ControlOperationError) as exc_hold_allow:
+        parse_input_hold_payload({"duration_ms": 1000, "buttons": ["A"]})
+    assert exc_hold_allow.value.code == "input_not_allowed"
+
+    with pytest.raises(ControlOperationError) as exc_hold_sys:
+        parse_input_hold_payload(
+            {"allow_input": True, "duration_ms": 500, "buttons": ["HOME"]}
+        )
+    assert exc_hold_sys.value.code == "forbidden_button"
+    assert exc_hold_sys.value.status == 403
+
+    with pytest.raises(ControlOperationError):
+        parse_input_hold_payload({"allow_input": True, "duration_ms": 0})
+    with pytest.raises(ControlOperationError):
+        parse_input_hold_payload({"allow_input": True, "duration_ms": 60001})
+
+    traj = parse_input_trajectory_payload(
+        {
+            "allow_input": True,
+            "interpolate": True,
+            "interval_ms": 16,
+            "waypoints": [
+                {"left_stick": "UP", "duration_ms": 200},
+                {"left_stick": "RIGHT", "duration_ms": 200, "buttons": ["B"]},
+                {"left_stick": "CENTER", "duration_ms": 100},
+            ],
+        }
+    )
+    assert traj.interpolate is True
+    assert traj.interval_ms == 16
+    assert len(traj.waypoints) == 3
+    assert traj.waypoints[0].left_stick == (128, 255)
+    assert traj.waypoints[1].buttons == (Button.B,)
+    assert traj.waypoints[2].duration_ms == 100
+
+    with pytest.raises(ControlOperationError):
+        parse_input_trajectory_payload({"allow_input": True, "waypoints": []})
+    with pytest.raises(ControlOperationError):
+        parse_input_trajectory_payload(
+            {"allow_input": True, "waypoints": [{"left_stick": "UP", "duration_ms": 0}]}
+        )
+    with pytest.raises(ControlOperationError):
+        parse_input_trajectory_payload(
+            {
+                "allow_input": True,
+                "waypoints": [{"left_stick": "UP", "duration_ms": 100}],
+                "interval_ms": 4,
+            }
+        )
+    with pytest.raises(ControlOperationError) as exc_traj_sys:
+        parse_input_trajectory_payload(
+            {
+                "allow_input": True,
+                "waypoints": [{"buttons": ["CAPTURE"], "duration_ms": 100}],
+            }
+        )
+    assert exc_traj_sys.value.code == "forbidden_button"
+    assert exc_traj_sys.value.status == 403
     assert parse_frame_return({"return_frame": False}) is None

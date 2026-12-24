@@ -13,8 +13,10 @@ from pokecon.domain.control_protocol import (
     ControlLogRing,
     ControlOperationError,
     InputActionsRequest,
+    InputHoldRequest,
     InputNeutralRequest,
     InputPostureRequest,
+    InputTrajectoryRequest,
     RunCommandRequest,
 )
 from pokecon.runtime.control_server import ControlServer
@@ -137,6 +139,8 @@ class _CliWriteProvider:
         self.actions: list[str] = []
         self.input_reqs: list[InputActionsRequest] = []
         self.posture_reqs: list[InputPostureRequest] = []
+        self.hold_reqs: list[InputHoldRequest] = []
+        self.trajectory_reqs: list[InputTrajectoryRequest] = []
         self.neutral_reqs: list[InputNeutralRequest] = []
 
     def run_command(self, request: RunCommandRequest) -> dict[str, Any]:
@@ -184,6 +188,32 @@ class _CliWriteProvider:
                 "rx": request.right_stick[0],
                 "ry": request.right_stick[1],
             },
+        }
+
+    def input_hold(self, request: InputHoldRequest) -> dict[str, Any]:
+        self.hold_reqs.append(request)
+        return {
+            "status": "ok",
+            "interrupted": False,
+            "source": "ai_control",
+            "duration_ms": request.duration_ms,
+            "held_ms": 1.0,
+            "deadman_refreshes": 0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+    def input_trajectory(self, request: InputTrajectoryRequest) -> dict[str, Any]:
+        self.trajectory_reqs.append(request)
+        return {
+            "status": "ok",
+            "interrupted": False,
+            "source": "ai_control",
+            "waypoints_total": len(request.waypoints),
+            "waypoints_completed": len(request.waypoints),
+            "samples_sent": len(request.waypoints),
+            "deadman_refreshes": 0,
+            "elapsed_ms": 2.0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
         }
 
     def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]:
@@ -339,6 +369,60 @@ def test_pokecon_ctl_run_and_control_commands(tmp_path: Path) -> None:
         assert pos_json["data"]["status"] == "active"
         assert pos_json["data"]["posture"]["lx"] == 200
         assert pos_json["data"]["posture"]["ly"] == 255
+
+        # hold: --allow-input なしは拒否、ありは成功
+        no_hold_allow = _run_ctl(
+            "hold", "--duration-ms", "500", "--app-dir", str(app_dir), "--json"
+        )
+        assert no_hold_allow.returncode == 1
+        assert json.loads(no_hold_allow.stdout)["error"]["code"] == "input_not_allowed"
+
+        hold_ok = _run_ctl(
+            "hold",
+            "--duration-ms",
+            "800",
+            "--buttons",
+            "B",
+            "--left-stick",
+            "UP",
+            "--allow-input",
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert hold_ok.returncode == 0, hold_ok.stderr
+        hold_json = json.loads(hold_ok.stdout)
+        assert hold_json["data"]["status"] == "ok"
+        assert hold_json["data"]["duration_ms"] == 800
+
+        # trajectory: --allow-input なしは拒否、ありは成功
+        no_traj_allow = _run_ctl(
+            "trajectory",
+            "--waypoints-json",
+            '[{"left_stick":"UP","duration_ms":100}]',
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert no_traj_allow.returncode == 1
+        assert json.loads(no_traj_allow.stdout)["error"]["code"] == "input_not_allowed"
+
+        traj_ok = _run_ctl(
+            "trajectory",
+            "--waypoints-json",
+            '[{"left_stick":"UP","duration_ms":100},{"left_stick":"RIGHT","duration_ms":100}]',
+            "--interpolate",
+            "--interval-ms",
+            "16",
+            "--allow-input",
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert traj_ok.returncode == 0, traj_ok.stderr
+        traj_json = json.loads(traj_ok.stdout)
+        assert traj_json["data"]["status"] == "ok"
+        assert traj_json["data"]["waypoints_completed"] == 2
 
         neu_ok = _run_ctl("neutral", "--app-dir", str(app_dir), "--json")
         assert neu_ok.returncode == 0, neu_ok.stderr
