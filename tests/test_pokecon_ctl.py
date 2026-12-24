@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pokecon.domain.control_protocol import ControlLogRing
+from pokecon.domain.control_protocol import (
+    ControlLogRing,
+    ControlOperationError,
+    InputActionsRequest,
+    InputNeutralRequest,
+    InputPostureRequest,
+    RunCommandRequest,
+)
 from pokecon.runtime.control_server import ControlServer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -113,5 +120,228 @@ def test_pokecon_ctl_end_to_end_json_contract(tmp_path: Path) -> None:
         assert fr_data["ok"] is True
         assert fr_data["data"]["width"] == 64
         assert out_img.is_file()
+
+        # readonly サーバに対する control は 403 mode_readonly（終了コード 1）
+        ro_ctrl = _run_ctl("control", "reload", "--app-dir", str(app_dir), "--json")
+        assert ro_ctrl.returncode == 1
+        ro_data = json.loads(ro_ctrl.stdout)
+        assert ro_data["ok"] is False
+        assert ro_data["error"]["code"] == "mode_readonly"
+    finally:
+        server.stop()
+
+
+class _CliWriteProvider:
+    def __init__(self) -> None:
+        self.runs: list[RunCommandRequest] = []
+        self.actions: list[str] = []
+        self.input_reqs: list[InputActionsRequest] = []
+        self.posture_reqs: list[InputPostureRequest] = []
+        self.neutral_reqs: list[InputNeutralRequest] = []
+
+    def run_command(self, request: RunCommandRequest) -> dict[str, Any]:
+        if request.target == "要引数" and "count" not in request.answers:
+            raise ControlOperationError(
+                "input_required",
+                "実行時引数が不足しています",
+                status=400,
+                details={"missing": [{"key": "count", "kind": "int"}]},
+            )
+        self.runs.append(request)
+        return {
+            "status": "started",
+            "name": request.target,
+            "max_seconds": request.max_seconds,
+            "inputs": dict(request.answers),
+        }
+
+    def control_command(self, action: str) -> dict[str, Any]:
+        self.actions.append(action)
+        return {"action": action}
+
+    def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+        self.input_reqs.append(request)
+        return {
+            "status": "ok",
+            "source": "ai_control",
+            "steps_executed": len(request.steps),
+            "elapsed_ms": 2.0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+    def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]:
+        self.posture_reqs.append(request)
+        return {
+            "status": "active",
+            "source": "ai_control",
+            "ttl_ms": request.ttl_ms,
+            "deadman_armed": True,
+            "posture": {
+                "btn": sum(int(b) for b in request.buttons),
+                "hat": int(request.hat) if request.hat is not None else 8,
+                "lx": request.left_stick[0],
+                "ly": request.left_stick[1],
+                "rx": request.right_stick[0],
+                "ry": request.right_stick[1],
+            },
+        }
+
+    def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]:
+        self.neutral_reqs.append(request)
+        return {
+            "status": "neutral",
+            "source": "ai_control",
+            "scope": "all" if request.clear_all else "ai_control",
+            "was_holding": True,
+            "deadman_cancelled": True,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+
+def test_pokecon_ctl_run_and_control_commands(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _CliProvider(app_dir)
+    writer = _CliWriteProvider()
+    server = ControlServer(
+        provider,
+        base_dir=app_dir,
+        profile="cli_rw",
+        write_provider=writer,
+    )
+    server.start()
+    try:
+        # --allow-input なしは実行せず終了コード 1
+        no_allow = _run_ctl(
+            "run",
+            "サンプル",
+            "--max-seconds",
+            "10",
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert no_allow.returncode == 1
+        assert json.loads(no_allow.stdout)["error"]["code"] == "input_not_allowed"
+
+        # 壊れた --answers ファイルは終了コード 2
+        bad_ans = tmp_path / "bad.json"
+        bad_ans.write_text("[1, 2, 3]", encoding="utf-8")
+        bad_res = _run_ctl(
+            "run",
+            "要引数",
+            "--max-seconds",
+            "10",
+            "--allow-input",
+            "--answers",
+            str(bad_ans),
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert bad_res.returncode == 2
+        assert json.loads(bad_res.stdout)["error"]["code"] == "invalid_answers_file"
+
+        # 引数不足時は input_required と details.missing を返す
+        missing = _run_ctl(
+            "run",
+            "要引数",
+            "--max-seconds",
+            "10",
+            "--allow-input",
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert missing.returncode == 1
+        missing_json = json.loads(missing.stdout)
+        assert missing_json["error"]["code"] == "input_required"
+        assert missing_json["error"]["details"]["missing"][0]["key"] == "count"
+
+        # 正しい --answers ファイルで開始成功
+        ans_file = tmp_path / "answers.json"
+        ans_file.write_text('{"count": 4}', encoding="utf-8")
+        ok_run = _run_ctl(
+            "run",
+            "要引数",
+            "--max-seconds",
+            "20",
+            "--allow-input",
+            "--answers",
+            str(ans_file),
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert ok_run.returncode == 0, ok_run.stderr
+        ok_data = json.loads(ok_run.stdout)
+        assert ok_data["ok"] is True
+        assert ok_data["data"]["inputs"] == {"count": 4}
+
+        # control reload / stop
+        reloaded = _run_ctl("control", "reload", "--app-dir", str(app_dir), "--json")
+        assert reloaded.returncode == 0, reloaded.stderr
+        assert json.loads(reloaded.stdout)["data"]["action"] == "reload"
+
+        stopped = _run_ctl("control", "stop", "--app-dir", str(app_dir), "--json")
+        assert stopped.returncode == 0, stopped.stderr
+        assert json.loads(stopped.stdout)["data"]["action"] == "stop"
+        assert writer.actions == ["reload", "stop"]
+
+        # input: --allow-input なしは拒否
+        no_inp_allow = _run_ctl(
+            "input", "--press", "A", "--app-dir", str(app_dir), "--json"
+        )
+        assert no_inp_allow.returncode == 1
+        assert json.loads(no_inp_allow.stdout)["error"]["code"] == "input_not_allowed"
+
+        # input: --return-frame + --out で画像をファイル保存し data_base64 は JSON から省略
+        rf_out = tmp_path / "after_input.jpg"
+        inp_ok = _run_ctl(
+            "input",
+            "--press",
+            "A,B",
+            "--left-stick",
+            "UP",
+            "--duration-ms",
+            "50",
+            "--allow-input",
+            "--return-frame",
+            "--out",
+            str(rf_out),
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert inp_ok.returncode == 0, inp_ok.stderr
+        inp_json = json.loads(inp_ok.stdout)
+        assert inp_json["ok"] is True
+        assert inp_json["data"]["steps_executed"] == 1
+        assert rf_out.is_file()
+        assert "data_base64" not in inp_json["data"]["frame"]
+        assert inp_json["data"]["frame"]["out"] == str(rf_out)
+
+        # posture & neutral
+        pos_ok = _run_ctl(
+            "posture",
+            "--ttl-ms",
+            "300",
+            "--buttons",
+            "A",
+            "--left-stick",
+            "200,255",
+            "--allow-input",
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert pos_ok.returncode == 0, pos_ok.stderr
+        pos_json = json.loads(pos_ok.stdout)
+        assert pos_json["data"]["status"] == "active"
+        assert pos_json["data"]["posture"]["lx"] == 200
+        assert pos_json["data"]["posture"]["ly"] == 255
+
+        neu_ok = _run_ctl("neutral", "--app-dir", str(app_dir), "--json")
+        assert neu_ok.returncode == 0, neu_ok.stderr
+        assert json.loads(neu_ok.stdout)["data"]["status"] == "neutral"
     finally:
         server.stop()

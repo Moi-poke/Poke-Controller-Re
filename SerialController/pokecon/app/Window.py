@@ -462,6 +462,7 @@ class PokeControllerApp:
         profile: str = "",
         transport: str = "",
         control_api: bool = False,
+        control_api_write: bool = False,
     ) -> None:
         """profile を渡すと設定・共有メモリを分けて並列起動できる。
 
@@ -555,18 +556,25 @@ class PokeControllerApp:
         self.camera_panel.preview.startCapture()
         self._start_inbox_pump()
         self._control_server: Any = None
-        if control_api:
-            self._start_control_api()
+        self._control_adapter: Any = None
+        if control_api or control_api_write:
+            self._start_control_api(enable_write=bool(control_api_write))
 
-    def _start_control_api(self) -> None:
-        """オプトイン Local Control API（読み取り専用）を起動する。"""
+    def _start_control_api(self, *, enable_write: bool = False) -> None:
+        """オプトイン Local Control API を起動する（enable_write=True でコマンド実行・制御も許可）。"""
         try:
             from pokecon.app.control_adapter import AppControlAdapter
             from pokecon.runtime.control_server import ControlServer
 
             adapter = AppControlAdapter(self, base_dir=BASE_DIR)
-            server = ControlServer(adapter, base_dir=BASE_DIR, profile=self.profile)
+            server = ControlServer(
+                adapter,
+                base_dir=BASE_DIR,
+                profile=self.profile,
+                write_provider=adapter if enable_write else None,
+            )
             server.start()
+            self._control_adapter = adapter
             self._control_server = server
         except Exception as exc:
             logger.warning(f"Local Control API の起動に失敗しました: {exc}")
@@ -1672,6 +1680,10 @@ class PokeControllerApp:
             self._exit_phase = "stopping_services"
             if self.menu is not None:
                 self._exit_step("子窓", self.menu.closeAll)
+            ctrl_adapter = getattr(self, "_control_adapter", None)
+            if ctrl_adapter is not None:
+                self._exit_step("制御 API タイマー", ctrl_adapter.cancel_timers)
+                self._control_adapter = None
             ctrl_srv = getattr(self, "_control_server", None)
             if ctrl_srv is not None:
                 self._exit_step("制御 API", ctrl_srv.stop)
@@ -1845,12 +1857,19 @@ def main(argv: list[str] | None = None) -> None:
         help="オプトインのローカル制御 API（127.0.0.1・読み取り専用）を有効化する。"
         "接続情報は SerialController/.runtime/control.<profile>.json へ書き出される。",
     )
+    parser.add_argument(
+        "--control-api-write",
+        action="store_true",
+        help="ローカル制御 API でコマンド実行・停止・再ロードおよび直接リアルタイム入力（/v1/input/*）を許可する。"
+        "AI によるリアルタイム操作・自動デバッグ向け（127.0.0.1・トークン認証必須）。",
+    )
     args = parser.parse_args(argv)
 
     app = PokeControllerApp(
         profile=args.profile,
         transport=args.transport,
         control_api=bool(args.control_api),
+        control_api_write=bool(args.control_api_write),
     )
 
     # 未捕捉の例外を報告窓へ回す。ワーカー内は各所が握って

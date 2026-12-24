@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """pokecon_ctl.py - Poke-Controller Re: Local Control API の統一 CLI。
 
-起動中の本体（`--control-api` 付き）に対して、状態・コマンド一覧・ログ差分・
-最新フレーム・画像認識評価を機械可読 JSON で取得する。
+起動中の本体（`--control-api` / `--control-api-write`）に対して、状態・コマンド一覧・
+ログ差分・最新フレーム・画像認識評価・コマンド実行/制御・直接リアルタイム入力を行う。
 
 終了コード:
   0: 成功
@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import sys
 from pathlib import Path
@@ -24,7 +25,13 @@ CONTROLLER_DIR = ROOT / "SerialController"
 if str(CONTROLLER_DIR) not in sys.path:
     sys.path.insert(0, str(CONTROLLER_DIR))
 
-from pokecon.domain.control_protocol import VALID_LOG_TABS  # noqa: E402
+from pokecon.domain.control_protocol import (  # noqa: E402
+    DEFAULT_RETURN_FRAME_QUALITY,
+    DEFAULT_RETURN_FRAME_WIDTH,
+    VALID_CONTROL_ACTIONS,
+    VALID_INPUT_POLICIES,
+    VALID_LOG_TABS,
+)
 from pokecon.runtime.control_client import ControlApiError, ControlClient  # noqa: E402
 from pokecon.runtime.control_discovery import list_discoveries  # noqa: E402
 
@@ -65,10 +72,114 @@ def _emit(payload: dict[str, Any], as_json: bool) -> None:
 
 
 def _emit_error(
-    code: str, message: str, as_json: bool, exit_code: int = EXIT_ERROR
+    code: str,
+    message: str,
+    as_json: bool,
+    exit_code: int = EXIT_ERROR,
+    *,
+    details: dict[str, Any] | None = None,
 ) -> int:
-    _emit({"ok": False, "error": {"code": code, "message": message}}, as_json=as_json)
+    err: dict[str, Any] = {"code": code, "message": message}
+    if details:
+        err["details"] = details
+    _emit({"ok": False, "error": err}, as_json=as_json)
     return exit_code
+
+
+def _parse_stick_arg(raw: str | None) -> Any:
+    """CLI スティック指定（'UP' / 'x,y' / 'angle:mag' / 'angle'）を API 形式へ変換する。"""
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if "," in text:
+        parts = [p.strip() for p in text.split(",")]
+        if len(parts) != 2:
+            raise ValueError(
+                "スティック座標は x,y 形式で指定してください（例: 128,255）"
+            )
+        return {"x": int(parts[0]), "y": int(parts[1])}
+    if ":" in text:
+        parts = [p.strip() for p in text.split(":")]
+        if len(parts) != 2:
+            raise ValueError("角度指定は angle:mag 形式にしてください（例: 90:1.0）")
+        return {"angle": float(parts[0]), "mag": float(parts[1])}
+    try:
+        return {"angle": float(text), "mag": 1.0}
+    except ValueError:
+        return text.upper()
+
+
+def _parse_csv_buttons(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return [p.strip().upper() for p in raw.split(",") if p.strip()]
+
+
+def _add_return_frame_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--return-frame",
+        action="store_true",
+        help="操作直後の最新フレームも応答へ含める",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="--return-frame 時の画像保存先（指定時は base64 を省いてファイルへ保存）",
+    )
+    parser.add_argument(
+        "--format",
+        dest="fmt",
+        choices=["jpeg", "png"],
+        default="jpeg",
+        help="--return-frame 時の画像形式（既定: jpeg）",
+    )
+    parser.add_argument(
+        "--max-width",
+        type=int,
+        default=DEFAULT_RETURN_FRAME_WIDTH,
+        help=f"--return-frame 時の最大幅 px（既定: {DEFAULT_RETURN_FRAME_WIDTH}）",
+    )
+    parser.add_argument(
+        "--quality",
+        type=int,
+        default=DEFAULT_RETURN_FRAME_QUALITY,
+        help=f"--return-frame 時の JPEG 品質（既定: {DEFAULT_RETURN_FRAME_QUALITY}）",
+    )
+    parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=0,
+        help="--return-frame 撮影前の待機ミリ秒（既定: 0）",
+    )
+
+
+def _return_frame_spec(args: argparse.Namespace) -> bool | dict[str, Any]:
+    if not getattr(args, "return_frame", False):
+        return False
+    return {
+        "format": args.fmt,
+        "max_width": args.max_width,
+        "quality": args.quality,
+        "settle_ms": args.settle_ms,
+    }
+
+
+def _save_inline_frame_if_needed(data: Any, out_raw: str | None) -> None:
+    if not out_raw or not isinstance(data, dict):
+        return
+    frame = data.get("frame")
+    if not isinstance(frame, dict) or not frame.get("data_base64"):
+        return
+    raw_bytes = base64.b64decode(str(frame["data_base64"]))
+    out_path = Path(out_raw)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(raw_bytes)
+    frame_meta = {k: v for k, v in frame.items() if k != "data_base64"}
+    frame_meta["out"] = str(out_path)
+    frame_meta["bytes"] = len(raw_bytes)
+    data["frame"] = frame_meta
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -195,7 +306,282 @@ def _build_parser() -> argparse.ArgumentParser:
         "--resolution", default="low", help="画像解像度（low/medium/high/ultra_high）"
     )
 
+    run_p = sub.add_parser(
+        "run",
+        parents=[common],
+        help="コマンドを時間上限つきで開始する（--control-api-write 必須）",
+    )
+    run_p.add_argument(
+        "target", help="コマンドの表示名（NAME）・クラス名・相対ファイルパスのいずれか"
+    )
+    run_p.add_argument(
+        "--max-seconds",
+        type=float,
+        required=True,
+        help="自動停止までの上限秒数（0.5〜3600）",
+    )
+    run_p.add_argument(
+        "--allow-input",
+        action="store_true",
+        help="実機へ操作が送られ得るコマンド実行への明示同意フラグ（必須）",
+    )
+    run_p.add_argument(
+        "--answers",
+        default=None,
+        help='POKECON_INPUTS の実行時引数 JSON ファイルパス（{"key": 値}）',
+    )
+    run_p.add_argument(
+        "--input-policy",
+        choices=list(VALID_INPUT_POLICIES),
+        default="fail",
+        help="未指定の POKECON_INPUTS の扱い（既定: fail / default で既定値採用）",
+    )
+
+    ctrl_p = sub.add_parser(
+        "control",
+        parents=[common],
+        help="実行中コマンドの停止・一時停止・再開・再ロード（--control-api-write 必須）",
+    )
+    ctrl_p.add_argument(
+        "action",
+        choices=list(VALID_CONTROL_ACTIONS),
+        help="操作種別（stop / pause / resume / reload）",
+    )
+
+    inp_p = sub.add_parser(
+        "input",
+        parents=[common],
+        help="直接リアルタイム操作（単発/連続アクション送信・--control-api-write 必須）",
+    )
+    inp_p.add_argument(
+        "--press", default=None, help="同時押しボタン（カンマ区切り 例: A,B）"
+    )
+    inp_p.add_argument(
+        "--hat",
+        default=None,
+        help="十字キー（TOP / BTM / LEFT / RIGHT / CENTER / 0..8）",
+    )
+    inp_p.add_argument(
+        "--left-stick",
+        default=None,
+        help="左スティック（UP / x,y / angle:mag 例: 90:0.8）",
+    )
+    inp_p.add_argument(
+        "--right-stick",
+        default=None,
+        help="右スティック（UP / x,y / angle:mag）",
+    )
+    inp_p.add_argument(
+        "--duration-ms", type=int, default=80, help="押下ミリ秒（既定: 80）"
+    )
+    inp_p.add_argument(
+        "--wait-ms", type=int, default=0, help="解放後の待機ミリ秒（既定: 0）"
+    )
+    inp_p.add_argument(
+        "--actions-json", default=None, help="アクション配列 JSON 文字列"
+    )
+    inp_p.add_argument(
+        "--actions-file", default=None, help="アクション配列 JSON ファイル"
+    )
+    inp_p.add_argument(
+        "--allow-input",
+        action="store_true",
+        help="実機への直接入力送信への明示同意フラグ（必須）",
+    )
+    inp_p.add_argument(
+        "--allow-system-buttons",
+        action="store_true",
+        help="HOME / CAPTURE ボタンの送信を明示許可する",
+    )
+    _add_return_frame_args(inp_p)
+
+    pos_p = sub.add_parser(
+        "posture",
+        parents=[common],
+        help="デッドマンタイマー付きリアルタイム姿勢保持（--control-api-write 必須）",
+    )
+    pos_p.add_argument(
+        "--ttl-ms", type=int, required=True, help="自動中立までのミリ秒（50〜5000）"
+    )
+    pos_p.add_argument(
+        "--buttons", default=None, help="保持するボタン（カンマ区切り 例: A,ZL）"
+    )
+    pos_p.add_argument("--hat", default=None, help="十字キー（TOP / CENTER / 0..8 等）")
+    pos_p.add_argument(
+        "--left-stick", default=None, help="左スティック（UP / x,y / angle:mag）"
+    )
+    pos_p.add_argument(
+        "--right-stick", default=None, help="右スティック（UP / x,y / angle:mag）"
+    )
+    pos_p.add_argument(
+        "--allow-input",
+        action="store_true",
+        help="実機への直接入力送信への明示同意フラグ（必須）",
+    )
+    pos_p.add_argument(
+        "--allow-system-buttons",
+        action="store_true",
+        help="HOME / CAPTURE ボタンの送信を明示許可する",
+    )
+    _add_return_frame_args(pos_p)
+
+    neu_p = sub.add_parser(
+        "neutral",
+        parents=[common],
+        help="AI の保持入力を即時中立・解放する（--control-api-write 必須）",
+    )
+    neu_p.add_argument(
+        "--all",
+        dest="clear_all",
+        action="store_true",
+        help="ai_control だけでなく全所有者の押下を中立化する",
+    )
+    _add_return_frame_args(neu_p)
+
     return parser
+
+
+def _build_actions_from_args(args: argparse.Namespace) -> list[dict[str, Any]]:
+    if args.actions_file is not None:
+        raw_text = Path(args.actions_file).read_text(encoding="utf-8")
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, dict) and isinstance(parsed.get("actions"), list):
+            return list(parsed["actions"])
+        if isinstance(parsed, list):
+            return list(parsed)
+        raise ValueError(
+            'actions ファイルは JSON 配列または {"actions": [...]} にしてください'
+        )
+    if args.actions_json is not None:
+        parsed = json.loads(args.actions_json)
+        if not isinstance(parsed, list):
+            raise ValueError("--actions-json は JSON 配列にしてください")
+        return list(parsed)
+
+    step: dict[str, Any] = {
+        "duration_ms": int(args.duration_ms),
+        "wait_ms": int(args.wait_ms),
+    }
+    buttons = _parse_csv_buttons(args.press)
+    if buttons:
+        step["buttons"] = buttons
+    if args.hat is not None:
+        step["hat"] = int(args.hat) if args.hat.isdigit() else args.hat.upper()
+    if args.left_stick is not None:
+        step["left_stick"] = _parse_stick_arg(args.left_stick)
+    if args.right_stick is not None:
+        step["right_stick"] = _parse_stick_arg(args.right_stick)
+    return [step]
+
+
+def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace) -> Any:
+    if args.command == "health":
+        return client.health()
+    if args.command == "state":
+        return client.state()
+    if args.command == "commands":
+        return client.commands(tag=args.tag, query=args.q)
+    if args.command == "logs":
+        return client.logs(tab=args.tab, since=args.since, limit=args.limit)
+    if args.command == "frame":
+        crop_tuple = tuple(args.crop) if args.crop is not None else None
+        raw, hdrs = client.frame(
+            fmt=args.fmt,
+            max_width=args.max_width,
+            quality=args.quality,
+            crop=crop_tuple,
+        )
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(raw)
+        return {
+            "profile": rec_profile,
+            "out": str(out_path),
+            "bytes": len(raw),
+            "format": args.fmt,
+            "width": int(hdrs.get("x-frame-width", "0")),
+            "height": int(hdrs.get("x-frame-height", "0")),
+            "source_width": int(hdrs.get("x-source-width", "0")),
+            "source_height": int(hdrs.get("x-source-height", "0")),
+            "frame_ts": float(hdrs.get("x-frame-ts", "0")),
+        }
+    if args.command == "vision":
+        if args.vision_kind == "template":
+            payload: dict[str, Any] = {
+                "kind": "template",
+                "template": args.template,
+                "threshold": args.threshold,
+                "use_gray": bool(args.use_gray),
+                "crop": list(args.crop) if args.crop is not None else None,
+            }
+        elif args.vision_kind == "hsv":
+            payload = {
+                "kind": "hsv",
+                "lower": list(args.lower),
+                "upper": list(args.upper),
+                "ratio": args.ratio,
+                "crop": list(args.crop) if args.crop is not None else None,
+            }
+        else:
+            payload = {
+                "kind": "gemini",
+                "mode": args.mode,
+                "question": args.question,
+                "threshold": args.threshold,
+                "choices": args.choices,
+                "resolution": args.resolution,
+            }
+        return client.vision_eval(payload)
+    if args.command == "run":
+        answers_dict: dict[str, Any] | None = None
+        if args.answers is not None:
+            raw_ans = json.loads(Path(args.answers).read_text(encoding="utf-8"))
+            if not isinstance(raw_ans, dict):
+                raise ValueError("answers ファイルは JSON オブジェクトにしてください")
+            answers_dict = raw_ans
+        return client.run_command(
+            args.target,
+            max_seconds=args.max_seconds,
+            allow_input=True,
+            answers=answers_dict,
+            input_policy=args.input_policy,
+        )
+    if args.command == "control":
+        return client.control_command(args.action)
+    if args.command == "input":
+        actions = _build_actions_from_args(args)
+        data = client.input_actions(
+            actions,
+            allow_input=True,
+            allow_system_buttons=bool(args.allow_system_buttons),
+            return_frame=_return_frame_spec(args),
+        )
+        _save_inline_frame_if_needed(data, args.out)
+        return data
+    if args.command == "posture":
+        hat_val: str | int | None = None
+        if args.hat is not None:
+            hat_val = int(args.hat) if args.hat.isdigit() else args.hat.upper()
+        data = client.input_posture(
+            ttl_ms=args.ttl_ms,
+            allow_input=True,
+            buttons=_parse_csv_buttons(args.buttons),
+            hat=hat_val,
+            left_stick=_parse_stick_arg(args.left_stick),
+            right_stick=_parse_stick_arg(args.right_stick),
+            allow_system_buttons=bool(args.allow_system_buttons),
+            return_frame=_return_frame_spec(args),
+        )
+        _save_inline_frame_if_needed(data, args.out)
+        return data
+    if args.command == "neutral":
+        data = client.input_neutral(
+            clear_all=bool(args.clear_all),
+            return_frame=_return_frame_spec(args),
+        )
+        _save_inline_frame_if_needed(data, args.out)
+        return data
+    raise LookupError(f"未対応コマンド: {args.command}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -204,8 +590,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
-        code = int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
-        return code
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
 
     as_json = bool(args.json)
     app_dir = _app_dir(args)
@@ -218,6 +603,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_OK
 
+    if args.command in ("run", "input", "posture") and not args.allow_input:
+        return _emit_error(
+            "input_not_allowed",
+            "実行・直接入力には --allow-input の明示指定が必要です",
+            as_json=as_json,
+        )
+
     try:
         client, rec = ControlClient.from_discovery(
             app_dir, profile=args.profile, timeout=float(args.timeout)
@@ -226,75 +618,20 @@ def main(argv: list[str] | None = None) -> int:
         return _emit_error("discovery_failed", str(exc), as_json=as_json)
 
     try:
-        if args.command == "health":
-            data: Any = client.health()
-        elif args.command == "state":
-            data = client.state()
-        elif args.command == "commands":
-            data = client.commands(tag=args.tag, query=args.q)
-        elif args.command == "logs":
-            data = client.logs(tab=args.tab, since=args.since, limit=args.limit)
-        elif args.command == "frame":
-            crop_tuple = tuple(args.crop) if args.crop is not None else None
-            raw, hdrs = client.frame(
-                fmt=args.fmt,
-                max_width=args.max_width,
-                quality=args.quality,
-                crop=crop_tuple,
-            )
-            out_path = Path(args.out)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_bytes(raw)
-            data = {
-                "profile": rec.profile,
-                "out": str(out_path),
-                "bytes": len(raw),
-                "format": args.fmt,
-                "width": int(hdrs.get("x-frame-width", "0")),
-                "height": int(hdrs.get("x-frame-height", "0")),
-                "source_width": int(hdrs.get("x-source-width", "0")),
-                "source_height": int(hdrs.get("x-source-height", "0")),
-                "frame_ts": float(hdrs.get("x-frame-ts", "0")),
-            }
-        elif args.command == "vision":
-            if args.vision_kind == "template":
-                payload: dict[str, Any] = {
-                    "kind": "template",
-                    "template": args.template,
-                    "threshold": args.threshold,
-                    "use_gray": bool(args.use_gray),
-                    "crop": list(args.crop) if args.crop is not None else None,
-                }
-            elif args.vision_kind == "hsv":
-                payload = {
-                    "kind": "hsv",
-                    "lower": list(args.lower),
-                    "upper": list(args.upper),
-                    "ratio": args.ratio,
-                    "crop": list(args.crop) if args.crop is not None else None,
-                }
-            else:
-                payload = {
-                    "kind": "gemini",
-                    "mode": args.mode,
-                    "question": args.question,
-                    "threshold": args.threshold,
-                    "choices": args.choices,
-                    "resolution": args.resolution,
-                }
-            data = client.vision_eval(payload)
-        else:
-            return _emit_error(
-                "unknown_command",
-                f"未対応コマンド: {args.command}",
-                as_json=as_json,
-                exit_code=EXIT_USAGE,
-            )
+        with client:
+            data = _dispatch(client, rec.profile, args)
     except ControlApiError as exc:
-        return _emit_error(exc.code, str(exc), as_json=as_json)
+        return _emit_error(exc.code, str(exc), as_json=as_json, details=exc.details)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+        code = "invalid_answers_file" if args.command == "run" else "invalid_input"
+        return _emit_error(code, str(exc), as_json=as_json, exit_code=EXIT_USAGE)
+    except LookupError as exc:
+        return _emit_error(
+            "unknown_command", str(exc), as_json=as_json, exit_code=EXIT_USAGE
+        )
     except OSError as exc:
         return _emit_error(
-            "io_error", f"ファイル書き出しに失敗しました: {exc}", as_json=as_json
+            "io_error", f"ファイル入出力に失敗しました: {exc}", as_json=as_json
         )
 
     _emit({"ok": True, "data": data}, as_json=as_json)

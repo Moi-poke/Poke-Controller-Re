@@ -10,6 +10,7 @@ Bearer トークン検証と `Origin` ヘッダ拒否を行う。
 from __future__ import annotations
 
 import atexit
+import base64
 import datetime
 import http.server
 import json
@@ -27,13 +28,22 @@ import numpy as np
 from loguru import logger
 from pokecon.domain.control_protocol import (
     CONTROL_MODE_READONLY,
+    CONTROL_MODE_READWRITE,
     MAX_CONTROL_BODY_BYTES,
     PROTOCOL_VERSION,
+    ControlOperationError,
     ControlReadProvider,
+    ControlWriteProvider,
     DiscoveryRecord,
+    FrameReturnSpec,
     normalize_profile_key,
+    parse_control_payload,
     parse_frame_query,
+    parse_input_actions_payload,
+    parse_input_neutral_payload,
+    parse_input_posture_payload,
     parse_logs_query,
+    parse_run_payload,
     verify_bearer_token,
 )
 from pokecon.runtime import blockly_color, blockly_match
@@ -45,12 +55,269 @@ class _ExclusiveControlServer(http.server.ThreadingHTTPServer):
 
     allow_reuse_address = False
     daemon_threads = True
+    owner: ControlServer
 
     def server_bind(self) -> None:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
         if exclusive is not None:
             self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
         super().server_bind()
+
+
+class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
+    """Local Control API の HTTP ハンドラ（ControlServer.start の複雑度を抑えるため分離）。"""
+
+    protocol_version = "HTTP/1.1"
+    server: _ExclusiveControlServer
+
+    @property
+    def _owner(self) -> ControlServer:
+        return self.server.owner
+
+    def log_message(self, format: str, *args: Any) -> None:
+        logger.debug("control_api: {}", format % args)
+
+    def _send_json(self, status: int, body: dict[str, Any]) -> None:
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_error_json(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        err: dict[str, Any] = {"code": code, "message": message}
+        if details:
+            err["details"] = details
+        self._send_json(status, {"ok": False, "error": err})
+
+    def _authorize(self) -> bool:
+        if self.headers.get("Origin") is not None:
+            self._send_error_json(
+                403,
+                "forbidden_origin",
+                "Origin ヘッダ付きリクエストは許可されていません",
+            )
+            return False
+        auth = self.headers.get("Authorization")
+        if not verify_bearer_token(auth, self._owner._token):
+            self._send_error_json(
+                401,
+                "unauthorized",
+                "認証トークンが無効または不足しています",
+            )
+            return False
+        return True
+
+    def _handle_frame(self, params: dict[str, list[str]]) -> None:
+        fq = parse_frame_query(params)
+        frame, frame_ts = self._owner._provider.get_latest_frame()
+        if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+            self._send_error_json(
+                404,
+                "no_frame",
+                "最新フレームを取得できません（カメラ未接続または停止中）",
+            )
+            return
+        raw, ctype, w, h, src_w, src_h = _encode_frame(
+            frame,
+            fmt=fq.fmt,
+            max_width=fq.max_width,
+            quality=fq.quality,
+            crop=fq.crop,
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Width", str(w))
+        self.send_header("X-Frame-Height", str(h))
+        self.send_header("X-Source-Width", str(src_w))
+        self.send_header("X-Source-Height", str(src_h))
+        self.send_header("X-Frame-Ts", f"{frame_ts:.6f}")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json_body(self) -> dict[str, Any] | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_error_json(400, "invalid_request", "Content-Length が不正です")
+            return None
+        if length < 0 or length > MAX_CONTROL_BODY_BYTES:
+            self._send_error_json(
+                413, "payload_too_large", "リクエスト本文が大きすぎます"
+            )
+            return None
+        try:
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON オブジェクトを指定してください")
+            return payload
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            self._send_error_json(400, "invalid_json", f"JSON 本文が不正です: {exc}")
+            return None
+
+    def do_GET(self) -> None:
+        if not self._authorize():
+            return
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        params = urllib.parse.parse_qs(parsed.query)
+        owner = self._owner
+        try:
+            if route == "/v1/health":
+                uptime = max(0.0, time.monotonic() - owner._started_monotonic)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "data": {
+                            "version": PROTOCOL_VERSION,
+                            "profile": owner._profile_key,
+                            "pid": os.getpid(),
+                            "mode": owner._mode,
+                            "uptime_s": round(uptime, 3),
+                        },
+                    },
+                )
+            elif route == "/v1/state":
+                self._send_json(200, {"ok": True, "data": owner._provider.get_state()})
+            elif route == "/v1/commands":
+                tag = params.get("tag", [""])[0].strip() or None
+                query = params.get("q", [""])[0].strip() or None
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "data": owner._provider.list_commands(tag=tag, query=query),
+                    },
+                )
+            elif route == "/v1/logs":
+                tab, since, limit = parse_logs_query(params)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "data": owner._provider.get_logs(
+                            tab=tab, since=since, limit=limit
+                        ),
+                    },
+                )
+            elif route == "/v1/frame":
+                self._handle_frame(params)
+            else:
+                self._send_error_json(
+                    404, "not_found", f"未対応のエンドポイントです: {route}"
+                )
+        except ValueError as exc:
+            self._send_error_json(400, "invalid_request", str(exc))
+        except Exception as exc:
+            logger.exception(f"control_api GET {route} で例外: {exc}")
+            self._send_error_json(500, "internal_error", "内部エラーが発生しました")
+
+    def do_POST(self) -> None:
+        if not self._authorize():
+            return
+        route = urllib.parse.urlsplit(self.path).path
+        write_routes = (
+            "/v1/commands/run",
+            "/v1/commands/control",
+            "/v1/input/actions",
+            "/v1/input/posture",
+            "/v1/input/neutral",
+        )
+        if route != "/v1/vision/eval" and route not in write_routes:
+            self._send_error_json(
+                404, "not_found", f"未対応のエンドポイントです: {route}"
+            )
+            return
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        owner = self._owner
+        try:
+            if route == "/v1/vision/eval":
+                status, resp_body = _eval_vision(owner._provider, payload)
+                self._send_json(status, resp_body)
+                return
+            wp = owner._write_provider
+            if wp is None:
+                self._send_error_json(
+                    403,
+                    "mode_readonly",
+                    "読み取り専用モード（--control-api）では実行できません（--control-api-write で起動してください）",
+                )
+                return
+            data, rf = _dispatch_write_route(route, wp, payload)
+            if rf is not None:
+                data["frame"] = _capture_frame_inline(owner._provider, rf)
+            self._send_json(200, {"ok": True, "data": data})
+        except ControlOperationError as exc:
+            self._send_error_json(exc.status, exc.code, str(exc), details=exc.details)
+        except ValueError as exc:
+            self._send_error_json(400, "invalid_request", str(exc))
+        except Exception as exc:
+            logger.exception(f"control_api POST {route} で例外: {exc}")
+            self._send_error_json(500, "internal_error", "内部エラーが発生しました")
+
+
+def _dispatch_write_route(
+    route: str,
+    wp: ControlWriteProvider,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], FrameReturnSpec | None]:
+    """書き込み・リアルタイム入力ルートを検証して provider へ委譲する。"""
+    if route == "/v1/commands/run":
+        return wp.run_command(parse_run_payload(payload)), None
+    if route == "/v1/commands/control":
+        return wp.control_command(parse_control_payload(payload)), None
+    if route == "/v1/input/actions":
+        req_a = parse_input_actions_payload(payload)
+        return wp.input_actions(req_a), req_a.return_frame
+    if route == "/v1/input/posture":
+        req_p = parse_input_posture_payload(payload)
+        return wp.set_input_posture(req_p), req_p.return_frame
+    req_n = parse_input_neutral_payload(payload)
+    return wp.input_neutral(req_n), req_n.return_frame
+
+
+def _capture_frame_inline(
+    provider: ControlReadProvider,
+    spec: FrameReturnSpec,
+) -> dict[str, Any] | None:
+    """settle_ms 待機後に最新フレームを取得し、base64 画像辞書へ変換する（未取得時は None）。"""
+    if spec.settle_ms > 0:
+        time.sleep(spec.settle_ms / 1000.0)
+    frame, frame_ts = provider.get_latest_frame()
+    if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+        return None
+    raw, ctype, w, h, src_w, src_h = _encode_frame(
+        frame,
+        fmt=spec.fmt,
+        max_width=spec.max_width,
+        quality=spec.quality,
+        crop=spec.crop,
+    )
+    return {
+        "format": spec.fmt,
+        "mime_type": ctype,
+        "width": w,
+        "height": h,
+        "source_width": src_w,
+        "source_height": src_h,
+        "frame_ts": frame_ts,
+        "data_base64": base64.b64encode(raw).decode("ascii"),
+    }
 
 
 def _encode_frame(
@@ -295,12 +562,19 @@ class ControlServer:
         port: int = 0,
         token: str | None = None,
         write_discovery_file: bool = True,
+        write_provider: ControlWriteProvider | None = None,
     ) -> None:
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError(
                 "ControlServer は localhost（127.0.0.1）のみバインドできます"
             )
         self._provider = provider
+        self._write_provider = write_provider
+        self._mode = (
+            CONTROL_MODE_READWRITE
+            if write_provider is not None
+            else CONTROL_MODE_READONLY
+        )
         self._base_dir = Path(base_dir)
         self._profile_key = normalize_profile_key(profile)
         self._host = host
@@ -328,198 +602,10 @@ class ControlServer:
             if self._server is not None and self._record is not None:
                 return self._record
 
-            owner = self
-
-            class _Handler(http.server.BaseHTTPRequestHandler):
-                protocol_version = "HTTP/1.1"
-
-                def log_message(self, format: str, *args: Any) -> None:
-                    # 標準エラーへ毎回出さず、必要時のみ loguru へ流す
-                    logger.debug("control_api: {}", format % args)
-
-                def _send_json(self, status: int, body: dict[str, Any]) -> None:
-                    raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    self.wfile.write(raw)
-
-                def _send_error_json(
-                    self, status: int, code: str, message: str
-                ) -> None:
-                    self._send_json(
-                        status,
-                        {"ok": False, "error": {"code": code, "message": message}},
-                    )
-
-                def _authorize(self) -> bool:
-                    # ブラウザからのクロスオリジンアクセスを全面拒否する
-                    if self.headers.get("Origin") is not None:
-                        self._send_error_json(
-                            403,
-                            "forbidden_origin",
-                            "Origin ヘッダ付きリクエストは許可されていません",
-                        )
-                        return False
-                    auth = self.headers.get("Authorization")
-                    if not verify_bearer_token(auth, owner._token):
-                        self._send_error_json(
-                            401,
-                            "unauthorized",
-                            "認証トークンが無効または不足しています",
-                        )
-                        return False
-                    return True
-
-                def do_GET(self) -> None:
-                    if not self._authorize():
-                        return
-                    parsed = urllib.parse.urlsplit(self.path)
-                    route = parsed.path
-                    params = urllib.parse.parse_qs(parsed.query)
-                    try:
-                        if route == "/v1/health":
-                            uptime = max(
-                                0.0, time.monotonic() - owner._started_monotonic
-                            )
-                            self._send_json(
-                                200,
-                                {
-                                    "ok": True,
-                                    "data": {
-                                        "version": PROTOCOL_VERSION,
-                                        "profile": owner._profile_key,
-                                        "pid": os.getpid(),
-                                        "mode": CONTROL_MODE_READONLY,
-                                        "uptime_s": round(uptime, 3),
-                                    },
-                                },
-                            )
-                            return
-                        if route == "/v1/state":
-                            self._send_json(
-                                200,
-                                {"ok": True, "data": owner._provider.get_state()},
-                            )
-                            return
-                        if route == "/v1/commands":
-                            tag = params.get("tag", [""])[0].strip() or None
-                            query = params.get("q", [""])[0].strip() or None
-                            self._send_json(
-                                200,
-                                {
-                                    "ok": True,
-                                    "data": owner._provider.list_commands(
-                                        tag=tag, query=query
-                                    ),
-                                },
-                            )
-                            return
-                        if route == "/v1/logs":
-                            tab, since, limit = parse_logs_query(params)
-                            self._send_json(
-                                200,
-                                {
-                                    "ok": True,
-                                    "data": owner._provider.get_logs(
-                                        tab=tab, since=since, limit=limit
-                                    ),
-                                },
-                            )
-                            return
-                        if route == "/v1/frame":
-                            fq = parse_frame_query(params)
-                            frame, frame_ts = owner._provider.get_latest_frame()
-                            if (
-                                frame is None
-                                or not isinstance(frame, np.ndarray)
-                                or frame.size == 0
-                            ):
-                                self._send_error_json(
-                                    404,
-                                    "no_frame",
-                                    "最新フレームを取得できません（カメラ未接続または停止中）",
-                                )
-                                return
-                            raw, ctype, w, h, src_w, src_h = _encode_frame(
-                                frame,
-                                fmt=fq.fmt,
-                                max_width=fq.max_width,
-                                quality=fq.quality,
-                                crop=fq.crop,
-                            )
-                            self.send_response(200)
-                            self.send_header("Content-Type", ctype)
-                            self.send_header("Content-Length", str(len(raw)))
-                            self.send_header("Cache-Control", "no-store")
-                            self.send_header("X-Frame-Width", str(w))
-                            self.send_header("X-Frame-Height", str(h))
-                            self.send_header("X-Source-Width", str(src_w))
-                            self.send_header("X-Source-Height", str(src_h))
-                            self.send_header("X-Frame-Ts", f"{frame_ts:.6f}")
-                            self.end_headers()
-                            self.wfile.write(raw)
-                            return
-                        self._send_error_json(
-                            404, "not_found", f"未対応のエンドポイントです: {route}"
-                        )
-                    except ValueError as exc:
-                        self._send_error_json(400, "invalid_request", str(exc))
-                    except Exception as exc:
-                        logger.exception(f"control_api GET {route} で例外: {exc}")
-                        self._send_error_json(
-                            500, "internal_error", "内部エラーが発生しました"
-                        )
-
-                def do_POST(self) -> None:
-                    if not self._authorize():
-                        return
-                    parsed = urllib.parse.urlsplit(self.path)
-                    route = parsed.path
-                    if route != "/v1/vision/eval":
-                        self._send_error_json(
-                            404, "not_found", f"未対応のエンドポイントです: {route}"
-                        )
-                        return
-                    try:
-                        raw_len = self.headers.get("Content-Length", "0")
-                        length = int(raw_len)
-                    except ValueError:
-                        self._send_error_json(
-                            400, "invalid_request", "Content-Length が不正です"
-                        )
-                        return
-                    if length < 0 or length > MAX_CONTROL_BODY_BYTES:
-                        self._send_error_json(
-                            413, "payload_too_large", "リクエスト本文が大きすぎます"
-                        )
-                        return
-                    try:
-                        raw = self.rfile.read(length) if length > 0 else b"{}"
-                        payload = json.loads(raw.decode("utf-8"))
-                        if not isinstance(payload, dict):
-                            raise ValueError("JSON オブジェクトを指定してください")
-                    except (
-                        UnicodeDecodeError,
-                        json.JSONDecodeError,
-                        ValueError,
-                    ) as exc:
-                        self._send_error_json(
-                            400, "invalid_json", f"JSON 本文が不正です: {exc}"
-                        )
-                        return
-                    try:
-                        status, resp_body = _eval_vision(owner._provider, payload)
-                        self._send_json(status, resp_body)
-                    except Exception as exc:
-                        logger.exception(f"control_api POST {route} で例外: {exc}")
-                        self._send_error_json(
-                            500, "internal_error", "内部エラーが発生しました"
-                        )
-
-            server = _ExclusiveControlServer((self._host, self._port), _Handler)
+            server = _ExclusiveControlServer(
+                (self._host, self._port), _ControlRequestHandler
+            )
+            server.owner = self
             bound_port = int(server.server_address[1])
             self._started_monotonic = time.monotonic()
             started_at = (
@@ -532,7 +618,7 @@ class ControlServer:
                 host=self._host,
                 port=bound_port,
                 token=self._token,
-                mode=CONTROL_MODE_READONLY,
+                mode=self._mode,
                 started_at=started_at,
             )
 

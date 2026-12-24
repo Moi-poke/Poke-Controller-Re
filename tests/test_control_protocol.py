@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import pytest
+from pokecon.domain.Keys import Button, Hat
 from pokecon.domain.control_protocol import (
+    STICK_CENTER,
     ControlLogRing,
+    ControlOperationError,
     DiscoveryRecord,
     normalize_profile_key,
+    parse_control_payload,
     parse_frame_query,
+    parse_frame_return,
+    parse_input_actions_payload,
+    parse_input_neutral_payload,
+    parse_input_posture_payload,
     parse_logs_query,
+    parse_run_payload,
     verify_bearer_token,
 )
 from pokecon.domain.log_model import LogEntry
@@ -116,3 +125,211 @@ def test_control_log_ring_entry_routing_and_clear() -> None:
     assert len(ring.read("problem")["entries"]) == 1
     # seq の単調増加は維持される
     assert ring.append("main", "after-clear") == 3
+
+
+def test_parse_run_payload_valid_and_name_alias() -> None:
+    req = parse_run_payload(
+        {
+            "target": "A連打",
+            "max_seconds": 30,
+            "allow_input": True,
+            "answers": {"count": 5},
+            "input_policy": "default",
+        }
+    )
+    assert req.target == "A連打"
+    assert req.max_seconds == 30.0
+    assert req.answers == {"count": 5}
+    assert req.input_policy == "default"
+
+    # name 別名と answers/input_policy 省略時の既定値
+    req_alias = parse_run_payload(
+        {"name": "HatchEggs", "max_seconds": 1.5, "allow_input": True}
+    )
+    assert req_alias.target == "HatchEggs"
+    assert req_alias.answers == {}
+    assert req_alias.input_policy == "fail"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_code"),
+    [
+        ({"target": "A連打", "max_seconds": 10}, "input_not_allowed"),
+        (
+            {"target": "A連打", "max_seconds": 10, "allow_input": False},
+            "input_not_allowed",
+        ),
+        ({"max_seconds": 10, "allow_input": True}, "invalid_request"),
+        ({"target": "   ", "max_seconds": 10, "allow_input": True}, "invalid_request"),
+        ({"target": "A連打", "allow_input": True}, "invalid_request"),
+        (
+            {"target": "A連打", "max_seconds": True, "allow_input": True},
+            "invalid_request",
+        ),
+        (
+            {"target": "A連打", "max_seconds": 0.1, "allow_input": True},
+            "invalid_request",
+        ),
+        (
+            {"target": "A連打", "max_seconds": 9999, "allow_input": True},
+            "invalid_request",
+        ),
+        (
+            {"target": "A連打", "max_seconds": float("nan"), "allow_input": True},
+            "invalid_request",
+        ),
+        (
+            {
+                "target": "A連打",
+                "max_seconds": 10,
+                "allow_input": True,
+                "answers": ["not-a-dict"],
+            },
+            "invalid_request",
+        ),
+        (
+            {
+                "target": "A連打",
+                "max_seconds": 10,
+                "allow_input": True,
+                "input_policy": "dialog",
+            },
+            "invalid_request",
+        ),
+    ],
+)
+def test_parse_run_payload_rejects_invalid(
+    payload: dict[str, object], expected_code: str
+) -> None:
+    with pytest.raises(ControlOperationError) as exc_info:
+        parse_run_payload(payload)
+    assert exc_info.value.code == expected_code
+    assert exc_info.value.status == 400
+
+
+def test_parse_control_payload_valid_and_invalid() -> None:
+    for action in ("stop", "pause", "resume", "reload"):
+        assert parse_control_payload({"action": action.upper()}) == action
+
+    with pytest.raises(ControlOperationError) as exc_info:
+        parse_control_payload({"action": "reboot"})
+    assert exc_info.value.code == "invalid_request"
+    assert exc_info.value.status == 400
+
+
+def test_parse_input_actions_valid_and_defaults() -> None:
+    req = parse_input_actions_payload(
+        {
+            "allow_input": True,
+            "actions": [
+                {"press": "a,b", "hat": "up", "left_stick": "UP"},
+                {
+                    "buttons": ["ZR"],
+                    "right_stick": {"angle": 0, "mag": 0.5},
+                    "duration_ms": 120,
+                    "wait_ms": 50,
+                },
+                {"wait_ms": 100},
+            ],
+            "return_frame": {"format": "png", "max_width": 320, "settle_ms": 40},
+        }
+    )
+    assert len(req.steps) == 3
+    assert req.steps[0].buttons == (Button.A, Button.B)
+    assert req.steps[0].hat == Hat.TOP
+    assert req.steps[0].left_stick == (128, 255)
+    assert req.steps[0].duration_ms == 80  # 入力あり・省略時既定
+    assert req.steps[1].buttons == (Button.ZR,)
+    assert req.steps[1].right_stick is not None
+    assert req.steps[1].right_stick[0] > STICK_CENTER
+    assert req.steps[1].duration_ms == 120
+    assert req.steps[1].wait_ms == 50
+    assert req.steps[2].buttons == ()
+    assert req.steps[2].duration_ms == 0
+    assert req.steps[2].wait_ms == 100
+    assert req.return_frame is not None
+    assert req.return_frame.fmt == "png"
+    assert req.return_frame.max_width == 320
+    assert req.return_frame.settle_ms == 40
+
+
+def test_parse_input_actions_guards_and_system_buttons() -> None:
+    # allow_input 必須
+    with pytest.raises(ControlOperationError) as exc_allow:
+        parse_input_actions_payload({"actions": [{"press": "A"}]})
+    assert exc_allow.value.code == "input_not_allowed"
+    assert exc_allow.value.status == 400
+
+    # HOME / CAPTURE は既定で 403 forbidden_button
+    with pytest.raises(ControlOperationError) as exc_sys:
+        parse_input_actions_payload(
+            {"allow_input": True, "actions": [{"buttons": ["HOME"]}]}
+        )
+    assert exc_sys.value.code == "forbidden_button"
+    assert exc_sys.value.status == 403
+
+    # allow_system_buttons: True なら許可
+    ok_sys = parse_input_actions_payload(
+        {
+            "allow_input": True,
+            "allow_system_buttons": True,
+            "actions": [{"buttons": ["CAPTURE"], "duration_ms": 50}],
+        }
+    )
+    assert ok_sys.steps[0].buttons == (Button.CAPTURE,)
+
+    # 合計時間上限（10000ms）超過
+    with pytest.raises(ControlOperationError) as exc_tot:
+        parse_input_actions_payload(
+            {
+                "allow_input": True,
+                "actions": [
+                    {"buttons": ["A"], "duration_ms": 5000, "wait_ms": 5000},
+                    {"wait_ms": 1},
+                ],
+            }
+        )
+    assert exc_tot.value.code == "invalid_request"
+
+    # 未知ボタン・空配列
+    with pytest.raises(ControlOperationError):
+        parse_input_actions_payload({"allow_input": True, "actions": []})
+    with pytest.raises(ControlOperationError):
+        parse_input_actions_payload(
+            {"allow_input": True, "actions": [{"buttons": ["INVALID_BTN"]}]}
+        )
+
+
+def test_parse_input_posture_and_neutral() -> None:
+    pos = parse_input_posture_payload(
+        {
+            "allow_input": True,
+            "ttl_ms": 400,
+            "buttons": ["A", "ZL"],
+            "hat": 2,
+            "left_stick": {"x": 200, "y": 50},
+            "return_frame": True,
+            "settle_ms": 30,
+        }
+    )
+    assert pos.ttl_ms == 400
+    assert pos.buttons == (Button.A, Button.ZL)
+    assert pos.hat == Hat.RIGHT
+    assert pos.left_stick == (200, 50)
+    assert pos.right_stick == (STICK_CENTER, STICK_CENTER)
+    assert pos.return_frame is not None
+    assert pos.return_frame.settle_ms == 30
+
+    # ttl_ms 範囲外・欠落
+    with pytest.raises(ControlOperationError):
+        parse_input_posture_payload({"allow_input": True, "ttl_ms": 10})
+    with pytest.raises(ControlOperationError):
+        parse_input_posture_payload({"allow_input": True, "ttl_ms": 6000})
+    with pytest.raises(ControlOperationError):
+        parse_input_posture_payload({"allow_input": True})
+
+    # neutral は allow_input 不要
+    neu = parse_input_neutral_payload({"all": True, "return_frame": True})
+    assert neu.clear_all is True
+    assert neu.return_frame is not None
+    assert parse_frame_return({"return_frame": False}) is None

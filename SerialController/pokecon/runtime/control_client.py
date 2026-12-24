@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""control_client.py - Local Control API 向けの標準ライブラリ HTTP クライアント（GUI 非依存）。
+"""control_client.py - Local Control API 向けの Keep-Alive HTTP クライアント（GUI 非依存）。
 
-`blockly_agent_client.py` と同様に `urllib.request` のみを使い、
-リダイレクト禁止・localhost 限定・Bearer トークン付与で安全に通信する。
+標準ライブラリ `http.client` のみを使い、単一ループバック TCP 接続を再利用して
+低遅延な連続リアルタイム操作（`input_actions` / `input_posture` / `frame` 等）を行う。
+リダイレクトは追わず、localhost 限定・Bearer トークン付与を徹底する。
 """
 
 from __future__ import annotations
 
+import http.client
 import json
-import urllib.error
+import threading
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -22,25 +23,24 @@ LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """localhost の外へ出るリダイレクトを追わない。"""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 class ControlApiError(RuntimeError):
     """Control API 呼び出しの失敗（HTTP エラー・通信失敗・JSON 不正）。"""
 
     def __init__(
-        self, message: str, *, code: str = "request_failed", status: int = 0
+        self,
+        message: str,
+        *,
+        code: str = "request_failed",
+        status: int = 0,
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.status = status
+        self.details = details
 
 
-def _validate_origin(origin: str) -> str:
+def _validate_origin(origin: str) -> tuple[str, int, str]:
     text = str(origin).strip()
     parts = urllib.parse.urlsplit(text)
     if parts.scheme.lower() != "http":
@@ -50,21 +50,53 @@ def _validate_origin(origin: str) -> str:
         raise ValueError("接続先は localhost（127.0.0.1 / localhost）のみ許可されます")
     if parts.port is None:
         raise ValueError("ポート番号が必要です")
-    return f"http://{host}:{parts.port}"
+    port = int(parts.port)
+    return host, port, f"http://{host}:{port}"
 
 
 class ControlClient:
-    """Local Control API の同期クライアント。"""
+    """Local Control API の同期 Keep-Alive クライアント。"""
 
     def __init__(self, origin: str, token: str, *, timeout: float = 5.0) -> None:
-        self.origin = _validate_origin(origin)
+        host, port, normalized = _validate_origin(origin)
+        self._host = host
+        self._port = port
+        self.origin = normalized
         self.token = str(token).strip()
         if not self.token:
             raise ValueError("token が空です")
         self.timeout = float(timeout)
         if self.timeout <= 0:
             raise ValueError("timeout は正の秒数で指定してください")
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        self._conn_lock = threading.Lock()
+        self._conn: http.client.HTTPConnection | None = None
+
+    def __enter__(self) -> ControlClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """保持中の Keep-Alive 接続を閉じる。"""
+        with self._conn_lock:
+            self._close_locked()
+
+    def _close_locked(self) -> None:
+        conn = self._conn
+        self._conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _ensure_conn_locked(self) -> http.client.HTTPConnection:
+        if self._conn is None:
+            self._conn = http.client.HTTPConnection(
+                self._host, self._port, timeout=self.timeout
+            )
+        return self._conn
 
     @classmethod
     def from_record(
@@ -87,10 +119,33 @@ class ControlClient:
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": "application/json",
+            "Connection": "keep-alive",
         }
         if extra:
             headers.update(extra)
         return headers
+
+    def _send_once(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None,
+        headers: dict[str, str],
+    ) -> tuple[int, bytes, dict[str, str]]:
+        conn = self._ensure_conn_locked()
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            self._close_locked()
+            raise ControlApiError(
+                "応答サイズが上限を超えました", code="response_too_large"
+            )
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        if hdrs.get("connection", "").lower() == "close" or resp.will_close:
+            self._close_locked()
+        return int(resp.status), raw, hdrs
 
     def _request_raw(
         self,
@@ -100,46 +155,55 @@ class ControlClient:
         body: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> tuple[bytes, dict[str, str]]:
-        req = urllib.request.Request(
-            self.origin + path,
-            data=body,
-            method=method,
-            headers=self._headers(extra_headers),
-        )
-        try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    raise ControlApiError(
-                        "応答サイズが上限を超えました", code="response_too_large"
+        headers = self._headers(extra_headers)
+        # 冪等な GET のみ、アイドル Keep-Alive 切断時に 1 回再接続する（POST 二重実行は避ける）
+        attempts = 2 if method == "GET" else 1
+        with self._conn_lock:
+            for idx in range(attempts):
+                try:
+                    status, raw, hdrs = self._send_once(
+                        method, path, body=body, headers=headers
                     )
-                hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                return raw, hdrs
-        except urllib.error.HTTPError as exc:
-            err_raw = exc.read(MAX_RESPONSE_BYTES)
+                    break
+                except (
+                    http.client.RemoteDisconnected,
+                    http.client.BadStatusLine,
+                    BrokenPipeError,
+                    ConnectionResetError,
+                ) as exc:
+                    self._close_locked()
+                    if idx + 1 < attempts:
+                        continue
+                    raise ControlApiError(
+                        f"Control API との接続が切断されました: {exc}",
+                        code="connection_error",
+                    ) from None
+                except (http.client.HTTPException, OSError) as exc:
+                    self._close_locked()
+                    raise ControlApiError(
+                        f"Control API へ接続できません: {exc}",
+                        code="connection_error",
+                    ) from None
+
+        if status >= 400:
             err_code = "http_error"
-            err_msg = f"HTTP {exc.code}"
+            err_msg = f"HTTP {status}"
+            err_details: dict[str, Any] | None = None
             try:
-                parsed = json.loads(err_raw.decode("utf-8", errors="replace"))
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
                 err_obj = parsed.get("error") if isinstance(parsed, dict) else None
                 if isinstance(err_obj, dict):
                     err_code = str(err_obj.get("code") or err_code)
                     err_msg = str(err_obj.get("message") or err_msg)
+                    raw_det = err_obj.get("details")
+                    if isinstance(raw_det, dict):
+                        err_details = raw_det
             except (json.JSONDecodeError, UnicodeDecodeError):
                 pass
             raise ControlApiError(
-                err_msg, code=err_code, status=int(exc.code)
-            ) from None
-        except urllib.error.URLError as exc:
-            raise ControlApiError(
-                f"Control API へ接続できません: {exc.reason}",
-                code="connection_error",
-            ) from None
-        except OSError as exc:
-            raise ControlApiError(
-                f"通信に失敗しました: {exc}",
-                code="io_error",
-            ) from None
+                err_msg, code=err_code, status=status, details=err_details
+            )
+        return raw, hdrs
 
     def _request_json(
         self,
@@ -173,7 +237,9 @@ class ControlClient:
                 if isinstance(err_obj, dict) and err_obj.get("code")
                 else "api_error"
             )
-            raise ControlApiError(msg, code=code)
+            raw_det = err_obj.get("details") if isinstance(err_obj, dict) else None
+            details = raw_det if isinstance(raw_det, dict) else None
+            raise ControlApiError(msg, code=code, details=details)
         return parsed.get("data")
 
     def health(self) -> dict[str, Any]:
@@ -229,3 +295,95 @@ class ControlClient:
 
     def vision_eval(self, payload: dict[str, Any]) -> dict[str, Any]:
         return dict(self._request_json("POST", "/v1/vision/eval", payload=payload))
+
+    def run_command(
+        self,
+        target: str,
+        *,
+        max_seconds: float,
+        allow_input: bool,
+        answers: dict[str, Any] | None = None,
+        input_policy: str = "fail",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "target": target,
+            "max_seconds": float(max_seconds),
+            "allow_input": bool(allow_input),
+            "input_policy": input_policy,
+        }
+        if answers is not None:
+            payload["answers"] = answers
+        return dict(self._request_json("POST", "/v1/commands/run", payload=payload))
+
+    def control_command(self, action: str) -> dict[str, Any]:
+        return dict(
+            self._request_json(
+                "POST", "/v1/commands/control", payload={"action": action}
+            )
+        )
+
+    def input_actions(
+        self,
+        actions: list[dict[str, Any]],
+        *,
+        allow_input: bool,
+        allow_system_buttons: bool = False,
+        return_frame: bool | dict[str, Any] = False,
+        settle_ms: int = 0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "actions": actions,
+            "allow_input": bool(allow_input),
+            "allow_system_buttons": bool(allow_system_buttons),
+        }
+        if return_frame:
+            payload["return_frame"] = return_frame
+            if settle_ms > 0:
+                payload["settle_ms"] = int(settle_ms)
+        return dict(self._request_json("POST", "/v1/input/actions", payload=payload))
+
+    def input_posture(
+        self,
+        *,
+        ttl_ms: int,
+        allow_input: bool,
+        buttons: list[str] | None = None,
+        hat: str | int | None = None,
+        left_stick: Any = None,
+        right_stick: Any = None,
+        allow_system_buttons: bool = False,
+        return_frame: bool | dict[str, Any] = False,
+        settle_ms: int = 0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "ttl_ms": int(ttl_ms),
+            "allow_input": bool(allow_input),
+            "allow_system_buttons": bool(allow_system_buttons),
+        }
+        if buttons is not None:
+            payload["buttons"] = buttons
+        if hat is not None:
+            payload["hat"] = hat
+        if left_stick is not None:
+            payload["left_stick"] = left_stick
+        if right_stick is not None:
+            payload["right_stick"] = right_stick
+        if return_frame:
+            payload["return_frame"] = return_frame
+            if settle_ms > 0:
+                payload["settle_ms"] = int(settle_ms)
+        return dict(self._request_json("POST", "/v1/input/posture", payload=payload))
+
+    def input_neutral(
+        self,
+        *,
+        clear_all: bool = False,
+        return_frame: bool | dict[str, Any] = False,
+        settle_ms: int = 0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"all": bool(clear_all)}
+        if return_frame:
+            payload["return_frame"] = return_frame
+            if settle_ms > 0:
+                payload["settle_ms"] = int(settle_ms)
+        return dict(self._request_json("POST", "/v1/input/neutral", payload=payload))

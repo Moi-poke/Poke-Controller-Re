@@ -10,22 +10,73 @@ tkinter・HTTP・ファイル I/O を持たない純粋層（pokecon/domain/）�
 from __future__ import annotations
 
 import hmac
+import math
 import threading
 import time
 from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from pokecon.domain.Keys import Button, Direction, Hat, Stick
 from pokecon.domain.config import sanitize_profile
 from pokecon.domain.log_model import PROBLEM_LEVELS, LogEntry
 
 PROTOCOL_VERSION = 1
 CONTROL_MODE_READONLY = "readonly"
+CONTROL_MODE_READWRITE = "readwrite"
 DEFAULT_PROFILE_KEY = "default"
+AI_CONTROL_SOURCE = "ai_control"
 
 VALID_LOG_TABS: tuple[str, ...] = ("main", "problem", "input")
 VALID_FRAME_FORMATS: tuple[str, ...] = ("jpeg", "png")
+VALID_CONTROL_ACTIONS: tuple[str, ...] = ("stop", "pause", "resume", "reload")
+VALID_INPUT_POLICIES: tuple[str, ...] = ("fail", "default")
+
+MIN_RUN_MAX_SECONDS = 0.5
+MAX_RUN_MAX_SECONDS = 3600.0
+
+SYSTEM_BUTTONS: frozenset[str] = frozenset({"HOME", "CAPTURE"})
+STICK_CENTER = 128
+MAX_INPUT_ACTIONS = 32
+MAX_ACTION_DURATION_MS = 5000
+MAX_ACTION_WAIT_MS = 5000
+MAX_INPUT_TOTAL_MS = 10000
+MIN_POSTURE_TTL_MS = 50
+MAX_POSTURE_TTL_MS = 5000
+MAX_SETTLE_MS = 2000
+DEFAULT_RETURN_FRAME_WIDTH = 640
+DEFAULT_RETURN_FRAME_QUALITY = 80
+
+_HAT_ALIASES: dict[str, Hat] = {
+    "TOP": Hat.TOP,
+    "UP": Hat.TOP,
+    "TOP_RIGHT": Hat.TOP_RIGHT,
+    "UP_RIGHT": Hat.TOP_RIGHT,
+    "RIGHT": Hat.RIGHT,
+    "BTM_RIGHT": Hat.BTM_RIGHT,
+    "DOWN_RIGHT": Hat.BTM_RIGHT,
+    "BTM": Hat.BTM,
+    "DOWN": Hat.BTM,
+    "BTM_LEFT": Hat.BTM_LEFT,
+    "DOWN_LEFT": Hat.BTM_LEFT,
+    "LEFT": Hat.LEFT,
+    "TOP_LEFT": Hat.TOP_LEFT,
+    "UP_LEFT": Hat.TOP_LEFT,
+    "CENTER": Hat.CENTER,
+    "NEUTRAL": Hat.CENTER,
+}
+
+_STICK_DIRECTION_ANGLES: dict[str, float] = {
+    "RIGHT": 0.0,
+    "UP_RIGHT": 45.0,
+    "UP": 90.0,
+    "UP_LEFT": 135.0,
+    "LEFT": -180.0,
+    "DOWN_LEFT": -135.0,
+    "DOWN": -90.0,
+    "DOWN_RIGHT": -45.0,
+}
 
 DEFAULT_LOG_RING_CAPACITY = 2000
 DEFAULT_LOG_LIMIT = 200
@@ -374,3 +425,562 @@ class ControlReadProvider(Protocol):
     ) -> dict[str, Any]: ...
 
     def get_latest_frame(self) -> tuple[Any | None, float]: ...
+
+
+class ControlOperationError(ValueError):
+    """制御操作（実行・停止・リロード等）の明示的な失敗（HTTP ステータス・詳細付き）。"""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status: int = 400,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = int(status)
+        self.details = details
+
+
+@dataclass(frozen=True, slots=True)
+class RunCommandRequest:
+    """POST /v1/commands/run の検証済みリクエスト。"""
+
+    target: str
+    max_seconds: float
+    answers: dict[str, Any] = field(default_factory=dict)
+    input_policy: str = "fail"
+
+
+def parse_run_payload(payload: Mapping[str, Any]) -> RunCommandRequest:
+    """POST /v1/commands/run の本文を検証して RunCommandRequest を返す。"""
+    if payload.get("allow_input") is not True:
+        raise ControlOperationError(
+            "input_not_allowed",
+            "コマンド実行には allow_input: true の明示同意が必要です",
+            status=400,
+        )
+
+    raw_target = payload.get("target")
+    if raw_target is None:
+        raw_target = payload.get("name")
+    target = str(raw_target).strip() if isinstance(raw_target, str) else ""
+    if not target:
+        raise ControlOperationError(
+            "invalid_request",
+            "実行対象（target または name）を文字列で指定してください",
+            status=400,
+        )
+
+    raw_sec = payload.get("max_seconds")
+    if raw_sec is None or isinstance(raw_sec, bool):
+        raise ControlOperationError(
+            "invalid_request",
+            f"max_seconds（{MIN_RUN_MAX_SECONDS}〜{MAX_RUN_MAX_SECONDS} 秒）は必須です",
+            status=400,
+        )
+    try:
+        max_seconds = float(raw_sec)
+    except (TypeError, ValueError):
+        raise ControlOperationError(
+            "invalid_request",
+            "max_seconds は数値で指定してください",
+            status=400,
+        ) from None
+    if not math.isfinite(max_seconds) or not (
+        MIN_RUN_MAX_SECONDS <= max_seconds <= MAX_RUN_MAX_SECONDS
+    ):
+        raise ControlOperationError(
+            "invalid_request",
+            f"max_seconds は {MIN_RUN_MAX_SECONDS}〜{MAX_RUN_MAX_SECONDS} 秒の範囲で指定してください",
+            status=400,
+        )
+
+    raw_answers = payload.get("answers")
+    if raw_answers is None:
+        answers: dict[str, Any] = {}
+    elif isinstance(raw_answers, dict):
+        answers = dict(raw_answers)
+    else:
+        raise ControlOperationError(
+            "invalid_request",
+            "answers は JSON オブジェクト（key -> 値）で指定してください",
+            status=400,
+        )
+
+    raw_policy = payload.get("input_policy", "fail")
+    policy = str(raw_policy).strip().lower() if isinstance(raw_policy, str) else ""
+    if policy not in VALID_INPUT_POLICIES:
+        raise ControlOperationError(
+            "invalid_request",
+            f"input_policy は {', '.join(VALID_INPUT_POLICIES)} のいずれかを指定してください",
+            status=400,
+        )
+
+    return RunCommandRequest(
+        target=target,
+        max_seconds=max_seconds,
+        answers=answers,
+        input_policy=policy,
+    )
+
+
+def parse_control_payload(payload: Mapping[str, Any]) -> str:
+    """POST /v1/commands/control の本文を検証し action 名を返す。"""
+    raw_action = payload.get("action")
+    action = str(raw_action).strip().lower() if isinstance(raw_action, str) else ""
+    if action not in VALID_CONTROL_ACTIONS:
+        raise ControlOperationError(
+            "invalid_request",
+            f"action は {', '.join(VALID_CONTROL_ACTIONS)} のいずれかを指定してください",
+            status=400,
+        )
+    return action
+
+
+@dataclass(frozen=True, slots=True)
+class FrameReturnSpec:
+    """入力 API の応答へ同時同梱するフレーム設定。"""
+
+    fmt: str = "jpeg"
+    max_width: int | None = DEFAULT_RETURN_FRAME_WIDTH
+    quality: int = DEFAULT_RETURN_FRAME_QUALITY
+    crop: tuple[int, int, int, int] | None = None
+    settle_ms: int = 0
+
+
+def _parse_int_bounded(
+    raw: Any, label: str, minimum: int, maximum: int, *, default: int | None = None
+) -> int:
+    if raw is None:
+        if default is not None:
+            return default
+        raise ControlOperationError(
+            "invalid_request", f"{label} は必須です", status=400
+        )
+    if isinstance(raw, bool):
+        raise ControlOperationError(
+            "invalid_request", f"{label} は整数で指定してください", status=400
+        )
+    try:
+        if isinstance(raw, float) and not math.isfinite(raw):
+            raise ValueError("not finite")
+        val = int(raw)
+    except (TypeError, ValueError):
+        raise ControlOperationError(
+            "invalid_request", f"{label} は整数で指定してください", status=400
+        ) from None
+    if not (minimum <= val <= maximum):
+        raise ControlOperationError(
+            "invalid_request",
+            f"{label} は {minimum}〜{maximum} の範囲で指定してください",
+            status=400,
+        )
+    return val
+
+
+def _parse_buttons(
+    raw: Any, *, allow_system_buttons: bool, field_name: str = "buttons"
+) -> tuple[Button, ...]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        items: list[Any] = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        raise ControlOperationError(
+            "invalid_request",
+            f"{field_name} はボタン名の配列または文字列で指定してください",
+            status=400,
+        )
+    resolved: list[Button] = []
+    seen: set[Button] = set()
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            raise ControlOperationError(
+                "invalid_request",
+                f"{field_name} の要素は空でない文字列にしてください",
+                status=400,
+            )
+        name = item.strip().upper()
+        if name in SYSTEM_BUTTONS and not allow_system_buttons:
+            raise ControlOperationError(
+                "forbidden_button",
+                f"システムボタン {name} は allow_system_buttons: true が必要です",
+                status=403,
+            )
+        btn = Button.__members__.get(name)
+        if btn is None:
+            valid = ", ".join(Button.__members__.keys())
+            raise ControlOperationError(
+                "invalid_request",
+                f"未知のボタン名です: {name}（有効値: {valid}）",
+                status=400,
+            )
+        if btn not in seen:
+            seen.add(btn)
+            resolved.append(btn)
+    return tuple(resolved)
+
+
+def _parse_hat(raw: Any) -> Hat | None:
+    """Hat 値を検証して返す。None は「未変更」ではなく「中立」として扱う呼び出し側契約。"""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ControlOperationError("invalid_request", "hat の値が不正です", status=400)
+    if isinstance(raw, int):
+        try:
+            return Hat(raw)
+        except ValueError:
+            raise ControlOperationError(
+                "invalid_request", "hat は 0〜8 の整数で指定してください", status=400
+            ) from None
+    if isinstance(raw, str):
+        key = raw.strip().upper()
+        if not key:
+            return None
+        found = _HAT_ALIASES.get(key)
+        if found is None:
+            valid = ", ".join(_HAT_ALIASES.keys())
+            raise ControlOperationError(
+                "invalid_request",
+                f"未知の hat 名です: {key}（有効値: {valid}）",
+                status=400,
+            )
+        return found
+    raise ControlOperationError(
+        "invalid_request", "hat は文字列・0〜8 の整数・null のいずれかです", status=400
+    )
+
+
+def _clamp_u8(val: int) -> int:
+    return max(0, min(255, int(val)))
+
+
+def _parse_stick(raw: Any, side: str) -> tuple[int, int]:
+    """スティック指定を (x, y)（0..255、UP=y=255, RIGHT=x=255）へ変換する。"""
+    label = f"{side}_stick"
+    if raw is None:
+        return (STICK_CENTER, STICK_CENTER)
+    if isinstance(raw, str):
+        key = raw.strip().upper()
+        if not key or key in ("CENTER", "NEUTRAL"):
+            return (STICK_CENTER, STICK_CENTER)
+        angle = _STICK_DIRECTION_ANGLES.get(key)
+        if angle is None:
+            valid = "CENTER, " + ", ".join(_STICK_DIRECTION_ANGLES.keys())
+            raise ControlOperationError(
+                "invalid_request",
+                f"未知の {label} 方向です: {key}（有効値: {valid}）",
+                status=400,
+            )
+        stick_enum = Stick.LEFT if side == "left" else Stick.RIGHT
+        d = Direction(stick_enum, angle, 1.0)
+        return (_clamp_u8(d.x), _clamp_u8(d.y))
+    if isinstance(raw, Mapping):
+        if "x" in raw or "y" in raw:
+            x = _parse_int_bounded(
+                raw.get("x"), f"{label}.x", 0, 255, default=STICK_CENTER
+            )
+            y = _parse_int_bounded(
+                raw.get("y"), f"{label}.y", 0, 255, default=STICK_CENTER
+            )
+            return (x, y)
+        if "angle" in raw:
+            raw_angle = raw.get("angle")
+            if isinstance(raw_angle, bool):
+                raise ControlOperationError(
+                    "invalid_request",
+                    f"{label}.angle は数値で指定してください",
+                    status=400,
+                )
+            try:
+                angle = float(raw_angle)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise ControlOperationError(
+                    "invalid_request",
+                    f"{label}.angle は数値で指定してください",
+                    status=400,
+                ) from None
+            if not math.isfinite(angle):
+                raise ControlOperationError(
+                    "invalid_request",
+                    f"{label}.angle は有限値で指定してください",
+                    status=400,
+                )
+            raw_mag = raw.get("mag", 1.0)
+            if isinstance(raw_mag, bool):
+                raise ControlOperationError(
+                    "invalid_request",
+                    f"{label}.mag は数値で指定してください",
+                    status=400,
+                )
+            try:
+                mag = float(raw_mag)
+            except (TypeError, ValueError):
+                raise ControlOperationError(
+                    "invalid_request",
+                    f"{label}.mag は数値で指定してください",
+                    status=400,
+                ) from None
+            if not math.isfinite(mag) or not (0.0 <= mag <= 1.0):
+                raise ControlOperationError(
+                    "invalid_request",
+                    f"{label}.mag は 0.0〜1.0 の範囲で指定してください",
+                    status=400,
+                )
+            stick_enum = Stick.LEFT if side == "left" else Stick.RIGHT
+            d = Direction(stick_enum, angle, mag)
+            return (_clamp_u8(d.x), _clamp_u8(d.y))
+    raise ControlOperationError(
+        "invalid_request",
+        f"{label} は方向名 / {{x, y}} / {{angle, mag}} / null のいずれかで指定してください",
+        status=400,
+    )
+
+
+def parse_frame_return(payload: Mapping[str, Any]) -> FrameReturnSpec | None:
+    """return_frame / settle_ms オプションを検証して返す。未指定・false なら None。"""
+    raw_rf = payload.get("return_frame")
+    if not raw_rf:
+        return None
+    settle_ms = _parse_int_bounded(
+        payload.get("settle_ms"), "settle_ms", 0, MAX_SETTLE_MS, default=0
+    )
+    if raw_rf is True:
+        return FrameReturnSpec(settle_ms=settle_ms)
+    if not isinstance(raw_rf, Mapping):
+        raise ControlOperationError(
+            "invalid_request",
+            "return_frame は true / false / オブジェクトで指定してください",
+            status=400,
+        )
+    params: dict[str, list[str]] = {}
+    if raw_rf.get("format") is not None:
+        params["format"] = [str(raw_rf["format"])]
+    if raw_rf.get("max_width") is not None:
+        params["max_width"] = [str(raw_rf["max_width"])]
+    else:
+        params["max_width"] = [str(DEFAULT_RETURN_FRAME_WIDTH)]
+    if raw_rf.get("quality") is not None:
+        params["quality"] = [str(raw_rf["quality"])]
+    else:
+        params["quality"] = [str(DEFAULT_RETURN_FRAME_QUALITY)]
+    if raw_rf.get("crop") is not None:
+        raw_crop = raw_rf["crop"]
+        if isinstance(raw_crop, list) and len(raw_crop) == 4:
+            params["crop"] = [",".join(str(v) for v in raw_crop)]
+        else:
+            params["crop"] = [str(raw_crop)]
+    try:
+        fq = parse_frame_query(params)
+    except ValueError as exc:
+        raise ControlOperationError("invalid_request", str(exc), status=400) from None
+    inner_settle = raw_rf.get("settle_ms")
+    if inner_settle is not None:
+        settle_ms = _parse_int_bounded(
+            inner_settle, "return_frame.settle_ms", 0, MAX_SETTLE_MS, default=0
+        )
+    return FrameReturnSpec(
+        fmt=fq.fmt,
+        max_width=fq.max_width,
+        quality=fq.quality,
+        crop=fq.crop,
+        settle_ms=settle_ms,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class InputActionStep:
+    """POST /v1/input/actions の 1 ステップ。"""
+
+    buttons: tuple[Button, ...] = ()
+    hat: Hat | None = None
+    left_stick: tuple[int, int] | None = None
+    right_stick: tuple[int, int] | None = None
+    duration_ms: int = 0
+    wait_ms: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class InputActionsRequest:
+    """POST /v1/input/actions の検証済みリクエスト。"""
+
+    steps: tuple[InputActionStep, ...]
+    allow_system_buttons: bool = False
+    return_frame: FrameReturnSpec | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class InputPostureRequest:
+    """POST /v1/input/posture の検証済みリクエスト（ttl_ms デッドマン必須）。"""
+
+    buttons: tuple[Button, ...]
+    hat: Hat | None
+    left_stick: tuple[int, int]
+    right_stick: tuple[int, int]
+    ttl_ms: int
+    allow_system_buttons: bool = False
+    return_frame: FrameReturnSpec | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class InputNeutralRequest:
+    """POST /v1/input/neutral の検証済みリクエスト。"""
+
+    clear_all: bool = False
+    return_frame: FrameReturnSpec | None = None
+
+
+def _require_allow_input(payload: Mapping[str, Any], message: str) -> None:
+    if payload.get("allow_input") is not True:
+        raise ControlOperationError("input_not_allowed", message, status=400)
+
+
+def parse_input_actions_payload(payload: Mapping[str, Any]) -> InputActionsRequest:
+    """POST /v1/input/actions の本文を検証して返す。"""
+    _require_allow_input(payload, "直接入力には allow_input: true の明示同意が必要です")
+    allow_sys = payload.get("allow_system_buttons") is True
+    raw_actions = payload.get("actions")
+    if not isinstance(raw_actions, list) or not raw_actions:
+        raise ControlOperationError(
+            "invalid_request",
+            "actions は 1 件以上の配列で指定してください",
+            status=400,
+        )
+    if len(raw_actions) > MAX_INPUT_ACTIONS:
+        raise ControlOperationError(
+            "invalid_request",
+            f"actions は最大 {MAX_INPUT_ACTIONS} 件までです",
+            status=400,
+        )
+
+    steps: list[InputActionStep] = []
+    total_ms = 0
+    for idx, entry in enumerate(raw_actions):
+        if not isinstance(entry, Mapping):
+            raise ControlOperationError(
+                "invalid_request",
+                f"actions[{idx}] は JSON オブジェクトにしてください",
+                status=400,
+            )
+        raw_btns = entry.get("buttons") if "buttons" in entry else entry.get("press")
+        buttons = _parse_buttons(
+            raw_btns,
+            allow_system_buttons=allow_sys,
+            field_name=f"actions[{idx}].buttons",
+        )
+        hat = _parse_hat(entry.get("hat")) if "hat" in entry else None
+        left_stick = (
+            _parse_stick(entry.get("left_stick"), "left")
+            if "left_stick" in entry
+            else None
+        )
+        right_stick = (
+            _parse_stick(entry.get("right_stick"), "right")
+            if "right_stick" in entry
+            else None
+        )
+        duration_ms = _parse_int_bounded(
+            entry.get("duration_ms"),
+            f"actions[{idx}].duration_ms",
+            0,
+            MAX_ACTION_DURATION_MS,
+            default=0,
+        )
+        wait_ms = _parse_int_bounded(
+            entry.get("wait_ms"),
+            f"actions[{idx}].wait_ms",
+            0,
+            MAX_ACTION_WAIT_MS,
+            default=0,
+        )
+        has_input = (
+            bool(buttons)
+            or hat is not None
+            or left_stick is not None
+            or right_stick is not None
+        )
+        if has_input and "duration_ms" not in entry:
+            duration_ms = 80
+        total_ms += duration_ms + wait_ms
+        steps.append(
+            InputActionStep(
+                buttons=buttons,
+                hat=hat,
+                left_stick=left_stick,
+                right_stick=right_stick,
+                duration_ms=duration_ms,
+                wait_ms=wait_ms,
+            )
+        )
+
+    rf = parse_frame_return(payload)
+    if rf is not None:
+        total_ms += rf.settle_ms
+    if total_ms > MAX_INPUT_TOTAL_MS:
+        raise ControlOperationError(
+            "invalid_request",
+            f"合計実行時間（{total_ms}ms）が上限 {MAX_INPUT_TOTAL_MS}ms を超えています",
+            status=400,
+        )
+    return InputActionsRequest(
+        steps=tuple(steps),
+        allow_system_buttons=allow_sys,
+        return_frame=rf,
+    )
+
+
+def parse_input_posture_payload(payload: Mapping[str, Any]) -> InputPostureRequest:
+    """POST /v1/input/posture の本文を検証して返す（省略項目は中立扱い）。"""
+    _require_allow_input(payload, "直接入力には allow_input: true の明示同意が必要です")
+    allow_sys = payload.get("allow_system_buttons") is True
+    ttl_ms = _parse_int_bounded(
+        payload.get("ttl_ms"),
+        "ttl_ms",
+        MIN_POSTURE_TTL_MS,
+        MAX_POSTURE_TTL_MS,
+    )
+    buttons = _parse_buttons(
+        payload.get("buttons"),
+        allow_system_buttons=allow_sys,
+        field_name="buttons",
+    )
+    hat = _parse_hat(payload.get("hat"))
+    left_stick = _parse_stick(payload.get("left_stick"), "left")
+    right_stick = _parse_stick(payload.get("right_stick"), "right")
+    rf = parse_frame_return(payload)
+    return InputPostureRequest(
+        buttons=buttons,
+        hat=hat,
+        left_stick=left_stick,
+        right_stick=right_stick,
+        ttl_ms=ttl_ms,
+        allow_system_buttons=allow_sys,
+        return_frame=rf,
+    )
+
+
+def parse_input_neutral_payload(payload: Mapping[str, Any]) -> InputNeutralRequest:
+    """POST /v1/input/neutral の本文を検証して返す（allow_input 不要）。"""
+    clear_all = payload.get("all") is True
+    rf = parse_frame_return(payload)
+    return InputNeutralRequest(clear_all=clear_all, return_frame=rf)
+
+
+class ControlWriteProvider(Protocol):
+    """ControlServer がアプリ本体へコマンド制御・直接入力を委譲するための DI 契約（Tk 非依存）。"""
+
+    def run_command(self, request: RunCommandRequest) -> dict[str, Any]: ...
+
+    def control_command(self, action: str) -> dict[str, Any]: ...
+
+    def input_actions(self, request: InputActionsRequest) -> dict[str, Any]: ...
+
+    def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]: ...
+
+    def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]: ...

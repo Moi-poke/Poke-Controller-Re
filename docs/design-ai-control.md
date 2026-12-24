@@ -118,3 +118,39 @@ Phase 2 では副作用ゼロ（読み取り専用）のローカル制御口を
 - `tests/test_control_server.py`: ダミー `ControlReadProvider` での実ソケット検証（401 認証拒否、403 `Origin` 拒否、全エンドポイント正常系・異常系）。
 - `tests/test_pokecon_ctl.py`: CLI の `--json` 契約と終了コード（0 / 1 / 2）。
 - 全実装後に `task ci` を通過させる。
+
+---
+
+## Phase 3: 直接リアルタイム操作・コマンド制御 API ＆ 常駐 stdio MCP（実装済み）
+
+起動中の PokeCon を AI から直接リアルタイム操作（ボタン・十字キー・左右スティック送出＋操作直後の画像同時取得）およびコマンド制御（`reload` / `run` / `stop`）するための層。HTTP Keep-Alive と常駐 stdio MCP サーバ（`tools/pokecon_mcp.py`）により、1 手ごとのプロセス起動・TCP 接続の遅延を排除する。
+
+### 3.1 オプトイン境界と安全ガード
+
+- `--control-api`（`mode: "readonly"`）は従来どおり読み取り専用を維持し、すべての書き込み・入力エンドポイントは `403 mode_readonly` で拒否する。
+- `--control-api-write`（`mode: "readwrite"`）を指定した場合のみ、以下の 5 本を開放する。
+- **所有者分離と調停統合**: 直接入力はすべて `Sender` へ `source="ai_control"` として投入し、`arbitration`（`human` モード時は `409 arbitration_rejected`）および live/legacy 送信経路と共存する。コマンド実行中は `409 busy`、未接続時は `409 not_connected` で拒否する。
+- **同意・時間上限・デッドマン**: `commands/run`・`input/actions`・`input/posture` は `allow_input: true` 必須。`HOME` / `CAPTURE` は `allow_system_buttons: true` 無しで `403 forbidden_button`。`input/posture` は `ttl_ms`（50〜5000ms）必須で、更新途絶時に自動解放する。`input/actions` は合計 10 秒上限＋`finally` で必ず解放する。
+- **GUI スレッド委譲**: コマンド実行・停止・リロードは `UiInbox.post`＋タイムアウト付き `Future`（5 秒上限）で GUI スレッドへ委譲し、HTTP サーバスレッドから Tk を直接触らない。
+
+### 3.2 追加エンドポイント・CLI
+
+| エンドポイント | CLI 例（`uv run --frozen python tools/pokecon_ctl.py ...`） | 動作・エラー契約 |
+|---|---|---|
+| `POST /v1/input/actions` | `input --press A,B --left-stick UP --duration-ms 80 --allow-input [--return-frame --out .tmp/f.jpg] --json` | 短い操作列（最大 32 件・合計 10 秒上限）を本体側で高精度実行し、終了後に `ai_control` を解放。`return_frame` 指定時は直後のフレームを 1 往復で同時返却。 |
+| `POST /v1/input/posture` | `posture --ttl-ms 300 --buttons ZL --left-stick 90:1.0 --allow-input [--return-frame] --json` | デッドマンタイマー付きで姿勢保持（省略項目は中立）。更新が途絶えると自動解放。 |
+| `POST /v1/input/neutral` | `neutral [--all] [--return-frame] --json` | `ai_control`（`--all` で全所有者）を即時中立化（`allow_input` 不要）。 |
+| `POST /v1/commands/run` | `run "MyScript" --max-seconds 30 --allow-input [--answers ans.json] [--input-policy fail\|default] --json` | `NAME` / `class_name` / 相対 `file` でコマンド解決。`POKECON_INPUTS` 不足時は `400 input_required`＋`details.missing`。上限到達で自動停止。 |
+| `POST /v1/commands/control` | `control stop\|pause\|resume\|reload --json` | `stop` は最優先停止、`pause` / `resume` は冪等切替、`reload` は待機中のみモジュール再読込。 |
+
+### 3.3 常駐 stdio MCP サーバ（`tools/pokecon_mcp.py`）
+
+外部 SDK 依存ゼロ（標準ライブラリのみ）の JSON-RPC 2.0 over stdio サーバ。プロファイル別に Keep-Alive `ControlClient` を保持し、読み取り 7 本（既定）＋`--enable-write` 時に制御・直接入力 5 本（計 12 本）を公開する。`pokecon_frame` および `return_frame` 付き入力の結果は MCP `image` コンテンツブロックとして直接返却するため、一時ファイル経由の読み込みが不要になる。
+
+```powershell
+# 1. 本体起動（利用者が 1 回起動しておく）
+uv run --frozen python SerialController/Window.py --profile switch1 --control-api-write
+
+# 2. MCP クライアントからの常駐起動コマンド例
+uv run --frozen python tools/pokecon_mcp.py --profile switch1 --enable-write
+```

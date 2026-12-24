@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -10,7 +11,14 @@ from typing import Any
 import cv2
 import numpy as np
 import pytest
-from pokecon.domain.control_protocol import ControlLogRing
+from pokecon.domain.control_protocol import (
+    ControlLogRing,
+    ControlOperationError,
+    InputActionsRequest,
+    InputNeutralRequest,
+    InputPostureRequest,
+    RunCommandRequest,
+)
 from pokecon.runtime.control_client import ControlApiError, ControlClient
 from pokecon.runtime.control_server import ControlServer
 
@@ -182,5 +190,232 @@ def test_control_server_no_frame_returns_404(tmp_path: Path) -> None:
             client.frame()
         assert exc_info.value.status == 404
         assert exc_info.value.code == "no_frame"
+    finally:
+        server.stop()
+
+
+class _FakeWriteProvider:
+    def __init__(self) -> None:
+        self.runs: list[RunCommandRequest] = []
+        self.actions: list[str] = []
+        self.input_action_reqs: list[InputActionsRequest] = []
+        self.posture_reqs: list[InputPostureRequest] = []
+        self.neutral_reqs: list[InputNeutralRequest] = []
+        self.busy = False
+        self.require_input = False
+
+    def run_command(self, request: RunCommandRequest) -> dict[str, Any]:
+        if self.busy:
+            raise ControlOperationError("busy", "別コマンド実行中です", status=409)
+        if self.require_input and "count" not in request.answers:
+            raise ControlOperationError(
+                "input_required",
+                "引数が不足しています",
+                status=400,
+                details={"missing": [{"key": "count", "kind": "int"}]},
+            )
+        self.runs.append(request)
+        return {
+            "status": "started",
+            "name": request.target,
+            "max_seconds": request.max_seconds,
+            "inputs": dict(request.answers),
+        }
+
+    def control_command(self, action: str) -> dict[str, Any]:
+        self.actions.append(action)
+        return {"action": action, "ok": True}
+
+    def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+        self.input_action_reqs.append(request)
+        return {
+            "status": "ok",
+            "source": "ai_control",
+            "steps_executed": len(request.steps),
+            "elapsed_ms": 1.0,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+    def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]:
+        self.posture_reqs.append(request)
+        return {
+            "status": "active",
+            "source": "ai_control",
+            "ttl_ms": request.ttl_ms,
+            "deadman_armed": True,
+            "posture": {
+                "btn": sum(int(b) for b in request.buttons),
+                "hat": int(request.hat) if request.hat is not None else 8,
+                "lx": request.left_stick[0],
+                "ly": request.left_stick[1],
+                "rx": request.right_stick[0],
+                "ry": request.right_stick[1],
+            },
+        }
+
+    def input_neutral(self, request: InputNeutralRequest) -> dict[str, Any]:
+        self.neutral_reqs.append(request)
+        return {
+            "status": "neutral",
+            "source": "ai_control",
+            "scope": "all" if request.clear_all else "ai_control",
+            "was_holding": True,
+            "deadman_cancelled": True,
+            "posture": {"btn": 0, "hat": 8, "lx": 128, "ly": 128, "rx": 128, "ry": 128},
+        }
+
+
+def test_control_server_readonly_rejects_write_endpoints(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=None)
+    server = ControlServer(provider, base_dir=app_dir, profile="ro_only")
+    rec = server.start()
+    try:
+        assert rec.mode == "readonly"
+        client = ControlClient.from_record(rec)
+        with pytest.raises(ControlApiError) as exc_run:
+            client.run_command("A連打", max_seconds=10, allow_input=True)
+        assert exc_run.value.status == 403
+        assert exc_run.value.code == "mode_readonly"
+
+        with pytest.raises(ControlApiError) as exc_ctrl:
+            client.control_command("reload")
+        assert exc_ctrl.value.status == 403
+        assert exc_ctrl.value.code == "mode_readonly"
+
+        with pytest.raises(ControlApiError) as exc_inp:
+            client.input_actions([{"press": "A"}], allow_input=True)
+        assert exc_inp.value.status == 403
+        assert exc_inp.value.code == "mode_readonly"
+
+        with pytest.raises(ControlApiError) as exc_pos:
+            client.input_posture(ttl_ms=200, allow_input=True, buttons=["A"])
+        assert exc_pos.value.status == 403
+        assert exc_pos.value.code == "mode_readonly"
+
+        with pytest.raises(ControlApiError) as exc_neu:
+            client.input_neutral()
+        assert exc_neu.value.status == 403
+        assert exc_neu.value.code == "mode_readonly"
+    finally:
+        server.stop()
+
+
+def test_control_server_readwrite_run_and_control(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=None)
+    writer = _FakeWriteProvider()
+    server = ControlServer(
+        provider,
+        base_dir=app_dir,
+        profile="rw_prof",
+        write_provider=writer,
+    )
+    rec = server.start()
+    try:
+        assert rec.mode == "readwrite"
+        client = ControlClient.from_record(rec)
+        assert client.health()["mode"] == "readwrite"
+
+        # allow_input=False はサーバ側のプロトコル検証で 400 拒否
+        with pytest.raises(ControlApiError) as exc_unallowed:
+            client.run_command("A連打", max_seconds=10, allow_input=False)
+        assert exc_unallowed.value.status == 400
+        assert exc_unallowed.value.code == "input_not_allowed"
+
+        # input_required と details の伝播
+        writer.require_input = True
+        with pytest.raises(ControlApiError) as exc_missing:
+            client.run_command("A連打", max_seconds=10, allow_input=True)
+        assert exc_missing.value.status == 400
+        assert exc_missing.value.code == "input_required"
+        assert exc_missing.value.details == {
+            "missing": [{"key": "count", "kind": "int"}]
+        }
+
+        # answers 指定で開始成功
+        started = client.run_command(
+            "A連打", max_seconds=15.0, allow_input=True, answers={"count": 3}
+        )
+        assert started["status"] == "started"
+        assert started["inputs"] == {"count": 3}
+        assert len(writer.runs) == 1
+
+        # busy 時は 409
+        writer.busy = True
+        with pytest.raises(ControlApiError) as exc_busy:
+            client.run_command("A連打", max_seconds=10, allow_input=True)
+        assert exc_busy.value.status == 409
+        assert exc_busy.value.code == "busy"
+
+        # control エンドポイント（stop / pause / resume / reload）
+        for act in ("pause", "resume", "stop", "reload"):
+            res = client.control_command(act)
+            assert res["action"] == act
+        assert writer.actions == ["pause", "resume", "stop", "reload"]
+    finally:
+        server.stop()
+
+
+def test_control_server_realtime_input_return_frame_and_keepalive(
+    tmp_path: Path,
+) -> None:
+    app_dir = tmp_path / "app"
+    frame = _make_sample_frame_and_template(app_dir)
+    provider = _FakeProvider(app_dir, frame=frame)
+    writer = _FakeWriteProvider()
+    server = ControlServer(
+        provider,
+        base_dir=app_dir,
+        profile="rt_prof",
+        write_provider=writer,
+    )
+    rec = server.start()
+    try:
+        with ControlClient.from_record(rec) as client:
+            # 1) input/actions + return_frame=True で 1 往復に画像を同時返却
+            res_a = client.input_actions(
+                [{"buttons": ["A"], "duration_ms": 20, "wait_ms": 10}],
+                allow_input=True,
+                return_frame={"format": "png", "max_width": 80},
+            )
+            assert res_a["steps_executed"] == 1
+            assert isinstance(res_a["frame"], dict)
+            assert res_a["frame"]["width"] == 80
+            assert res_a["frame"]["mime_type"] == "image/png"
+            decoded = base64.b64decode(res_a["frame"]["data_base64"])
+            assert decoded.startswith(b"\x89PNG")
+
+            # Keep-Alive 接続（同じ HTTPConnection）が維持されていること
+            conn1 = client._conn
+            assert conn1 is not None
+
+            # 2) HOME ボタンは allow_system_buttons 無しで 403 forbidden_button
+            with pytest.raises(ControlApiError) as exc_sys:
+                client.input_actions([{"buttons": ["HOME"]}], allow_input=True)
+            assert exc_sys.value.status == 403
+            assert exc_sys.value.code == "forbidden_button"
+
+            # 3) input/posture + return_frame=True
+            res_p = client.input_posture(
+                ttl_ms=300,
+                allow_input=True,
+                buttons=["B"],
+                left_stick="UP",
+                return_frame=True,
+            )
+            assert res_p["status"] == "active"
+            assert res_p["ttl_ms"] == 300
+            assert res_p["posture"]["ly"] == 255
+            assert res_p["frame"]["mime_type"] == "image/jpeg"
+
+            # 4) input/neutral
+            res_n = client.input_neutral(clear_all=False, return_frame=True)
+            assert res_n["status"] == "neutral"
+            assert res_n["scope"] == "ai_control"
+            assert res_n["frame"]["mime_type"] == "image/jpeg"
+
+            # 複数リクエスト後も同じ Keep-Alive ソケットが再利用されている
+            assert client._conn is conn1
     finally:
         server.stop()
