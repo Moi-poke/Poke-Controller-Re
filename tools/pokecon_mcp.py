@@ -46,7 +46,7 @@ _PROFILE_PROP: dict[str, Any] = {
 _RETURN_FRAME_PROPS: dict[str, Any] = {
     "return_frame": {
         "type": ["boolean", "object"],
-        "description": "true または {format, max_width, quality, crop, settle_ms} を指定すると操作直後の画像を MCP image ブロックで同時返却する",
+        "description": "true または {format, max_width, quality, crop, settle_ms, diff_crop} を指定すると操作直後の画像を MCP image ブロックで同時返却する。diff_crop=true では操作前フレームとの差分領域だけを切り出して返し、メタに diff_bbox/diff_ratio を含める",
     },
     "settle_ms": {
         "type": "integer",
@@ -220,7 +220,7 @@ def _write_tools() -> list[dict[str, Any]]:
     return [
         {
             "name": "pokecon_input_actions",
-            "description": "ボタン・十字キー・左右スティックの短い操作列を低遅延に実行する（source='ai_control'）。return_frame=true で操作直後の画像も同時返却する。",
+            "description": "ボタン・十字キー・左右スティックの短い操作列を低遅延に実行する（source='ai_control'）。return_frame=true で操作直後の画像も同時返却する。各ステップに expect_change=true を付けるとサーバ側で画面変化を検証し、変化がなければ自動リトライして steps 結果（attempts/changed）を返す。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -230,13 +230,18 @@ def _write_tools() -> list[dict[str, Any]]:
                         "minItems": 1,
                         "maxItems": 32,
                         "items": {"type": "object"},
-                        "description": "[{buttons/press, hat, left_stick, right_stick, duration_ms, wait_ms}]",
+                        "description": "[{buttons/press, hat, left_stick, right_stick, duration_ms, wait_ms, expect_change, expect_retries, verify_settle_ms}]",
                     },
                     "allow_input": {
                         "type": "boolean",
                         "description": "必須: true で実行を許可",
                     },
                     "allow_system_buttons": {"type": "boolean", "default": False},
+                    "timeout_s": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "この操作の応答待ちタイムアウト秒（見積もられた必要時間より短くはならない。長押し等で明示したい場合に指定）",
+                    },
                     **_RETURN_FRAME_PROPS,
                 },
                 "required": ["actions", "allow_input"],
@@ -502,6 +507,12 @@ class PokeConMcpServer:
                 crop=crop,
             )
             mime = hdrs.get("content-type", f"image/{fmt}").split(";", 1)[0].strip()
+            cam_opened_raw = hdrs.get("x-camera-opened")
+            camera_opened = (
+                True
+                if cam_opened_raw == "true"
+                else (False if cam_opened_raw == "false" else None)
+            )
             meta = {
                 "format": fmt,
                 "mime_type": mime,
@@ -510,6 +521,8 @@ class PokeConMcpServer:
                 "source_width": int(hdrs.get("x-source-width", "0")),
                 "source_height": int(hdrs.get("x-source-height", "0")),
                 "frame_ts": float(hdrs.get("x-frame-ts", "0")),
+                "camera_opened": camera_opened,
+                "blank": hdrs.get("x-frame-blank") == "true",
             }
             return {
                 "content": [
@@ -545,12 +558,20 @@ class PokeConMcpServer:
             )
             return {"content": [_text_block(res_h)], "isError": False}
         if name == "pokecon_input_actions":
+            raw_timeout_s = args.get("timeout_s")
+            timeout_s = (
+                float(raw_timeout_s)
+                if isinstance(raw_timeout_s, (int, float))
+                and not isinstance(raw_timeout_s, bool)
+                else None
+            )
             res_a = client.input_actions(
                 list(args["actions"]),
                 allow_input=bool(args.get("allow_input", False)),
                 allow_system_buttons=bool(args.get("allow_system_buttons", False)),
                 return_frame=args.get("return_frame", False),
                 settle_ms=int(args.get("settle_ms", 0)),
+                timeout_s=timeout_s,
             )
             return _extract_inline_image_result(res_a)
         if name == "pokecon_input_posture":

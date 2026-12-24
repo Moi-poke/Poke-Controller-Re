@@ -153,17 +153,25 @@ def _add_return_frame_args(parser: argparse.ArgumentParser) -> None:
         default=0,
         help="--return-frame 撮影前の待機ミリ秒（既定: 0）",
     )
+    parser.add_argument(
+        "--return-frame-diff-crop",
+        action="store_true",
+        help="操作前フレームとの差分領域だけを切り出して撮影する",
+    )
 
 
 def _return_frame_spec(args: argparse.Namespace) -> bool | dict[str, Any]:
     if not getattr(args, "return_frame", False):
         return False
-    return {
+    spec: dict[str, Any] = {
         "format": args.fmt,
         "max_width": args.max_width,
         "quality": args.quality,
         "settle_ms": args.settle_ms,
     }
+    if getattr(args, "return_frame_diff_crop", False):
+        spec["diff_crop"] = True
+    return spec
 
 
 def _save_inline_frame_if_needed(data: Any, out_raw: str | None) -> None:
@@ -378,6 +386,23 @@ def _build_parser() -> argparse.ArgumentParser:
         "--wait-ms", type=int, default=0, help="解放後の待機ミリ秒（既定: 0）"
     )
     inp_p.add_argument(
+        "--expect-change",
+        action="store_true",
+        help="サーバ側で画面変化を検証し、なければ自動リトライする",
+    )
+    inp_p.add_argument(
+        "--expect-retries",
+        type=int,
+        default=None,
+        help="expect_change 時のリトライ回数（既定: 1）",
+    )
+    inp_p.add_argument(
+        "--verify-settle-ms",
+        type=int,
+        default=None,
+        help="expect_change 時の検証前待機ミリ秒（既定: 350）",
+    )
+    inp_p.add_argument(
         "--actions-json", default=None, help="アクション配列 JSON 文字列"
     )
     inp_p.add_argument(
@@ -471,6 +496,12 @@ def _build_actions_from_args(args: argparse.Namespace) -> list[dict[str, Any]]:
         step["left_stick"] = _parse_stick_arg(args.left_stick)
     if args.right_stick is not None:
         step["right_stick"] = _parse_stick_arg(args.right_stick)
+    if getattr(args, "expect_change", False):
+        step["expect_change"] = True
+        if args.expect_retries is not None:
+            step["expect_retries"] = int(args.expect_retries)
+        if args.verify_settle_ms is not None:
+            step["verify_settle_ms"] = int(args.verify_settle_ms)
     return [step]
 
 

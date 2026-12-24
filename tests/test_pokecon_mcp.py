@@ -318,3 +318,55 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         assert writer.neutral_calls == 1
     finally:
         server.stop()
+
+
+def test_pokecon_mcp_expect_change_and_diff_crop_meta(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _McpReadProvider(app_dir)
+    writer = _McpWriteProvider()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="mcp_expect", write_provider=writer
+    )
+    server.start()
+    try:
+        resps = _run_mcp_session(
+            app_dir,
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_input_actions",
+                        "arguments": {
+                            "actions": [
+                                {
+                                    "buttons": ["A"],
+                                    "duration_ms": 20,
+                                    "expect_change": True,
+                                    "expect_retries": 1,
+                                    "verify_settle_ms": 10,
+                                }
+                            ],
+                            "allow_input": True,
+                            "timeout_s": 30,
+                            "return_frame": {"diff_crop": True, "max_width": 640},
+                        },
+                    },
+                }
+            ],
+            enable_write=True,
+        )
+        result = resps[0]["result"]
+        assert result["isError"] is False
+        meta = json.loads(result["content"][0]["text"])
+        # 静止画なので検証リトライで2回実行され、changed=False が返る
+        assert writer.input_calls == 2
+        assert meta["steps"] == [
+            {"index": 0, "expect_change": True, "attempts": 2, "changed": False}
+        ]
+        # 変化なしのため差分クロップは全体へフォールバックする
+        assert meta["frame"]["diff_crop"] is False
+        assert meta["frame"]["width"] == 160
+    finally:
+        server.stop()

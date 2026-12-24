@@ -26,9 +26,12 @@ from pokecon.domain.control_protocol import (
     AI_CONTROL_SOURCE,
     CONTROL_LOG_RING,
     DEFAULT_LOG_LIMIT,
+    EXPECT_RECHECK_SETTLE_MS,
+    EXPECT_RETRY_BACKOFF_MS,
     STICK_CENTER,
     ControlLogRing,
     ControlOperationError,
+    InputActionStep,
     InputActionsRequest,
     InputNeutralRequest,
     InputPostureRequest,
@@ -36,6 +39,11 @@ from pokecon.domain.control_protocol import (
     normalize_profile_key,
 )
 from pokecon.paths import BASE_DIR
+from pokecon.runtime.control_server import (
+    frame_gray_small,
+    signature_changed,
+    wait_for_signature_change,
+)
 
 _T = TypeVar("_T")
 GUI_DISPATCH_TIMEOUT_S = 5.0
@@ -99,6 +107,9 @@ def _serialize_command_class(
 
 class AppControlAdapter:
     """PokeControllerApp に対する読み取り＋安全コマンド制御アダプタ。"""
+
+    #: expect_change 検証をステップ実行中（保持中・解放前＋frame_seq 待ち）に自前で行う。
+    supports_step_verify: bool = True
 
     def __init__(
         self,
@@ -341,16 +352,91 @@ class AppControlAdapter:
         return self._log_ring.read(tab=tab, since=since, limit=limit)
 
     def get_latest_frame(self) -> tuple[Any | None, float]:
+        frame, ts, _seq = self.get_latest_frame_with_seq(copy=False)
+        return frame, ts
+
+    def get_latest_frame_with_seq(
+        self, *, copy: bool = False
+    ) -> tuple[Any | None, float, int | None]:
+        """最新フレーム・時刻・フレーム世代番号を返す（copy=True で共有メモリ上書きを防ぐ）。"""
         cam = getattr(self._app, "camera", None)
         if cam is None:
-            return None, 0.0
-        try:
-            frame = cam.readFrame()
-        except Exception:
-            return None, 0.0
+            return None, 0.0, None
+        frame: Any = None
+        seq: int | None = None
+        read_with_seq = getattr(cam, "readFrameWithSeq", None)
+        if callable(read_with_seq):
+            try:
+                frame, raw_seq = read_with_seq(copy=copy)
+                seq = int(raw_seq) if raw_seq is not None else None
+            except TypeError:
+                try:
+                    frame, raw_seq = read_with_seq()
+                    seq = int(raw_seq) if raw_seq is not None else None
+                    if copy and frame is not None and hasattr(frame, "copy"):
+                        frame = frame.copy()
+                except Exception:
+                    return None, 0.0, None
+            except Exception:
+                return None, 0.0, None
+        else:
+            try:
+                frame = cam.readFrame(copy=copy)
+            except TypeError:
+                try:
+                    frame = cam.readFrame()
+                    if copy and frame is not None and hasattr(frame, "copy"):
+                        frame = frame.copy()
+                except Exception:
+                    return None, 0.0, None
+            except Exception:
+                return None, 0.0, None
+            seq_fn = getattr(cam, "frame_seq", None)
+            if callable(seq_fn):
+                try:
+                    raw_seq = seq_fn()
+                    seq = int(raw_seq) if raw_seq is not None else None
+                except Exception:
+                    seq = None
         if frame is None:
-            return None, 0.0
-        return frame, time.time()
+            return None, 0.0, seq
+        return frame, time.time(), seq
+
+    def wait_for_frame(
+        self, after_seq: int, timeout_s: float
+    ) -> tuple[Any | None, float, int | None]:
+        """after_seq より新しいフレーム世代が公開されるまで待機して返す。
+
+        camera_thread は wait_for_frame() へ委譲し、camera_process は
+        frame_seq() を短周期でポーリングする。
+        """
+        cam = getattr(self._app, "camera", None)
+        if cam is None:
+            return None, 0.0, None
+        timeout = max(0.0, float(timeout_s))
+        if timeout > 0.0:
+            wait_fn = getattr(cam, "wait_for_frame", None)
+            if callable(wait_fn):
+                try:
+                    wait_fn(after_seq, timeout)
+                except Exception:
+                    pass
+            elif callable(getattr(cam, "frame_seq", None)):
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    try:
+                        cur = int(cam.frame_seq())
+                    except Exception:
+                        break
+                    if cur != after_seq:
+                        break
+                    remain = deadline - time.monotonic()
+                    if remain <= 0.0:
+                        break
+                    time.sleep(min(0.008, remain))
+            else:
+                time.sleep(timeout)
+        return self.get_latest_frame_with_seq(copy=True)
 
     # -- ControlWriteProvider ----------------------------------------------
 
@@ -788,48 +874,173 @@ class AppControlAdapter:
                 pass
         return {}
 
+    def _execute_step_once(self, sender: Any, step: InputActionStep) -> None:
+        has_input = (
+            bool(step.buttons)
+            or step.hat is not None
+            or step.left_stick is not None
+            or step.right_stick is not None
+        )
+        if has_input:
+            self._apply_ai_posture(
+                sender,
+                buttons=step.buttons,
+                hat=step.hat,
+                left_stick=step.left_stick,
+                right_stick=step.right_stick,
+                replace=True,
+            )
+            if step.duration_ms > 0:
+                time.sleep(step.duration_ms / 1000.0)
+            self._release_ai_owner(sender)
+        if step.wait_ms > 0:
+            time.sleep(step.wait_ms / 1000.0)
+
+    def _hold_and_check_change(
+        self,
+        sender: Any,
+        step: InputActionStep,
+        before_sig: Any,
+        cur_seq: int | None,
+    ) -> tuple[bool, int | None, bool]:
+        """姿勢を適用して保持中（解放前）に画面変化を監視し、指定時間満了後に解放する。"""
+        self._apply_ai_posture(
+            sender,
+            buttons=step.buttons,
+            hat=step.hat,
+            left_stick=step.left_stick,
+            right_stick=step.right_stick,
+            replace=True,
+        )
+        hold_s = step.duration_ms / 1000.0
+        hold_deadline = time.monotonic() + hold_s
+        held_changed = False
+        saw_hold_new = False
+        try:
+            if hold_s > 0.0:
+                held_changed, cur_seq, saw_hold_new = wait_for_signature_change(
+                    self, before_sig, cur_seq, hold_s
+                )
+                remain = hold_deadline - time.monotonic()
+                if remain > 0.0:
+                    time.sleep(remain)
+            if not held_changed:
+                frame, _ts, seq = self.get_latest_frame_with_seq(copy=True)
+                if seq is not None and cur_seq is not None and seq != cur_seq:
+                    saw_hold_new = True
+                    cur_seq = seq
+                sig = frame_gray_small(frame)
+                if sig is not None and signature_changed(before_sig, sig):
+                    held_changed = True
+        finally:
+            self._release_ai_owner(sender)
+        return held_changed, cur_seq, saw_hold_new
+
+    def _execute_step_verified(
+        self, sender: Any, step: InputActionStep
+    ) -> tuple[int, bool | None]:
+        """保持中検証（解放前）＋解放後検証＋frame_seq 待ちで expect_change ステップを実行する。"""
+        base_frame, _ts, cur_seq = self.get_latest_frame_with_seq(copy=True)
+        before_sig = frame_gray_small(base_frame)
+        if before_sig is None:
+            self._execute_step_once(sender, step)
+            return 1, None
+
+        attempts = 0
+        changed = False
+        while True:
+            attempts += 1
+            held_changed, cur_seq, saw_hold_new = self._hold_and_check_change(
+                sender, step, before_sig, cur_seq
+            )
+            if step.wait_ms > 0:
+                time.sleep(step.wait_ms / 1000.0)
+            if held_changed:
+                return attempts, True
+
+            changed, cur_seq, saw_post_new = wait_for_signature_change(
+                self,
+                before_sig,
+                cur_seq,
+                step.verify_settle_ms / 1000.0,
+                check_immediate=True,
+            )
+            if changed:
+                return attempts, True
+
+            saw_any_new = saw_hold_new or saw_post_new
+            if attempts <= step.expect_retries or (
+                cur_seq is not None and not saw_any_new
+            ):
+                changed, cur_seq, _saw_re = wait_for_signature_change(
+                    self,
+                    before_sig,
+                    cur_seq,
+                    EXPECT_RECHECK_SETTLE_MS / 1000.0,
+                    check_immediate=True,
+                )
+                if changed:
+                    return attempts, True
+
+            if attempts > step.expect_retries:
+                return attempts, False
+
+            time.sleep(EXPECT_RETRY_BACKOFF_MS * attempts / 1000.0)
+            fresh_frame, _ts, fresh_seq = self.get_latest_frame_with_seq(copy=True)
+            fresh_sig = frame_gray_small(fresh_frame)
+            if fresh_sig is not None and signature_changed(before_sig, fresh_sig):
+                return attempts, True
+            if fresh_seq is not None:
+                cur_seq = fresh_seq
+
     def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
         self._require_runner_idle()
         sender = self._require_connected_sender()
         self._cancel_deadman()
         t0 = time.monotonic()
         executed = 0
+        has_verify = any(step.expect_change for step in request.steps)
+        step_results: list[dict[str, Any]] = []
         with self._input_lock:
             self._require_runner_idle()
             try:
-                for step in request.steps:
-                    has_input = (
-                        bool(step.buttons)
-                        or step.hat is not None
-                        or step.left_stick is not None
-                        or step.right_stick is not None
-                    )
-                    if has_input:
-                        self._apply_ai_posture(
-                            sender,
-                            buttons=step.buttons,
-                            hat=step.hat,
-                            left_stick=step.left_stick,
-                            right_stick=step.right_stick,
-                            replace=True,
+                for idx, step in enumerate(request.steps):
+                    if step.expect_change:
+                        attempts, changed = self._execute_step_verified(sender, step)
+                        step_results.append(
+                            {
+                                "index": idx,
+                                "expect_change": True,
+                                "attempts": attempts,
+                                "changed": changed,
+                            }
                         )
-                        if step.duration_ms > 0:
-                            time.sleep(step.duration_ms / 1000.0)
-                        self._release_ai_owner(sender)
+                    else:
+                        self._execute_step_once(sender, step)
+                        if has_verify:
+                            step_results.append(
+                                {
+                                    "index": idx,
+                                    "expect_change": False,
+                                    "attempts": 1,
+                                    "changed": None,
+                                }
+                            )
                     executed += 1
-                    if step.wait_ms > 0:
-                        time.sleep(step.wait_ms / 1000.0)
             finally:
                 self._release_ai_owner(sender)
 
         elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
-        return {
+        result: dict[str, Any] = {
             "status": "ok",
             "source": AI_CONTROL_SOURCE,
             "steps_executed": executed,
             "elapsed_ms": elapsed_ms,
             "posture": self._sender_snapshot(sender),
         }
+        if has_verify:
+            result["steps"] = step_results
+        return result
 
     def set_input_posture(self, request: InputPostureRequest) -> dict[str, Any]:
         self._require_runner_idle()

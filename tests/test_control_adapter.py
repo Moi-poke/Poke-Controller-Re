@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from pokecon.app.control_adapter import AppControlAdapter
 from pokecon.domain.Keys import Button, Hat
@@ -470,4 +471,202 @@ def test_adapter_realtime_input_guards_disconnected_busy_and_arbitration(
         assert exc_arb.value.status == 409
         assert exc_arb.value.code == "arbitration_rejected"
     finally:
+        adapter.cancel_timers()
+
+
+def _make_block_frame() -> np.ndarray:
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    frame[40:80, 60:100] = (255, 255, 255)
+    return frame
+
+
+class _StickMirrorCamera:
+    """スティックが傾いている間だけ変化フレームを返し、解放すると黒（中央）に戻る疑似カメラ。"""
+
+    def __init__(self, sender: Sender) -> None:
+        self._sender = sender
+        self._seq = 1
+        self._black = np.zeros((120, 160, 3), dtype=np.uint8)
+        self._tilted = _make_block_frame()
+
+    def isOpened(self) -> bool:
+        return True
+
+    def readFrameWithSeq(self, copy: bool = False) -> tuple[np.ndarray, int]:
+        tilted = self._sender.snapshot()["ly"] == 255
+        frame = self._tilted if tilted else self._black
+        self._seq += 1
+        return (frame.copy() if copy else frame), self._seq
+
+    def frame_seq(self) -> int:
+        return self._seq
+
+
+def test_adapter_expect_change_verifies_while_held_stick_tilt(tmp_path: Path) -> None:
+    transport = _FakeTransport(opened=True)
+    sender = Sender(False, if_print=False, transport=transport)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    app.camera = _StickMirrorCamera(sender)  # type: ignore[assignment]
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    try:
+        # 1) 保持中だけ変化するスティック傾け -> 解放前の保持中判定で changed=True, attempts=1
+        res = adapter.input_actions(
+            InputActionsRequest(
+                steps=(
+                    InputActionStep(
+                        left_stick=(STICK_CENTER, 255),
+                        duration_ms=120,
+                        expect_change=True,
+                        expect_retries=2,
+                        verify_settle_ms=10,
+                    ),
+                )
+            )
+        )
+        assert res["steps"] == [
+            {"index": 0, "expect_change": True, "attempts": 1, "changed": True}
+        ]
+        # 解放後は中央へ戻っている
+        assert sender.snapshot()["ly"] == STICK_CENTER
+
+        # 2) 画面が変化しない静止カメラ -> 再送後に changed=False, attempts=2
+        class _StaticCam:
+            def __init__(self) -> None:
+                self._buf = np.zeros((120, 160, 3), dtype=np.uint8)
+                self._seq = 10
+
+            def isOpened(self) -> bool:
+                return True
+
+            def readFrameWithSeq(self, copy: bool = False) -> tuple[np.ndarray, int]:
+                return (self._buf.copy() if copy else self._buf), self._seq
+
+            def frame_seq(self) -> int:
+                return self._seq
+
+        app.camera = _StaticCam()  # type: ignore[assignment]
+        res_ng = adapter.input_actions(
+            InputActionsRequest(
+                steps=(
+                    InputActionStep(
+                        buttons=(Button.A,),
+                        duration_ms=10,
+                        expect_change=True,
+                        expect_retries=1,
+                        verify_settle_ms=10,
+                    ),
+                )
+            )
+        )
+        assert res_ng["steps"] == [
+            {"index": 0, "expect_change": True, "attempts": 2, "changed": False}
+        ]
+    finally:
+        adapter.cancel_timers()
+
+
+class _DelayedSeqCamera:
+    """入力送信から delay_s 後に新フレーム世代を公開する疑似カメラ（共有メモリ破壊防止も確認）。"""
+
+    def __init__(self, *, delay_s: float) -> None:
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._buf = np.zeros((120, 160, 3), dtype=np.uint8)
+        self._seq = 1
+        self._delay_s = delay_s
+        self._scheduled = False
+        self._timer: threading.Timer | None = None
+
+    def isOpened(self) -> bool:
+        return True
+
+    def trigger_delayed_change(self) -> None:
+        with self._lock:
+            if self._scheduled:
+                return
+            self._scheduled = True
+
+        def _publish() -> None:
+            with self._cond:
+                # 共有メモリのインプレース上書きを模擬
+                self._buf[40:80, 60:100] = (255, 255, 255)
+                self._seq += 1
+                self._cond.notify_all()
+
+        self._timer = threading.Timer(self._delay_s, _publish)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def cancel(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def readFrameWithSeq(self, copy: bool = False) -> tuple[np.ndarray, int]:
+        with self._lock:
+            return (self._buf.copy() if copy else self._buf), self._seq
+
+    def frame_seq(self) -> int:
+        with self._lock:
+            return self._seq
+
+
+class _DelayedSeqCameraWithWait(_DelayedSeqCamera):
+    """camera_thread 相当の wait_for_frame() を持つ疑似カメラ。"""
+
+    def wait_for_frame(self, after_seq: int, timeout: float) -> int:
+        with self._cond:
+            self._cond.wait_for(lambda: self._seq != after_seq, timeout=timeout)
+            return self._seq
+
+
+class _TriggeringTransport(_FakeTransport):
+    def __init__(self, cam: _DelayedSeqCamera) -> None:
+        super().__init__(opened=True)
+        self._cam = cam
+        self.press_rows = 0
+
+    def send_row(self, row: str, measure_perf: bool = True) -> None:
+        super().send_row(row, measure_perf=measure_perf)
+        if not row.startswith("0x0003 8 80 80 80 80"):
+            self.press_rows += 1
+            self._cam.trigger_delayed_change()
+
+
+@pytest.mark.parametrize("with_wait_fn", [True, False])
+def test_adapter_expect_change_waits_for_frame_seq_on_lag(
+    tmp_path: Path, with_wait_fn: bool
+) -> None:
+    cam: _DelayedSeqCamera = (
+        _DelayedSeqCameraWithWait(delay_s=0.06)
+        if with_wait_fn
+        else _DelayedSeqCamera(delay_s=0.06)
+    )
+    transport = _TriggeringTransport(cam)
+    sender = Sender(False, if_print=False, transport=transport)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    app.camera = cam  # type: ignore[assignment]
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    try:
+        # verify_settle_ms=5ms と極端に短くても frame_seq 待ちにより誤再送しない
+        res = adapter.input_actions(
+            InputActionsRequest(
+                steps=(
+                    InputActionStep(
+                        buttons=(Button.A,),
+                        duration_ms=10,
+                        expect_change=True,
+                        expect_retries=2,
+                        verify_settle_ms=5,
+                    ),
+                )
+            )
+        )
+        assert res["steps"] == [
+            {"index": 0, "expect_change": True, "attempts": 1, "changed": True}
+        ]
+        assert transport.press_rows == 1
+    finally:
+        cam.cancel()
         adapter.cancel_timers()

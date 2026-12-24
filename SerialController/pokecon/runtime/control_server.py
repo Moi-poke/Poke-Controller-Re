@@ -29,6 +29,8 @@ from loguru import logger
 from pokecon.domain.control_protocol import (
     CONTROL_MODE_READONLY,
     CONTROL_MODE_READWRITE,
+    EXPECT_RECHECK_SETTLE_MS,
+    EXPECT_RETRY_BACKOFF_MS,
     MAX_CONTROL_BODY_BYTES,
     PROTOCOL_VERSION,
     ControlOperationError,
@@ -36,6 +38,7 @@ from pokecon.domain.control_protocol import (
     ControlWriteProvider,
     DiscoveryRecord,
     FrameReturnSpec,
+    InputActionsRequest,
     normalize_profile_key,
     parse_control_payload,
     parse_frame_query,
@@ -143,6 +146,14 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Source-Width", str(src_w))
         self.send_header("X-Source-Height", str(src_h))
         self.send_header("X-Frame-Ts", f"{frame_ts:.6f}")
+        source_meta = _frame_source_meta(self._owner._provider, frame)
+        self.send_header(
+            "X-Camera-Opened",
+            "unknown"
+            if source_meta["camera_opened"] is None
+            else ("true" if source_meta["camera_opened"] else "false"),
+        )
+        self.send_header("X-Frame-Blank", "true" if source_meta["blank"] else "false")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -258,9 +269,14 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                     "読み取り専用モード（--control-api）では実行できません（--control-api-write で起動してください）",
                 )
                 return
-            data, rf = _dispatch_write_route(route, wp, payload)
+            diff_baseline = None
+            if _payload_wants_diff_crop(payload):
+                diff_baseline, _, _ = read_frame_with_seq(owner._provider, copy=True)
+            data, rf = _dispatch_write_route(route, wp, payload, owner._provider)
             if rf is not None:
-                data["frame"] = _capture_frame_inline(owner._provider, rf)
+                data["frame"] = _capture_frame_inline(
+                    owner._provider, rf, diff_baseline
+                )
             self._send_json(200, {"ok": True, "data": data})
         except ControlOperationError as exc:
             self._send_error_json(exc.status, exc.code, str(exc), details=exc.details)
@@ -275,6 +291,7 @@ def _dispatch_write_route(
     route: str,
     wp: ControlWriteProvider,
     payload: dict[str, Any],
+    reader: ControlReadProvider | None = None,
 ) -> tuple[dict[str, Any], FrameReturnSpec | None]:
     """書き込み・リアルタイム入力ルートを検証して provider へ委譲する。"""
     if route == "/v1/commands/run":
@@ -283,6 +300,10 @@ def _dispatch_write_route(
         return wp.control_command(parse_control_payload(payload)), None
     if route == "/v1/input/actions":
         req_a = parse_input_actions_payload(payload)
+        if any(step.expect_change for step in req_a.steps) and not bool(
+            getattr(wp, "supports_step_verify", False)
+        ):
+            return _dispatch_actions_verified(wp, reader, req_a), req_a.return_frame
         return wp.input_actions(req_a), req_a.return_frame
     if route == "/v1/input/posture":
         req_p = parse_input_posture_payload(payload)
@@ -291,24 +312,339 @@ def _dispatch_write_route(
     return wp.input_neutral(req_n), req_n.return_frame
 
 
+_EXPECT_PIXEL_DELTA = 16
+_EXPECT_CHANGED_FRACTION = 0.002
+_DIFF_PIXEL_DELTA = 16
+_DIFF_MIN_RATIO = 0.0005
+_DIFF_MAX_AREA_RATIO = 0.85
+_DIFF_PAD = 24
+_SIGNATURE_STRIDE = 4
+
+
+def _payload_wants_diff_crop(payload: dict[str, Any]) -> bool:
+    """検証前の素読み判定（本検証は parse_frame_return が行う）。"""
+    rf = payload.get("return_frame")
+    return isinstance(rf, dict) and rf.get("diff_crop") is True
+
+
+def frame_gray_small(frame: Any) -> np.ndarray | None:
+    """検証用に間引いたグレースケール小画像を作る（常に新規配列・不正フレームは None）。"""
+    if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+        return None
+    arr = frame[::_SIGNATURE_STRIDE, ::_SIGNATURE_STRIDE]
+    if arr.ndim == 3:
+        arr = arr.mean(axis=2)
+    elif arr.ndim != 2:
+        return None
+    return arr.astype(np.float32)
+
+
+def read_frame_with_seq(
+    provider: ControlReadProvider | None, *, copy: bool = False
+) -> tuple[Any | None, float, int | None]:
+    """provider からフレーム・時刻・任意世代番号を取得する（copy=True で共有メモリ上書きを防ぐ）。"""
+    if provider is None:
+        return None, 0.0, None
+    fn = getattr(provider, "get_latest_frame_with_seq", None)
+    if callable(fn):
+        try:
+            frame, ts, seq = fn(copy=copy)
+        except TypeError:
+            try:
+                frame, ts, seq = fn()
+                if copy and isinstance(frame, np.ndarray):
+                    frame = frame.copy()
+            except Exception:
+                return None, 0.0, None
+        except Exception:
+            return None, 0.0, None
+        return frame, float(ts), int(seq) if seq is not None else None
+    try:
+        frame, ts = provider.get_latest_frame()
+    except Exception:
+        return None, 0.0, None
+    if copy and isinstance(frame, np.ndarray):
+        frame = frame.copy()
+    return frame, float(ts), None
+
+
+def wait_for_new_frame(
+    provider: ControlReadProvider | None,
+    after_seq: int | None,
+    timeout_s: float,
+) -> tuple[Any | None, float, int | None]:
+    """after_seq より新しいフレーム世代の公開を最大 timeout_s 秒待って返す。"""
+    if provider is None:
+        return None, 0.0, None
+    timeout = max(0.0, float(timeout_s))
+    if after_seq is None:
+        if timeout > 0.0:
+            time.sleep(timeout)
+        return read_frame_with_seq(provider, copy=True)
+    wait_fn = getattr(provider, "wait_for_frame", None)
+    if callable(wait_fn) and timeout > 0.0:
+        try:
+            res = wait_fn(after_seq, timeout)
+            if isinstance(res, tuple) and len(res) == 3:
+                frame, ts, seq = res
+                return frame, float(ts), int(seq) if seq is not None else None
+        except Exception:
+            pass
+        return read_frame_with_seq(provider, copy=True)
+    if timeout > 0.0:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            frame, ts, seq = read_frame_with_seq(provider, copy=False)
+            if seq is not None and seq != after_seq:
+                if isinstance(frame, np.ndarray):
+                    frame = frame.copy()
+                return frame, ts, seq
+            remain = deadline - time.monotonic()
+            if remain <= 0.0:
+                break
+            time.sleep(min(0.008, remain))
+    return read_frame_with_seq(provider, copy=True)
+
+
+def wait_for_signature_change(
+    provider: ControlReadProvider | None,
+    before_sig: np.ndarray,
+    last_seq: int | None,
+    timeout_s: float,
+    *,
+    check_immediate: bool = False,
+) -> tuple[bool, int | None, bool]:
+    """timeout_s 秒以内に before_sig から変化したフレームが届くか待つ。
+
+    戻り値: (changed, latest_seq, saw_new_frame)
+    フレーム世代番号（frame_seq）対応の provider では新フレームごとに署名比較し、
+    旧フレームのまま無変化と誤判定して早期終了しない。
+    """
+    if provider is None:
+        return False, last_seq, False
+    cur_seq = last_seq
+    saw_new_frame = False
+    if check_immediate:
+        frame, _ts, seq = read_frame_with_seq(provider, copy=True)
+        if seq is not None and last_seq is not None and seq != last_seq:
+            saw_new_frame = True
+            cur_seq = seq
+        sig = frame_gray_small(frame)
+        if sig is not None and signature_changed(before_sig, sig):
+            return True, cur_seq, saw_new_frame
+
+    timeout = max(0.0, float(timeout_s))
+    if timeout <= 0.0:
+        return False, cur_seq, saw_new_frame
+
+    if cur_seq is None:
+        time.sleep(timeout)
+        frame, _ts, seq = read_frame_with_seq(provider, copy=True)
+        sig = frame_gray_small(frame)
+        changed = sig is not None and signature_changed(before_sig, sig)
+        return changed, seq, False
+
+    deadline = time.monotonic() + timeout
+    while True:
+        remain = deadline - time.monotonic()
+        if remain <= 0.0:
+            break
+        t_iter = time.monotonic()
+        prev_seq = cur_seq
+        frame, _ts, new_seq = wait_for_new_frame(provider, prev_seq, remain)
+        if new_seq is not None and new_seq != prev_seq:
+            saw_new_frame = True
+            cur_seq = new_seq
+        sig = frame_gray_small(frame)
+        if sig is not None and signature_changed(before_sig, sig):
+            return True, cur_seq, saw_new_frame
+        if new_seq is None or new_seq == prev_seq:
+            elapsed = time.monotonic() - t_iter
+            left = deadline - time.monotonic()
+            if elapsed < 0.002 and left > 0.0:
+                time.sleep(min(0.005, left))
+            elif left <= 0.0:
+                break
+    return False, cur_seq, saw_new_frame
+
+
+def signature_changed(before: np.ndarray, after: np.ndarray) -> bool:
+    """画素差が閾値を超えた画素の割合で画面変化を判定する。"""
+    if before.shape != after.shape:
+        return True
+    diff = np.abs(before - after)
+    return float((diff > _EXPECT_PIXEL_DELTA).mean()) >= _EXPECT_CHANGED_FRACTION
+
+
+def _dispatch_actions_verified(
+    wp: ControlWriteProvider,
+    reader: ControlReadProvider | None,
+    req: InputActionsRequest,
+) -> dict[str, Any]:
+    """supports_step_verify 非対応の write provider 向け後方互換フォールバック検証ループ。"""
+    t0 = time.monotonic()
+    step_results: list[dict[str, Any]] = []
+    posture: dict[str, Any] = {}
+    for idx, step in enumerate(req.steps):
+        single = InputActionsRequest(
+            steps=(step,),
+            allow_system_buttons=req.allow_system_buttons,
+            return_frame=None,
+        )
+        if not step.expect_change or reader is None:
+            data = wp.input_actions(single)
+            posture = data.get("posture", posture)
+            step_results.append(
+                {
+                    "index": idx,
+                    "expect_change": bool(step.expect_change),
+                    "attempts": 1,
+                    "changed": None,
+                }
+            )
+            continue
+        base_frame, _ts, cur_seq = read_frame_with_seq(reader, copy=True)
+        before = frame_gray_small(base_frame)
+        attempts = 0
+        changed: bool | None = None
+        while True:
+            attempts += 1
+            data = wp.input_actions(single)
+            posture = data.get("posture", posture)
+            if before is None:
+                changed = None
+                break
+            hit, cur_seq, saw_new = wait_for_signature_change(
+                reader,
+                before,
+                cur_seq,
+                step.verify_settle_ms / 1000.0,
+            )
+            changed = hit
+            if changed:
+                break
+            if attempts <= step.expect_retries or (cur_seq is not None and not saw_new):
+                hit_re, cur_seq, _saw_re = wait_for_signature_change(
+                    reader,
+                    before,
+                    cur_seq,
+                    EXPECT_RECHECK_SETTLE_MS / 1000.0,
+                    check_immediate=True,
+                )
+                if hit_re:
+                    changed = True
+                    break
+            if attempts > step.expect_retries:
+                break
+            time.sleep(EXPECT_RETRY_BACKOFF_MS * attempts / 1000.0)
+            fresh_frame, _ts, fresh_seq = read_frame_with_seq(reader, copy=True)
+            fresh_sig = frame_gray_small(fresh_frame)
+            if fresh_sig is not None and signature_changed(before, fresh_sig):
+                changed = True
+                break
+            if fresh_seq is not None:
+                cur_seq = fresh_seq
+        step_results.append(
+            {
+                "index": idx,
+                "expect_change": True,
+                "attempts": attempts,
+                "changed": changed,
+            }
+        )
+    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    return {
+        "status": "ok",
+        "source": "ai_control",
+        "steps_executed": len(req.steps),
+        "elapsed_ms": elapsed_ms,
+        "posture": posture,
+        "steps": step_results,
+    }
+
+
+def _diff_bbox(
+    before: Any, after: Any
+) -> tuple[tuple[int, int, int, int] | None, float]:
+    """2フレームの差分領域（pad付き・ソース座標）と変化率を返す。"""
+    if (
+        before is None
+        or not isinstance(before, np.ndarray)
+        or not isinstance(after, np.ndarray)
+        or before.shape != after.shape
+        or before.size == 0
+    ):
+        return None, 0.0
+
+    def _gray(arr: np.ndarray) -> np.ndarray:
+        if arr.ndim == 3:
+            return arr.mean(axis=2)
+        return arr.astype(np.float32)
+
+    diff = np.abs(_gray(before) - _gray(after))
+    mask = diff > _DIFF_PIXEL_DELTA
+    ratio = float(mask.mean())
+    if ratio < _DIFF_MIN_RATIO:
+        return None, ratio
+    ys, xs = np.nonzero(mask)
+    h, w = int(mask.shape[0]), int(mask.shape[1])
+    x1 = max(0, int(xs.min()) - _DIFF_PAD)
+    y1 = max(0, int(ys.min()) - _DIFF_PAD)
+    x2 = min(w, int(xs.max()) + 1 + _DIFF_PAD)
+    y2 = min(h, int(ys.max()) + 1 + _DIFF_PAD)
+    if ((x2 - x1) * (y2 - y1)) / float(w * h) > _DIFF_MAX_AREA_RATIO:
+        return None, ratio
+    return (x1, y1, x2, y2), ratio
+
+
+def _frame_source_meta(provider: ControlReadProvider, frame: Any) -> dict[str, Any]:
+    """フレームの出所識別メタ（カメラ接続有無と全面黒フレームか）を返す。
+
+    プロセス版カメラは初フレーム前に共有メモリの黒画像を返すため、
+    画素だけでは実画面と区別できない。接続状態と併せて返すことで
+    エージェント側が「未取得の黒」と「信号なしの黒」を判別できる。
+    """
+    opened: bool | None = None
+    try:
+        state = provider.get_state()
+        cam = state.get("camera") if isinstance(state, dict) else None
+        if isinstance(cam, dict) and isinstance(cam.get("opened"), bool):
+            opened = cam["opened"]
+    except Exception:
+        opened = None
+    blank = bool(isinstance(frame, np.ndarray) and frame.size > 0 and not np.any(frame))
+    return {"camera_opened": opened, "blank": blank}
+
+
 def _capture_frame_inline(
     provider: ControlReadProvider,
     spec: FrameReturnSpec,
+    baseline_frame: Any = None,
 ) -> dict[str, Any] | None:
-    """settle_ms 待機後に最新フレームを取得し、base64 画像辞書へ変換する（未取得時は None）。"""
+    """settle_ms 待機後に最新フレームを取得し、base64 画像辞書へ変換する（未取得時は None）。
+
+    diff_crop 指定時は baseline_frame との差分領域だけを切り出して返す。
+    """
     if spec.settle_ms > 0:
         time.sleep(spec.settle_ms / 1000.0)
-    frame, frame_ts = provider.get_latest_frame()
+    frame, frame_ts, _seq = read_frame_with_seq(provider, copy=True)
     if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
         return None
+    crop = spec.crop
+    diff_bbox: tuple[int, int, int, int] | None = None
+    diff_ratio = 0.0
+    if spec.diff_crop:
+        diff_bbox, diff_ratio = _diff_bbox(baseline_frame, frame)
+        if diff_bbox is not None:
+            crop = diff_bbox
     raw, ctype, w, h, src_w, src_h = _encode_frame(
         frame,
         fmt=spec.fmt,
         max_width=spec.max_width,
         quality=spec.quality,
-        crop=spec.crop,
+        crop=crop,
     )
-    return {
+    result: dict[str, Any] = {
         "format": spec.fmt,
         "mime_type": ctype,
         "width": w,
@@ -318,6 +654,12 @@ def _capture_frame_inline(
         "frame_ts": frame_ts,
         "data_base64": base64.b64encode(raw).decode("ascii"),
     }
+    if spec.diff_crop:
+        result["diff_crop"] = diff_bbox is not None
+        result["diff_ratio"] = diff_ratio
+        result["diff_bbox"] = list(diff_bbox) if diff_bbox is not None else None
+    result.update(_frame_source_meta(provider, frame))
+    return result
 
 
 def _encode_frame(

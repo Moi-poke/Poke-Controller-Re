@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -19,7 +20,11 @@ from pokecon.domain.control_protocol import (
     InputPostureRequest,
     RunCommandRequest,
 )
-from pokecon.runtime.control_client import ControlApiError, ControlClient
+from pokecon.runtime.control_client import (
+    ControlApiError,
+    ControlClient,
+    estimate_input_actions_timeout_s,
+)
 from pokecon.runtime.control_server import ControlServer
 
 
@@ -417,5 +422,377 @@ def test_control_server_realtime_input_return_frame_and_keepalive(
 
             # 複数リクエスト後も同じ Keep-Alive ソケットが再利用されている
             assert client._conn is conn1
+    finally:
+        server.stop()
+
+
+class _FrameChangingWriter(_FakeWriteProvider):
+    """input_actions のたびに provider.frame を指定フレームへ切り替える疑似 writer。"""
+
+    def __init__(
+        self, provider: _FakeProvider, frames_after_call: list[np.ndarray]
+    ) -> None:
+        super().__init__()
+        self._provider = provider
+        self._frames_after_call = frames_after_call
+        self.calls = 0
+
+    def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+        result = super().input_actions(request)
+        if self.calls < len(self._frames_after_call):
+            self._provider.frame = self._frames_after_call[self.calls]
+        self.calls += 1
+        return result
+
+
+def _block_frame() -> np.ndarray:
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    frame[40:80, 60:100] = (255, 255, 255)
+    return frame
+
+
+def test_expect_change_retries_until_frame_changes(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    black = np.zeros((120, 160, 3), dtype=np.uint8)
+    provider = _FakeProvider(app_dir, frame=black.copy())
+    # 1回目は画面が変わらず、リトライで変わる
+    writer = _FrameChangingWriter(provider, [black.copy(), _block_frame()])
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="expect_prof", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        res = client.input_actions(
+            [
+                {
+                    "press": "A",
+                    "duration_ms": 10,
+                    "expect_change": True,
+                    "expect_retries": 2,
+                    "verify_settle_ms": 10,
+                }
+            ],
+            allow_input=True,
+        )
+        assert writer.calls == 2
+        assert res["steps"] == [
+            {"index": 0, "expect_change": True, "attempts": 2, "changed": True}
+        ]
+    finally:
+        server.stop()
+
+
+class _LaggyProvider(_FakeProvider):
+    """pending フレームへの切替が stale_reads 回だけ遅れる疑似 provider。"""
+
+    def __init__(self, app_dir: Path, frame: np.ndarray) -> None:
+        super().__init__(app_dir, frame=frame)
+        self.pending_frame: np.ndarray | None = None
+        self.stale_reads = 0
+
+    def get_latest_frame(self) -> tuple[Any | None, float]:
+        if self.pending_frame is not None:
+            if self.stale_reads > 0:
+                self.stale_reads -= 1
+                return self.frame, 1700000000.25
+            self.frame = self.pending_frame
+            self.pending_frame = None
+        return self.frame, 1700000000.25
+
+
+class _PendingWriter(_FakeWriteProvider):
+    """初回呼び出しで provider へ遅れて反映されるフレームを仕掛ける writer。"""
+
+    def __init__(self, provider: _LaggyProvider, pending: np.ndarray) -> None:
+        super().__init__()
+        self._provider = provider
+        self._pending = pending
+        self.calls = 0
+
+    def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+        result = super().input_actions(request)
+        self.calls += 1
+        if self.calls == 1:
+            self._provider.pending_frame = self._pending
+            self._provider.stale_reads = 1
+        return result
+
+
+def test_expect_change_recheck_avoids_double_send_on_capture_lag(
+    tmp_path: Path,
+) -> None:
+    app_dir = tmp_path / "app"
+    black = np.zeros((120, 160, 3), dtype=np.uint8)
+    provider = _LaggyProvider(app_dir, black.copy())
+    writer = _PendingWriter(provider, _block_frame())
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="expect_lag", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        res = client.input_actions(
+            [
+                {
+                    "press": "A",
+                    "duration_ms": 10,
+                    "expect_change": True,
+                    "expect_retries": 2,
+                    "verify_settle_ms": 10,
+                }
+            ],
+            allow_input=True,
+        )
+        # 1回目の判定では遅延フレームで無変化に見えるが、再確認で変化が見つかり再送しない
+        assert writer.calls == 1
+        assert res["steps"] == [
+            {"index": 0, "expect_change": True, "attempts": 1, "changed": True}
+        ]
+    finally:
+        server.stop()
+
+
+def test_expect_change_reports_unchanged_after_retries(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    black = np.zeros((120, 160, 3), dtype=np.uint8)
+    provider = _FakeProvider(app_dir, frame=black.copy())
+    writer = _FrameChangingWriter(provider, [black.copy(), black.copy()])
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="expect_ng", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        res = client.input_actions(
+            [
+                {
+                    "press": "A",
+                    "duration_ms": 10,
+                    "expect_change": True,
+                    "expect_retries": 1,
+                    "verify_settle_ms": 10,
+                },
+                {"press": "B", "duration_ms": 10},
+            ],
+            allow_input=True,
+        )
+        # expect ステップは 1+1 回、通常ステップは 1 回
+        assert writer.calls == 3
+        assert res["steps"][0]["attempts"] == 2
+        assert res["steps"][0]["changed"] is False
+        assert res["steps"][1]["expect_change"] is False
+        assert res["steps"][1]["changed"] is None
+    finally:
+        server.stop()
+
+
+def test_estimate_input_actions_timeout_s() -> None:
+    # 通常ステップは実行時間＋余裕5秒
+    assert estimate_input_actions_timeout_s([{"duration_ms": 80}]) == pytest.approx(
+        5.08
+    )
+    # 検証ステップは（押下＋待機＋検証待機）×試行回数＋バックオフ＋再確認250msを worst-case で見積もる
+    assert estimate_input_actions_timeout_s(
+        [
+            {
+                "duration_ms": 80,
+                "wait_ms": 120,
+                "expect_change": True,
+                "expect_retries": 1,
+                "verify_settle_ms": 350,
+            }
+        ]
+    ) == pytest.approx(6.55)
+    # settle_ms も加算される
+    assert estimate_input_actions_timeout_s(
+        [{"duration_ms": 100}], settle_ms=300, return_frame_settle_ms=200
+    ) == pytest.approx(5.6)
+    # 入力なし待機ステップの duration_ms 既定は 0
+    assert estimate_input_actions_timeout_s([{"wait_ms": 100}]) == pytest.approx(5.1)
+
+
+class _SlowWriter(_FakeWriteProvider):
+    """input_actions の応答が遅い（長押し相当）writer。"""
+
+    def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+        time.sleep(0.8)
+        return super().input_actions(request)
+
+
+def test_input_actions_waits_beyond_short_client_timeout(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=None)
+    writer = _SlowWriter()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="slow_prof", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        # クライアント既定タイムアウト0.2秒でも、見積り＋明示timeout_sで応答を待てる
+        client = ControlClient.from_record(rec, timeout=0.2)
+        res = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            timeout_s=10,
+        )
+        assert res["steps_executed"] == 1
+    finally:
+        server.stop()
+
+
+def test_return_frame_diff_crop(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    black = np.zeros((120, 160, 3), dtype=np.uint8)
+    provider = _FakeProvider(app_dir, frame=black.copy())
+    writer = _FrameChangingWriter(provider, [_block_frame(), _block_frame()])
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="diff_prof", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        res = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "max_width": 640},
+        )
+        frame_meta = res["frame"]
+        assert frame_meta["diff_crop"] is True
+        assert frame_meta["diff_bbox"] == [36, 16, 124, 104]
+        assert frame_meta["width"] == 88
+        assert frame_meta["height"] == 88
+        assert frame_meta["diff_ratio"] == pytest.approx(1600 / 19200)
+
+        # 変化なしの場合は全体フレームへフォールバックする
+        res2 = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "max_width": 640},
+        )
+        assert res2["frame"]["diff_crop"] is False
+        assert res2["frame"]["diff_bbox"] is None
+        assert res2["frame"]["width"] == 160
+    finally:
+        server.stop()
+
+
+def test_frame_source_meta_blank_and_camera_opened(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    black = np.zeros((120, 160, 3), dtype=np.uint8)
+    provider = _FakeProvider(app_dir, frame=black.copy())
+    writer = _FakeWriteProvider()
+    server = ControlServer(
+        provider,
+        base_dir=app_dir,
+        profile="srcmeta_prof",
+        write_provider=writer,
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        _raw, hdrs = client.frame(fmt="jpeg", max_width=80)
+        assert hdrs.get("x-camera-opened") == "true"
+        assert hdrs.get("x-frame-blank") == "true"
+
+        res = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame=True,
+        )
+        assert res["frame"]["camera_opened"] is True
+        assert res["frame"]["blank"] is True
+
+        # 非黒フレームでは blank=False
+        provider.frame = _block_frame()
+        res2 = client.input_neutral(return_frame=True)
+        assert res2["frame"]["blank"] is False
+        assert res2["frame"]["camera_opened"] is True
+    finally:
+        server.stop()
+
+
+def test_control_server_delegates_to_supports_step_verify_writer(
+    tmp_path: Path,
+) -> None:
+    class _NativeVerifyWriter(_FakeWriteProvider):
+        supports_step_verify = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+            self.calls += 1
+            return {
+                "status": "ok",
+                "source": "ai_control",
+                "steps_executed": len(request.steps),
+                "elapsed_ms": 5.0,
+                "posture": {},
+                "steps": [
+                    {
+                        "index": i,
+                        "expect_change": s.expect_change,
+                        "attempts": 1,
+                        "changed": True if s.expect_change else None,
+                    }
+                    for i, s in enumerate(request.steps)
+                ],
+            }
+
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=np.zeros((120, 160, 3), dtype=np.uint8))
+    writer = _NativeVerifyWriter()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="native_verify", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        res = client.input_actions(
+            [
+                {"press": "A", "expect_change": True, "verify_settle_ms": 10},
+                {"press": "B", "duration_ms": 10},
+            ],
+            allow_input=True,
+        )
+        # サーバ側でステップ分割せず、アダプタへ 1 回で委譲される
+        assert writer.calls == 1
+        assert res["steps"][0]["changed"] is True
+    finally:
+        server.stop()
+
+
+def test_return_frame_diff_crop_copies_baseline_against_inplace_update(
+    tmp_path: Path,
+) -> None:
+    class _InPlaceWriter(_FakeWriteProvider):
+        def __init__(self, provider: _FakeProvider) -> None:
+            super().__init__()
+            self._provider = provider
+
+        def input_actions(self, request: InputActionsRequest) -> dict[str, Any]:
+            # 共有メモリ上のインプレース更新を模擬（コピーしていなければ差分 0 になる）
+            assert self._provider.frame is not None
+            self._provider.frame[40:80, 60:100] = (255, 255, 255)
+            return super().input_actions(request)
+
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=np.zeros((120, 160, 3), dtype=np.uint8))
+    writer = _InPlaceWriter(provider)
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="diff_copy", write_provider=writer
+    )
+    rec = server.start()
+    try:
+        client = ControlClient.from_record(rec)
+        res = client.input_actions(
+            [{"press": "A", "duration_ms": 10}],
+            allow_input=True,
+            return_frame={"diff_crop": True, "max_width": 640},
+        )
+        assert res["frame"]["diff_crop"] is True
+        assert res["frame"]["diff_bbox"] == [36, 16, 124, 104]
     finally:
         server.stop()

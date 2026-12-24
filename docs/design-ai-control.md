@@ -156,3 +156,30 @@ uv run --frozen python tools/pokecon_mcp.py --profile switch1 --enable-write
 ```
 
 LLM / AI エージェントへの導入・各クライアント設定テンプレートは [docs/AI_MCP_SETUP.md](AI_MCP_SETUP.md) にまとめている。
+
+### 3.4 検証付き入力と差分クロップ返却
+
+`input/actions` の各ステップに `expect_change: true`、`expect_retries`（既定 1・最大 3）、`verify_settle_ms`（既定 350ms）を指定すると、画面変化を検証する閉ループになる。
+
+- **保持中判定（P0-1）**: `AppControlAdapter`（`supports_step_verify = True`）はステップ実行前にフレーム署名（間引きグレースケール）を取り、**姿勢保持中（解放前）** に変化を監視してから解放する。これにより、スティック補正画面のように解放後に中央へ戻る一過性の変化も `changed: true, attempts: 1` で検証できる。保持中に未変化（短押し・離した瞬間に遷移する画面など）の場合のみ、解放後に `verify_settle_ms` 相当の検証を行う。なお `supports_step_verify` を持たない外部 write provider に対しては `control_server._dispatch_actions_verified` が後方互換フォールバックとして動作する。
+- **フレーム世代待ち（P0-2）**: 検証時は `readFrameWithSeq` / `frame_seq` を使い、新しいフレーム世代が公開されるたびに署名比較する（`camera_thread` は `wait_for_frame()`、`camera_process` は短周期ポーリング、`seq` 非対応 provider は時間待機にフォールバック）。変化が見つからない場合は、キャプチャ遅延による誤再送（二重入力）を防ぐため再送前に 250ms の再確認ウィンドウを設け、それでも無変化ならバックオフ（200ms×試行回数）後に再送する。応答の `steps[{index, expect_change, attempts, changed}]` で結果を返し、フレーム未取得時は `changed: null` で再送しない。
+- **共有メモリ上書き防止**: 差分クロップのベースラインと検証用フレームはコピー取得する（`camera_process` のリング面巡回による破壊を防止）。
+- 判読が安定しない画面（小さい文字・密集したキー配置など）は、再送回数を増やす前に `max_width: 1280` の取得や差分クロップで読み直す方が安全である（検証判定自体は返却画像サイズに依らず元フレームで行われる）。
+- `expect_change` は入力なしステップには指定できない。再送の最悪ケース時間（押下＋待機＋検証待機の試行倍＋バックオフ合計＋再確認）は従来の合計 10 秒上限に算入される。
+- 画面に変化が現れない入力（例: ボタンテスト画面でのスティック傾け）は `false` になるため、検証は画面変化が期待できる操作に使う。
+
+`return_frame` オプション `diff_crop: true` は、リクエスト実行前フレームとの差分領域（pad 24px）だけを切り出して返し、フレームメタに `diff_crop` / `diff_bbox` / `diff_ratio` を含める。変化なし、または差分領域が画面の 85% 超の場合は全体フレームへフォールバックする。`crop` との同時指定は不可。差分クロップにより、操作結果確認で返す画像トークンを削減できる。
+
+通信タイムアウトは、起動時引数（`pokecon_mcp.py --timeout` / `pokecon_ctl.py --timeout`）に加えて、`pokecon_input_actions` のツール引数 `timeout_s` で操作毎に指定できる（見積もられた必要実行時間より短くはならない）。長押し（B ダッシュの溜め等）は、`input/actions` のステップ上限 5 秒・合計 10 秒以内なら `duration_ms` で保持できる。超過する長押しは `input/posture`（`ttl_ms` 最大 5 秒）で保持し、期限前に同じ姿勢を再送してデッドマンを更新し、解放タイミングで `input/neutral` を使う。
+
+フレーム応答には出所識別メタ `camera_opened` / `blank` を含める（GET `/v1/frame` では `X-Camera-Opened` / `X-Frame-Blank` ヘッダ）。プロセス版カメラは初フレーム前に共有メモリの黒画像を返すため、`blank: true` かつ `camera_opened: false` のフレームは実画面ではない。`camera_opened: true` での全面黒は接続確立済みだが信号がない状態を疑う。
+
+スティック方向の表示対応（実機確認済み）: アプリ側の `UP`（`ly=255`）はスティック補正画面で画面下に、`DOWN`（`ly=0`）は画面上に表示される（Y 軸のみ逆）。X 軸はそのまま（`LEFT`→画面左）。方向入力の定義自体は従来どおりで、補正画面の描画対応である。
+
+検証画面の対応（実機確認済み）:
+
+| 入力種別 | 検証に適した画面 | 注意 |
+|---|---|---|
+| ボタン・スティッククリック | コントローラー入力テスト画面 | 履歴に最新 10 件まで表示され順序で確認する |
+| 十字キー | コントローラー入力テスト画面 | アイコンは十字形のみで方向は区別できない（件数で確認） |
+| スティック傾け | スティック補正画面 | `input/actions`（`expect_change: true` 保持中判定）または `input/posture` で保持中に `return_frame` を取得する。入力テスト画面には表示されない |

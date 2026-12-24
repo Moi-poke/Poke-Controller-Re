@@ -45,6 +45,11 @@ MAX_INPUT_TOTAL_MS = 10000
 MIN_POSTURE_TTL_MS = 50
 MAX_POSTURE_TTL_MS = 5000
 MAX_SETTLE_MS = 2000
+MAX_EXPECT_RETRIES = 3
+DEFAULT_EXPECT_SETTLE_MS = 350
+MAX_EXPECT_SETTLE_MS = 2000
+EXPECT_RETRY_BACKOFF_MS = 200
+EXPECT_RECHECK_SETTLE_MS = 250
 DEFAULT_RETURN_FRAME_WIDTH = 640
 DEFAULT_RETURN_FRAME_QUALITY = 80
 
@@ -549,6 +554,7 @@ class FrameReturnSpec:
     quality: int = DEFAULT_RETURN_FRAME_QUALITY
     crop: tuple[int, int, int, int] | None = None
     settle_ms: int = 0
+    diff_crop: bool = False
 
 
 def _parse_int_bounded(
@@ -785,12 +791,27 @@ def parse_frame_return(payload: Mapping[str, Any]) -> FrameReturnSpec | None:
         settle_ms = _parse_int_bounded(
             inner_settle, "return_frame.settle_ms", 0, MAX_SETTLE_MS, default=0
         )
+    raw_diff_crop = raw_rf.get("diff_crop")
+    if raw_diff_crop not in (None, True, False):
+        raise ControlOperationError(
+            "invalid_request",
+            "return_frame.diff_crop は true/false で指定してください",
+            status=400,
+        )
+    diff_crop = raw_diff_crop is True
+    if diff_crop and raw_rf.get("crop") is not None:
+        raise ControlOperationError(
+            "invalid_request",
+            "return_frame.diff_crop と crop は同時に指定できません",
+            status=400,
+        )
     return FrameReturnSpec(
         fmt=fq.fmt,
         max_width=fq.max_width,
         quality=fq.quality,
         crop=fq.crop,
         settle_ms=settle_ms,
+        diff_crop=diff_crop,
     )
 
 
@@ -804,6 +825,9 @@ class InputActionStep:
     right_stick: tuple[int, int] | None = None
     duration_ms: int = 0
     wait_ms: int = 0
+    expect_change: bool = False
+    expect_retries: int = 0
+    verify_settle_ms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -907,7 +931,53 @@ def parse_input_actions_payload(payload: Mapping[str, Any]) -> InputActionsReque
         )
         if has_input and "duration_ms" not in entry:
             duration_ms = 80
-        total_ms += duration_ms + wait_ms
+        raw_expect = entry.get("expect_change")
+        if raw_expect not in (None, True, False):
+            raise ControlOperationError(
+                "invalid_request",
+                f"actions[{idx}].expect_change は true/false で指定してください",
+                status=400,
+            )
+        expect_change = raw_expect is True
+        if expect_change and not has_input:
+            raise ControlOperationError(
+                "invalid_request",
+                f"actions[{idx}].expect_change には入力（buttons/hat/stick）が必要です",
+                status=400,
+            )
+        if not expect_change and (
+            "expect_retries" in entry or "verify_settle_ms" in entry
+        ):
+            raise ControlOperationError(
+                "invalid_request",
+                f"actions[{idx}].expect_retries/verify_settle_ms は expect_change: true と一緒に指定してください",
+                status=400,
+            )
+        expect_retries = _parse_int_bounded(
+            entry.get("expect_retries"),
+            f"actions[{idx}].expect_retries",
+            0,
+            MAX_EXPECT_RETRIES,
+            default=1 if expect_change else 0,
+        )
+        verify_settle_ms = _parse_int_bounded(
+            entry.get("verify_settle_ms"),
+            f"actions[{idx}].verify_settle_ms",
+            0,
+            MAX_EXPECT_SETTLE_MS,
+            default=DEFAULT_EXPECT_SETTLE_MS if expect_change else 0,
+        )
+        if expect_change:
+            attempts = expect_retries + 1
+            backoff_ms = EXPECT_RETRY_BACKOFF_MS * expect_retries * attempts // 2
+            recheck_ms = EXPECT_RECHECK_SETTLE_MS * expect_retries
+            total_ms += (
+                (duration_ms + wait_ms + verify_settle_ms) * attempts
+                + backoff_ms
+                + recheck_ms
+            )
+        else:
+            total_ms += duration_ms + wait_ms
         steps.append(
             InputActionStep(
                 buttons=buttons,
@@ -916,6 +986,9 @@ def parse_input_actions_payload(payload: Mapping[str, Any]) -> InputActionsReque
                 right_stick=right_stick,
                 duration_ms=duration_ms,
                 wait_ms=wait_ms,
+                expect_change=expect_change,
+                expect_retries=expect_retries,
+                verify_settle_ms=verify_settle_ms,
             )
         )
 

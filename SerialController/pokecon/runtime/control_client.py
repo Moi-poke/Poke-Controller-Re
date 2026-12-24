@@ -16,11 +16,57 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from pokecon.domain.control_protocol import DiscoveryRecord
+from pokecon.domain.control_protocol import (
+    DEFAULT_EXPECT_SETTLE_MS,
+    EXPECT_RECHECK_SETTLE_MS,
+    EXPECT_RETRY_BACKOFF_MS,
+    DiscoveryRecord,
+)
 from pokecon.runtime.control_discovery import resolve_discovery
 
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_INPUT_TIMEOUT_MARGIN_S = 5.0
+
+
+def _action_int(action: dict[str, Any], key: str, default: int) -> int:
+    raw = action.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return default
+    return raw
+
+
+def estimate_input_actions_timeout_s(
+    actions: list[dict[str, Any]],
+    *,
+    settle_ms: int = 0,
+    return_frame_settle_ms: int = 0,
+) -> float:
+    """input_actions の最悪実行時間（検証リトライ込み）＋余裕から必要タイムアウトを見積もる。"""
+    total_ms = int(settle_ms) + int(return_frame_settle_ms)
+    for action in actions:
+        has_input = bool(
+            action.get("buttons")
+            or action.get("press")
+            or action.get("hat") is not None
+            or action.get("left_stick") is not None
+            or action.get("right_stick") is not None
+        )
+        duration = _action_int(action, "duration_ms", 80 if has_input else 0)
+        wait = _action_int(action, "wait_ms", 0)
+        if action.get("expect_change") is True:
+            retries = _action_int(action, "expect_retries", 1)
+            vsettle = _action_int(action, "verify_settle_ms", DEFAULT_EXPECT_SETTLE_MS)
+            attempts = retries + 1
+            backoff = EXPECT_RETRY_BACKOFF_MS * retries * attempts // 2
+            total_ms += (
+                (duration + wait + vsettle) * attempts
+                + backoff
+                + EXPECT_RECHECK_SETTLE_MS * retries
+            )
+        else:
+            total_ms += duration + wait
+    return total_ms / 1000.0 + _INPUT_TIMEOUT_MARGIN_S
 
 
 class ControlApiError(RuntimeError):
@@ -132,8 +178,13 @@ class ControlClient:
         *,
         body: bytes | None,
         headers: dict[str, str],
+        timeout: float | None = None,
     ) -> tuple[int, bytes, dict[str, str]]:
         conn = self._ensure_conn_locked()
+        if timeout is not None:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
         conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
         raw = resp.read(MAX_RESPONSE_BYTES + 1)
@@ -154,6 +205,7 @@ class ControlClient:
         *,
         body: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> tuple[bytes, dict[str, str]]:
         headers = self._headers(extra_headers)
         # 冪等な GET のみ、アイドル Keep-Alive 切断時に 1 回再接続する（POST 二重実行は避ける）
@@ -162,7 +214,7 @@ class ControlClient:
             for idx in range(attempts):
                 try:
                     status, raw, hdrs = self._send_once(
-                        method, path, body=body, headers=headers
+                        method, path, body=body, headers=headers, timeout=timeout
                     )
                     break
                 except (
@@ -211,13 +263,16 @@ class ControlClient:
         path: str,
         *,
         payload: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         body: bytes | None = None
         extra: dict[str, str] | None = None
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             extra = {"Content-Type": "application/json"}
-        raw, _ = self._request_raw(method, path, body=body, extra_headers=extra)
+        raw, _ = self._request_raw(
+            method, path, body=body, extra_headers=extra, timeout=timeout
+        )
         try:
             parsed = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -330,17 +385,40 @@ class ControlClient:
         allow_system_buttons: bool = False,
         return_frame: bool | dict[str, Any] = False,
         settle_ms: int = 0,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "actions": actions,
             "allow_input": bool(allow_input),
             "allow_system_buttons": bool(allow_system_buttons),
         }
+        rf_settle_ms = 0
         if return_frame:
             payload["return_frame"] = return_frame
             if settle_ms > 0:
                 payload["settle_ms"] = int(settle_ms)
-        return dict(self._request_json("POST", "/v1/input/actions", payload=payload))
+            if isinstance(return_frame, dict):
+                raw_rf_settle = return_frame.get("settle_ms", 0)
+                if isinstance(raw_rf_settle, int) and not isinstance(
+                    raw_rf_settle, bool
+                ):
+                    rf_settle_ms = raw_rf_settle
+        needed = estimate_input_actions_timeout_s(
+            actions,
+            settle_ms=int(settle_ms) if settle_ms > 0 else 0,
+            return_frame_settle_ms=rf_settle_ms,
+        )
+        effective = max(self.timeout, needed)
+        if timeout_s is not None and timeout_s > 0:
+            effective = max(effective, float(timeout_s))
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/input/actions",
+                payload=payload,
+                timeout=effective,
+            )
+        )
 
     def input_posture(
         self,

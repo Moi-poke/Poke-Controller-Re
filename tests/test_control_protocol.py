@@ -300,6 +300,86 @@ def test_parse_input_actions_guards_and_system_buttons() -> None:
         )
 
 
+def test_parse_input_actions_expect_change() -> None:
+    req = parse_input_actions_payload(
+        {
+            "allow_input": True,
+            "actions": [
+                {"press": "A", "expect_change": True},
+                {
+                    "press": "B",
+                    "expect_change": True,
+                    "expect_retries": 2,
+                    "verify_settle_ms": 100,
+                },
+                {"press": "X"},
+            ],
+        }
+    )
+    assert req.steps[0].expect_change is True
+    assert req.steps[0].expect_retries == 1  # 既定
+    assert req.steps[0].verify_settle_ms == 350  # 既定
+    assert req.steps[1].expect_retries == 2
+    assert req.steps[1].verify_settle_ms == 100
+    assert req.steps[2].expect_change is False
+    assert req.steps[2].expect_retries == 0
+
+    # expect_change には入力が必要（待機のみのステップは不可）
+    with pytest.raises(ControlOperationError) as exc_wait:
+        parse_input_actions_payload(
+            {
+                "allow_input": True,
+                "actions": [{"wait_ms": 100, "expect_change": True}],
+            }
+        )
+    assert exc_wait.value.code == "invalid_request"
+
+    # expect_change 無しで retries/settle の単独指定は不可
+    with pytest.raises(ControlOperationError):
+        parse_input_actions_payload(
+            {
+                "allow_input": True,
+                "actions": [{"press": "A", "expect_retries": 1}],
+            }
+        )
+
+    # 型・範囲検証
+    with pytest.raises(ControlOperationError):
+        parse_input_actions_payload(
+            {
+                "allow_input": True,
+                "actions": [{"press": "A", "expect_change": "yes"}],
+            }
+        )
+    with pytest.raises(ControlOperationError):
+        parse_input_actions_payload(
+            {
+                "allow_input": True,
+                "actions": [{"press": "A", "expect_change": True, "expect_retries": 4}],
+            }
+        )
+
+
+def test_parse_frame_return_diff_crop() -> None:
+    spec = parse_frame_return({"return_frame": {"diff_crop": True}})
+    assert spec is not None
+    assert spec.diff_crop is True
+
+    spec_plain = parse_frame_return({"return_frame": True})
+    assert spec_plain is not None
+    assert spec_plain.diff_crop is False
+
+    # crop との同時指定は不可
+    with pytest.raises(ControlOperationError) as exc_crop:
+        parse_frame_return(
+            {"return_frame": {"diff_crop": True, "crop": [0, 0, 10, 10]}}
+        )
+    assert exc_crop.value.code == "invalid_request"
+
+    with pytest.raises(ControlOperationError):
+        parse_frame_return({"return_frame": {"diff_crop": "yes"}})
+
+
 def test_parse_input_posture_and_neutral() -> None:
     pos = parse_input_posture_payload(
         {

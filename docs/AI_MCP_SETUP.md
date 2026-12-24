@@ -184,7 +184,7 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_state` | 接続・カメラ・実行状態 | `profile?` |
 | `pokecon_commands` | 読込済みスクリプト一覧 | `profile?`, `tag?`, `q?` |
 | `pokecon_logs` | ログ差分取得（単調増加 `seq`） | `profile?`, `tab?` (`main`/`problem`/`input`), `since?`, `limit?` |
-| `pokecon_frame` | 最新画面を MCP `image` ブロックで取得 | `profile?`, `format?` (`jpeg`/`png`), `max_width?` (`640`), `quality?` (`80`), `crop?` (`[x1,y1,x2,y2]`) |
+| `pokecon_frame` | 最新画面を MCP `image` ブロックで取得（メタに `camera_opened` / `blank` を含む） | `profile?`, `format?` (`jpeg`/`png`), `max_width?` (`640`), `quality?` (`80`), `crop?` (`[x1,y1,x2,y2]`) |
 | `pokecon_vision_template` | `Template/` 画像照合スコア取得 | `profile?`, `template`, `threshold?`, `use_gray?`, `crop?` |
 | `pokecon_vision_hsv` | HSV 色範囲の画素割合判定 | `profile?`, `lower` (`[h,s,v]`), `upper` (`[h,s,v]`), `ratio?`, `crop?` |
 
@@ -192,9 +192,9 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
-| `pokecon_input_actions` | 単発・短い連続操作（最大 32 ステップ・合計 10 秒上限） | `actions`, `allow_input: true`, `allow_system_buttons?`, `return_frame?`, `settle_ms?` |
-| `pokecon_input_posture` | `ttl_ms`（50〜5000ms）デッドマン付き姿勢保持 | `ttl_ms`, `buttons?`, `hat?`, `left_stick?`, `right_stick?`, `allow_input: true`, `return_frame?`, `settle_ms?` |
-| `pokecon_input_neutral` | `ai_control` の入力を即時中立・解放（`allow_input` 不要） | `all?`, `return_frame?`, `settle_ms?` |
+| `pokecon_input_actions` | 単発・短い連続操作（最大 32 ステップ・合計 10 秒上限）。`expect_change: true` で保持中（解放前）＋`frame_seq` 待ち検証と自動リトライ | `actions`（`expect_change?`, `expect_retries?`, `verify_settle_ms?` 含む）, `allow_input: true`, `allow_system_buttons?`, `timeout_s?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
+| `pokecon_input_posture` | `ttl_ms`（50〜5000ms）デッドマン付き姿勢保持 | `ttl_ms`, `buttons?`, `hat?`, `left_stick?`, `right_stick?`, `allow_input: true`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
+| `pokecon_input_neutral` | `ai_control` の入力を即時中立・解放（`allow_input` 不要） | `all?`, `return_frame?`（`diff_crop?` 可）, `settle_ms?` |
 | `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行 | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`) |
 | `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`) |
 
@@ -209,10 +209,22 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 
 ### 低遅延・高信頼に動かすベストプラクティス
 
-1. **1 往復で「操作 → 結果確認」を完結させる**: `pokecon_input_actions` に `return_frame: true` と `settle_ms: 150`〜`300` を付けると、操作後の画面が MCP `image` ブロックで同時に返る。
-2. **文字や細かい UI は `crop` で切り出す**: 全体確認は `max_width: 640` + `jpeg`、細部確認は `[x1, y1, x2, y2]` で局所取得すると高速かつトークン効率が高い。
-3. **長押し・移動は必ず `pokecon_input_posture` を使う**: `ttl_ms` を短め（例: `400`〜`1000`）に設定すれば、AI が途中で止まっても自動中立される。
-4. **作業終了時や迷った時は `pokecon_input_neutral` を呼ぶ**: 押しっぱなしを確実に解除できる。
+1. **1 往復で「操作 → 結果確認」を完結させる**: `pokecon_input_actions` に `return_frame: true`（または `{"diff_crop": true, "max_width": 640}`）と `settle_ms: 150`〜`300` を付けると、操作後の画面（または変化領域のみ・`diff_bbox` / `diff_ratio` 付き）が MCP `image` ブロックで同時に返る。変化なしや画面面積 85% 超の場合は全体フレームへフォールバックし、`crop` とは同時指定できない。
+2. **検証付き入力（`expect_change`）で二重入力を防ぐ**: 各ステップに `expect_change: true`（`expect_retries` 既定 1・最大 3、`verify_settle_ms` 既定 350ms）を付けると、本体アダプタが**保持中（解放前）＋新フレーム世代（`frame_seq`）待ち**で変化を判定する。スティック傾けのように解放後に元へ戻る入力も検証でき、遅延フレーム時は 250ms の再確認を挟んでからバックオフ再送する（応答 `steps[{index, expect_change, attempts, changed}]`）。入力なしステップには指定不可で、再送の最悪時間も合計 10 秒上限へ算入される。
+3. **文字や細かい UI は `crop` / 高解像度で切り出す**: 全体確認は `max_width: 640` + `jpeg`、小さい文字や密集 UI は `max_width: 1280` や `[x1, y1, x2, y2]`・`diff_crop` で読み直す（検証判定自体は元フレームで実施）。
+4. **`timeout_s` と長押し運用**: `pokecon_input_actions` の `timeout_s` で操作毎の応答待ち秒数を指定できる（見積もられた必要時間より短くはならない）。ステップ 5 秒・合計 10 秒以内なら `duration_ms` で保持し、それ以上の長押しは `pokecon_input_posture`（`ttl_ms` 最大 5 秒）を期限前に再送して更新し、解放時に `pokecon_input_neutral` を呼ぶ。
+5. **フレーム出所メタ（`camera_opened` / `blank`）を確認する**: GET `/v1/frame` では `X-Camera-Opened` / `X-Frame-Blank` ヘッダが付く。プロセス版カメラは初フレーム前に黒画像を返すため、`blank: true` かつ `camera_opened: false` は未取得の黒、`camera_opened: true` での全面黒は無信号を疑う。
+6. **作業終了時や迷った時は `pokecon_input_neutral` を呼ぶ**: 押しっぱなしを確実に解除できる。
+
+### 実機検証画面の対応とスティック Y 軸表示（実機確認済み）
+
+- **スティック Y 軸の描画対応**: アプリ側の `UP`（`ly=255`）はスティック補正画面で**画面下**、`DOWN`（`ly=0`）は**画面上**に表示される（Y 軸のみ逆、X 軸は `LEFT`→画面左のまま）。方向入力の定義自体は従来どおり。
+
+| 入力種別 | 検証に適した画面 | 注意 |
+|---|---|---|
+| ボタン・スティッククリック | コントローラー入力テスト画面 | 履歴に最新 10 件まで表示され順序で確認する |
+| 十字キー | コントローラー入力テスト画面 | アイコンは十字形のみで方向は区別できない（件数で確認） |
+| スティック傾け | スティック補正画面 | `pokecon_input_actions`（`expect_change: true` 保持中判定）または `pokecon_input_posture` で保持中に `return_frame` を取得する。入力テスト画面には表示されない |
 
 ---
 
