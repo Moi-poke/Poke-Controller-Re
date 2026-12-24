@@ -13,7 +13,7 @@ permission:
 ## 手順
 
 1. `gui-probe` スキルを読み、probe 用の設定とスクリプトを `.tmp/gui-probe/` に作る。
-2. 実機の COM ポートを掴まないこと。`WindowUtils.listComPorts` を空にし、`settings.probe.ini` を使う。
+2. 実機の COM ポート・キャプチャボードを掴まないこと。`WindowUtils.listComPorts` と `camera_panel.list_video_input_devices` を空にし、`profile="probe"`（`settings.probe.ini`）を使う。
 3. スクリーンショットを撮り、`report.json` の `geometry` と `title` を読む。
 4. `read` で画像を開き、依頼された観点だけを確認する（例: ラベルの切れ、重なり、不要なスクロールバー、ツールチップ、日本語表示）。
 5. `SerialController/settings.probe.ini` を消す。`.tmp/gui-probe/` は残してよい（gitignore 済み）。
