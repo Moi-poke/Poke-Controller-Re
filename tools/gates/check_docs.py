@@ -32,6 +32,7 @@ MD_FILES = (
     "docs/BLOCKLY_AGENT_VERIFICATION.md",
     "docs/design-blockly-agent.md",
     "docs/design-ai-control.md",
+    "docs/AI_MCP_SETUP.md",
     "docs/agents/coordinator.md",
     "docs/agents/orca-worker.md",
     ".opencode/agents/gui-verifier.md",

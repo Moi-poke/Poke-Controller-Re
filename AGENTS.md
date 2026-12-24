@@ -40,7 +40,7 @@ task gui-probe -- --json         # 実機を掴まずに実画面を撮影・ク
 | ログ欄（Win32 GDI / `log_model`） | [`docs/LOG_VIEW.md`](docs/LOG_VIEW.md) | `task test -- -k log` |
 | 音声モニター・トーン検知 | [`docs/AUDIO.md`](docs/AUDIO.md) | `task test -- -k audio` |
 | Blockly 自動作成・部分編集・ライブ編集 | [`docs/AI_AUTOMATION.md`](docs/AI_AUTOMATION.md), [`docs/blockly-agent/README.md`](docs/blockly-agent/README.md), [`tools/blockly_agent.py`](tools/blockly_agent.py) | `task test -- -k blockly` |
-| AI 操作効率化（Control API / `pokecon_ctl` / MCP） | [`docs/design-ai-control.md`](docs/design-ai-control.md), [`tools/pokecon_ctl.py`](tools/pokecon_ctl.py), [`tools/pokecon_mcp.py`](tools/pokecon_mcp.py) | `task fast` / `task test -- -k "control or pokecon_ctl or pokecon_mcp"` |
+| AI 操作効率化（Control API / `pokecon_ctl` / MCP） | [`docs/AI_MCP_SETUP.md`](docs/AI_MCP_SETUP.md), [`docs/design-ai-control.md`](docs/design-ai-control.md), [`tools/pokecon_mcp.py`](tools/pokecon_mcp.py) | `task fast` / `task test -- -k "control or pokecon_ctl or pokecon_mcp"` |
 | 実画面確認・独立レビュー | [`.opencode/skills/gui-probe/SKILL.md`](.opencode/skills/gui-probe/SKILL.md), [`.opencode/agents/gui-verifier.md`](.opencode/agents/gui-verifier.md), [`.opencode/agents/project-reviewer.md`](.opencode/agents/project-reviewer.md) | `task gui-probe -- --json` |
 | リリース・Wiki 同期 | [`.opencode/skills/pokecon-release-workflow/SKILL.md`](.opencode/skills/pokecon-release-workflow/SKILL.md) | `task ci` |
 | Orca 統括・作業役（`docs/tasks/Txx.md` 時のみ） | [`docs/agents/coordinator.md`](docs/agents/coordinator.md), [`docs/agents/orca-worker.md`](docs/agents/orca-worker.md) | `task ci` |

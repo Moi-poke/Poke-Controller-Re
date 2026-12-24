@@ -151,6 +151,8 @@ Phase 2 では副作用ゼロ（読み取り専用）のローカル制御口を
 # 1. 本体起動（利用者が 1 回起動しておく）
 uv run --frozen python SerialController/Window.py --profile switch1 --control-api-write
 
-# 2. MCP クライアントからの常駐起動コマンド例
+# 2. MCP クライアントからの常駐起動コマンド例（詳細な LLM 向け導入手順は docs/AI_MCP_SETUP.md を参照）
 uv run --frozen python tools/pokecon_mcp.py --profile switch1 --enable-write
 ```
+
+LLM / AI エージェントへの導入・各クライアント設定テンプレートは [docs/AI_MCP_SETUP.md](AI_MCP_SETUP.md) にまとめている。
