@@ -47,7 +47,7 @@ _RESERVED_STEMS = frozenset(
     | {f"LPT{i}" for i in range(1, 10)}
 )
 VALID_CONDITION_KINDS: frozenset[str] = frozenset(
-    {"template", "hsv", "ocr", "all", "any", "not"}
+    {"template", "hsv", "ocr", "plugin", "all", "any", "not"}
 )
 
 
@@ -273,9 +273,9 @@ def parse_condition(raw: Any, label: str = "condition") -> ConditionSpec:
         )
 
     kind = str(raw.get("kind", "")).strip().lower()
-    if kind not in ("template", "hsv", "ocr"):
+    if kind not in ("template", "hsv", "ocr", "plugin"):
         raise ValueError(
-            f"{label}: kind は template / hsv / ocr または all / any / not を指定してください"
+            f"{label}: kind は template / hsv / ocr / plugin または all / any / not を指定してください"
         )
     params = dict(raw)
     params.pop("kind", None)
@@ -299,6 +299,8 @@ def parse_condition(raw: Any, label: str = "condition") -> ConditionSpec:
             re.compile(str(params["regex"]))
         except re.error as exc:
             raise ValueError(f"{label}: ocr.regex が不正です: {exc}") from exc
+    if kind == "plugin" and not str(params.get("recognizer", "") or "").strip():
+        raise ValueError(f"{label}: plugin には recognizer 名が必要です")
     return ConditionSpec(kind=kind, params=params)
 
 

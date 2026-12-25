@@ -15,6 +15,7 @@ from typing import Any
 from pokecon.domain.run_report import InMemoryReportBuffer, RunSummary
 from pokecon.domain.scene_spec import OcrPreprocessSpec, scale_rect
 from pokecon.runtime.ocr_engine import get_ocr_engine
+from pokecon.runtime.recognizer_registry import run_recognizer
 from pokecon.runtime.run_store import RunStore, generate_run_id
 from pokecon.runtime.scene_evaluator import (
     describe_frame,
@@ -258,6 +259,47 @@ class ScreenHandle:
         if overrides:
             opts = replace(opts, **overrides)
         return get_ocr_engine().recognize(sub, opts=opts).text
+
+    def recognize(
+        self,
+        recognizer: str,
+        *,
+        crop: tuple[int, int, int, int] | None = None,
+        region: str | None = None,
+        pack: str | None = None,
+        **params: Any,
+    ) -> dict[str, Any]:
+        """登録済み Recognizer プラグインを現在フレーム（または指定領域）へ実行する。"""
+        from pokecon.paths import BASE_DIR
+
+        frame = self._get_frame()
+        if frame is None:
+            return {
+                "status": "no_frame",
+                "recognizer": recognizer,
+                "matched": False,
+                "score": 0.0,
+            }
+        h, w = frame.shape[:2]
+        sub = frame
+        if region:
+            roots = resolve_pack_roots(
+                self._app_dir or BASE_DIR,
+                pack=pack,
+                active_pack=self._active_pack,
+                requires=self._requires,
+            )
+            regions = load_regions(roots)
+            if region not in regions:
+                raise ValueError(f"未登録の領域名です: {region!r}")
+            x1, y1, x2, y2 = scale_rect(regions[region].rect, w, h)
+            sub = frame[y1:y2, x1:x2]
+        elif crop is not None:
+            x1, y1, x2, y2 = scale_rect(
+                (int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3])), w, h
+            )
+            sub = frame[y1:y2, x1:x2]
+        return run_recognizer(recognizer, sub, params)
 
     def describe(
         self, *, pack: str | None = None, regions: tuple[str, ...] = ()

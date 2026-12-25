@@ -542,6 +542,19 @@ class CommandPanel:
         self.mcu_loader = CommandLoader(mcu_dir, McuCommandBase.McuCommand)
 
         self.py_classes = self.py_loader.load()
+        self._merge_pack_commands()
+        self.mcu_classes = self.mcu_loader.load()
+        if not self.py_classes and not self.mcu_classes:
+            # 全滅は「壊れたコマンドが1つある」とは症状が違う。
+            # 黙って空の一覧を出すと原因に辿り着けないので知らせる。
+            message = f"コマンドを1つも読み込めませんでした（{python_dir} / {mcu_dir}）"
+            print(message)
+            logger.error(message)
+        self.setCommandItems()
+        self.assignCommand()
+
+    def _merge_pack_commands(self) -> None:
+        """Packs/ 配下の v1 パックコマンドを self.py_classes へ重複なく合流する。"""
         try:
             from pokecon.runtime.pack_promote import load_pack_command_classes
 
@@ -557,15 +570,6 @@ class CommandPanel:
                     existing_ids.add(key)
         except Exception:
             logger.debug("Packs/ 配下のコマンド読込をスキップしました")
-        self.mcu_classes = self.mcu_loader.load()
-        if not self.py_classes and not self.mcu_classes:
-            # 全滅は「壊れたコマンドが1つある」とは症状が違う。
-            # 黙って空の一覧を出すと原因に辿り着けないので知らせる。
-            message = f"コマンドを1つも読み込めませんでした（{python_dir} / {mcu_dir}）"
-            print(message)
-            logger.error(message)
-        self.setCommandItems()
-        self.assignCommand()
 
     def setCommandItems(self) -> None:
         """対応表とタグを作り直し、絞り込みの選択肢を整える。
@@ -574,6 +578,9 @@ class CommandPanel:
         瞬間に「選んだものと違うコマンドが起動する」ことになる。しかも
         画面には正しい名前が出たままなので気づけない。名前を鍵にする。
         """
+        from pokecon.runtime.command_registry import set_command_catalog
+
+        set_command_catalog(self.py_classes)
         self.py_map = CommandTags.buildCommandMap(self.py_classes)
         self.mcu_map = CommandTags.buildCommandMap(self.mcu_classes)
 
@@ -1427,6 +1434,7 @@ class CommandPanel:
         old_mcu = self.mcu_map.get(self._selectedName(self.mcu_cb))
 
         self.py_classes = self.py_loader.reload()
+        self._merge_pack_commands()
         self.mcu_classes = self.mcu_loader.reload()
 
         self.setCommandItems()

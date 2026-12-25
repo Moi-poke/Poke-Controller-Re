@@ -65,3 +65,28 @@
 - 基盤パック（`kind: "core"`）は `entry` なしでも構成でき、作業パック（`kind: "task"`）から `"requires": ["<core_name>"]` で共有できる。
 - ヘルパーモジュールは衝突防止のため `lib/<pack_slug>/...`（`pack_slug = name.replace("-", "_")`）配下に置く。
 - スコープ解決順: **① 明示 `pack` → ② 実行中コマンド所属パック → ③ `requires` 依存パック → ④ `_draft`**。
+
+---
+
+## 6. 認識・判断手段の使い分け（ローカル / Gemini Decision 2 / Recognizer プラグイン）
+
+本体は汎用ツールのままとし、対象ゲームのテンポや対象物に応じて以下の 3 層を使い分けます。
+
+| 手段 | レイテンシ / コスト | 向いている用途 | 向かない用途 |
+|---|---|---|---|
+| **ローカル OpenCV / HSV / Windows OCR** | 約 15 ms / 無料（0 トークン） | 固定 UI・メニュー・HP バー・文字・アイコン判定。リアルタイム性が要るアクション系（例: Pokémon LEGENDS Z-A の技クールダウン・ゲージ・ロックオン判定） | 見た目や角度が大きく変化する 3D フィールド上の対象理解 |
+| **`gemini-decision-2`（ステートレス補助）** | 数百 ms〜数秒 / 無料枠の範囲 | 戦闘の選択・色違い確認・稀な異常画面など、意味理解が必要な低頻度の判断 | 毎フレーム判定・高速な入力ループ内 |
+| **Recognizer プラグイン（`plugins/recognizers/*.py`）** | 実装依存（ONNX CPU 等） / ローカル完結 | 本体依存を増やさずに後付けしたい軽量物体検出（YOLO/ONNX 等）やカスタム特徴量判定 | 単純なテンプレート一致や HSV で十分な UI 判定 |
+
+- プラグインは `SerialController/plugins/recognizers/<name>.py` に `def register(register_fn): register_fn("<id>", fn)` を置くだけで起動時に隔離ロードされます（1 本の失敗は他に波及しません）。
+- `fn(frame, params)` は `(matched, score)` または `{"matched": bool, "score": float, ...}` を返します。`scenes.yaml` では `kind: plugin` と `recognizer: <id>` を指定し、スクリプト内からは `self.screen.recognize("<id>", region=..., ...)` で呼び出せます。
+
+---
+
+## 7. GUI 単体実行と既存コマンドの合成（`self.call_command`）
+
+- AI が作成した最終成果品（`.py` スクリプト / パック）は、**MCP・CLI・AI なしでアプリの GUI「Start」ボタンから単体実行できる形**で仕上げます。
+- 既存の配布コマンドやパック内コマンドを再利用したい場合は、直接 `import` せず **`self.call_command("コマンド名", inputs={...})`** で `NAME` 呼び出しします。
+  - 呼出先の `POKECON_INPUTS` が自動検証・解決され（`input_policy="default"` / `"fail"`）、親の `keys`・停止要求（`StopThread`）・`WatchTriggeredError`・`RunContext` が安全に引き継がれます。
+  - 子コマンドが途中で `self.finish()` を呼んでも親の実行や `keys` 所有権は壊れません（再帰深さ上限あり）。
+- 配布パックの検証（`validate_staged` / `promote_pack`）では AST 走査により、`pokecon.*`・`Window` などのアプリ内部モジュール、相対 import、公開 API 面外の `Commands.*`（`Commands.PythonCommands.*` を含む）が**エラーとして拒否**されます。利用可能なのは標準ライブラリ、許可済み第三者ライブラリ、`Commands.*` の公開面、および自パック／`requires` 依存パックの名前空間（`lib/<pack_slug>/`）のみです。

@@ -39,6 +39,7 @@ from pokecon.domain.scene_spec import (
 )
 from pokecon.runtime import blockly_color, blockly_match
 from pokecon.runtime.ocr_engine import OcrEngine, get_ocr_engine
+from pokecon.runtime.recognizer_registry import run_recognizer
 
 
 def normalize_frame_for_templates(
@@ -325,6 +326,16 @@ def _eval_condition(
         if err is not None:
             return False, 0.0
         return ratio >= ratio_limit, float(ratio)
+
+    if cond.kind == "plugin":
+        rec_name = str(cond.params.get("recognizer", "") or "").strip()
+        if crop is not None:
+            x1, y1, x2, y2 = crop
+            sub = frame[y1:y2, x1:x2]
+        else:
+            sub = frame
+        rec_res = run_recognizer(rec_name, sub, cond.params)
+        return bool(rec_res.get("matched", False)), float(rec_res.get("score", 0.0))
 
     # ocr（元フレームから切り出して文字精細度を維持しつつ 1 フレーム内メモ化）
     reg_name = str(cond.params.get("region", "") or "").strip()

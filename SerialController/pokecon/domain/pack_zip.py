@@ -21,12 +21,17 @@ import ast
 import shutil
 import sys
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from pokecon.domain import pack_manifest
 from pokecon.domain.pack_manifest import PackManifest
-from pokecon.domain.user_api_allowlist import ALLOWED_COMMANDS_SUBS, THIRD_PARTY
+from pokecon.domain.user_api_allowlist import (
+    ALLOWED_COMMANDS_SUBS,
+    FORBIDDEN_INTERNAL_TOP_LEVELS,
+    THIRD_PARTY,
+)
 
 ZIP_MANIFEST = "pokecon.json"
 MAX_ZIP_FILES = 1000
@@ -95,10 +100,32 @@ def missing_third_party(entry_file: str | Path) -> list[str]:
     return _unknown_top_levels(tree)
 
 
-def scan_entry_imports(entry_file: Path) -> tuple[list[str], list[str]]:
+def _allowed_pack_slugs(manifest: PackManifest) -> tuple[str, ...]:
+    """v1 パック自身および requires 依存パックの名前空間 slug 一覧を返す。"""
+    if manifest.format != 1:
+        return ()
+    ordered: list[str] = []
+    own = pack_manifest.pack_slug(manifest.name)
+    if own:
+        ordered.append(own)
+    for req in manifest.requires:
+        req_name = str(req).strip().split(">=", 1)[0].split("==", 1)[0].strip()
+        if not req_name:
+            continue
+        slug = pack_manifest.pack_slug(req_name)
+        if slug and slug not in ordered:
+            ordered.append(slug)
+    return tuple(ordered)
+
+
+def scan_entry_imports(
+    entry_file: Path,
+    *,
+    allowed_pack_slugs: Sequence[str] = (),
+) -> tuple[list[str], list[str]]:
     """entry の import を走査する。(異常, 注意) を返す。
 
-    異常（導入不可）: 相対 import・公開API面外の Commands 経路。
+    異常（導入不可）: 相対 import・公開API面外の Commands 経路・アプリ内部モジュール。
     注意（導入は通す）: 見知らぬトップレベル（導入先で動かない可能性）。
     """
     try:
@@ -110,14 +137,31 @@ def scan_entry_imports(entry_file: Path) -> tuple[list[str], list[str]]:
         return ([f"entry を読めません: {e}"], [])
     except SyntaxError as e:
         return ([f"entry の文法が壊れています（{e}）"], [])
-    allowed_top = set(sys.stdlib_module_names) | _THIRD_PARTY | {"Commands"}
+    allowed_top = (
+        set(sys.stdlib_module_names)
+        | _THIRD_PARTY
+        | {"Commands"}
+        | set(allowed_pack_slugs)
+    )
     errors: list[str] = []
     warnings: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 top = a.name.split(".")[0]
-                if top not in allowed_top:
+                if top in FORBIDDEN_INTERNAL_TOP_LEVELS:
+                    errors.append(
+                        "アプリ内部モジュールの import は禁止されています"
+                        f"（公開 API を使ってください）: import {a.name}"
+                    )
+                elif top == "Commands":
+                    parts = a.name.split(".")
+                    sub = parts[1] if len(parts) > 1 else ""
+                    if sub not in _ALLOWED_COMMANDS_SUBS:
+                        errors.append(
+                            f"公開API面外の Commands 経路です: import {a.name}"
+                        )
+                elif top not in allowed_top:
                     warnings.append(
                         f"未知の import があります: import {a.name}"
                         "（導入先で動かない可能性があります）"
@@ -127,7 +171,12 @@ def scan_entry_imports(entry_file: Path) -> tuple[list[str], list[str]]:
                 errors.append("相対 import は使えません（絶対 import にしてください）")
             elif node.module:
                 top = node.module.split(".")[0]
-                if top == "Commands":
+                if top in FORBIDDEN_INTERNAL_TOP_LEVELS:
+                    errors.append(
+                        "アプリ内部モジュールの import は禁止されています"
+                        f"（公開 API を使ってください）: from {node.module} import ..."
+                    )
+                elif top == "Commands":
                     parts = node.module.split(".")
                     sub = parts[1] if len(parts) > 1 else ""
                     if sub not in _ALLOWED_COMMANDS_SUBS:
@@ -221,6 +270,7 @@ def validate_staged(staged_dir: str | Path) -> StagedReport:
         return StagedReport(manifest=None, errors=[str(e)])
     errors = pack_manifest.validate_package_layout(base)
     warnings: list[str] = []
+    slugs = _allowed_pack_slugs(manifest)
     if manifest.entry:
         errors.extend(pack_manifest.validate_entry_segments(manifest.entry))
         entry_file = (
@@ -230,14 +280,18 @@ def validate_staged(staged_dir: str | Path) -> StagedReport:
             / PurePosixPath(manifest.entry).as_posix()
         )
         if entry_file.is_file():
-            import_errors, import_warnings = scan_entry_imports(entry_file)
+            import_errors, import_warnings = scan_entry_imports(
+                entry_file, allowed_pack_slugs=slugs
+            )
             errors.extend(import_errors)
             warnings.extend(import_warnings)
     if manifest.format == 1:
         for rel in manifest.lib:
             lib_file = base / PurePosixPath(rel).as_posix()
             if lib_file.is_file():
-                lib_errors, lib_warnings = scan_entry_imports(lib_file)
+                lib_errors, lib_warnings = scan_entry_imports(
+                    lib_file, allowed_pack_slugs=slugs
+                )
                 errors.extend(lib_errors)
                 warnings.extend(lib_warnings)
     return StagedReport(manifest=manifest, errors=errors, warnings=warnings)

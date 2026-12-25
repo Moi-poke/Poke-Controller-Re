@@ -1857,6 +1857,22 @@ def main(argv: list[str] | None = None) -> None:
     PokeConLogger.root_logger()
     logger.info("The root logger is created.")
 
+    # オプションの Recognizer プラグイン（ONNX/YOLO 等の後付け認識器）を隔離読込する。
+    try:
+        from pathlib import Path
+
+        from pokecon.runtime.recognizer_registry import load_recognizer_plugins
+
+        loaded_recs, rec_errors = load_recognizer_plugins(
+            Path(BASE_DIR) / "plugins" / "recognizers"
+        )
+        if loaded_recs:
+            logger.info(f"Recognizer plugins loaded: {loaded_recs}")
+        for err in rec_errors:
+            logger.warning(f"Recognizer plugin skipped: {err}")
+    except Exception as exc:
+        logger.warning(f"Recognizer plugins の走査をスキップしました: {exc}")
+
     parser = argparse.ArgumentParser(description=NAME)
     parser.add_argument(
         "--profile",

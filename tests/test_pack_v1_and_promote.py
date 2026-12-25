@@ -202,7 +202,7 @@ def test_promote_pack_and_isolated_loader(tmp_path: Path) -> None:
 
     cmd_py = pdir / "Commands" / "PythonCommands" / "demo_task" / "DraftCmd.py"
     cmd_py.write_text(
-        "from pokecon.app.python_command_base import PythonCommand\n"
+        "from Commands.PythonCommandBase import PythonCommand\n"
         "class DemoLoaded(PythonCommand):\n"
         "    NAME = 'DemoLoaded'\n"
         "    def do(self) -> None:\n"
@@ -277,7 +277,7 @@ def test_task_pack_imports_lib_from_required_core_pack(tmp_path: Path) -> None:
         task_dir / "Commands" / "PythonCommands" / "demo_subtask" / "SubCmd.py"
     ).write_text(
         "from demo_core.helper import tag\n"
-        "from pokecon.app.python_command_base import PythonCommand\n"
+        "from Commands.PythonCommandBase import PythonCommand\n"
         "class SubCmd(PythonCommand):\n"
         "    NAME = 'SubCmd'\n"
         "    TAG = tag()\n"
@@ -311,3 +311,62 @@ def test_task_pack_imports_lib_from_required_core_pack(tmp_path: Path) -> None:
     assert getattr(matched[0], "TAG", "") == "from_core"
     assert getattr(matched[0], "_pokecon_pack_name", "") == "demo-subtask"
     assert getattr(matched[0], "_pokecon_pack_requires", ()) == ("demo-core>=0.1.0",)
+
+    # AST 検証では requires 依存パックの slug を警告ゼロで許可する
+    report = pack_zip.validate_staged(task_dir)
+    assert report.ok, report.errors
+    assert report.warnings == [], report.warnings
+
+
+def test_pack_ast_blocks_internal_and_non_public_imports(tmp_path: Path) -> None:
+    # Given: 内部モジュールや公開 API 面外の Commands を import する不正スクリプト
+    forbidden_snippets = [
+        ("from_pokecon", "from pokecon.ui import LogPane\n"),
+        ("import_window", "import Window\n"),
+        ("import_pycmd", "import Commands.PythonCommands.Foo\n"),
+        ("from_pycmd", "from Commands.PythonCommands.Foo import Bar\n"),
+    ]
+    app = tmp_path / "app"
+    for label, snippet in forbidden_snippets:
+        # When: validate_staged で検証する
+        pkg = tmp_path / f"staged_{label}"
+        entry = pkg / "Commands" / "PythonCommands" / "bad_pack" / "Bad.py"
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text(snippet, encoding="utf-8")
+        (pkg / "SKILL.md").write_text("# bad\n", encoding="utf-8")
+        (pkg / "pokecon.json").write_text(
+            json.dumps(
+                {
+                    "format": 1,
+                    "name": "bad-pack",
+                    "version": "0.1.0",
+                    "author": "test",
+                    "description": "bad",
+                    "minAppVersion": "0.1.0",
+                    "kind": "task",
+                    "entry": "bad_pack/Bad.py",
+                    "templates": [],
+                    "skill": "SKILL.md",
+                }
+            ),
+            encoding="utf-8",
+        )
+        rep = pack_zip.validate_staged(pkg)
+        # Then: 導入不可のエラーになる
+        assert not rep.ok, label
+        assert rep.errors, label
+
+        # When: promote_pack でも同じ不正スクリプトを昇格しようとする
+        draft_entry = app / "Commands" / "PythonCommands" / f"Bad_{label}.py"
+        draft_entry.parent.mkdir(parents=True, exist_ok=True)
+        draft_entry.write_text(snippet, encoding="utf-8")
+        res = pack_promote.promote_pack(
+            app,
+            pack_name=f"bad-{label.replace('_', '-')}",
+            kind="task",
+            entry_source=draft_entry.name,
+        )
+        # Then: 失敗して本番 Packs/<name>/ を残さない
+        assert res["status"] == "failed", label
+        assert res["errors"], label
+        assert not (app / "Packs" / f"bad-{label.replace('_', '-')}").exists(), label

@@ -16,7 +16,7 @@ from types import ModuleType
 from typing import Any
 
 from loguru import logger
-from pokecon.domain import pack_manifest
+from pokecon.domain import pack_manifest, pack_zip
 from pokecon.domain.scene_spec import (
     DRAFT_PACK_NAME,
     PACKS_DIRNAME,
@@ -204,13 +204,14 @@ def promote_pack(
             json.dumps(manifest_data, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        errors = pack_manifest.validate_package_layout(staging_dir)
-        if errors:
+        staged = pack_zip.validate_staged(staging_dir)
+        if not staged.ok:
             return {
                 "status": "failed",
                 "pack": safe_name,
                 "pack_dir": str(dst_dir),
-                "errors": errors,
+                "errors": list(staged.errors),
+                "warnings": list(staged.warnings),
             }
         # 検証通過後にのみ本番ディレクトリへ配置する（既存上書き時は置換）
         if dst_dir.exists():
@@ -222,6 +223,7 @@ def promote_pack(
             "pack_dir": str(dst_dir),
             "manifest": manifest_data,
             "errors": [],
+            "warnings": list(staged.warnings),
         }
     finally:
         if staging_dir.exists():

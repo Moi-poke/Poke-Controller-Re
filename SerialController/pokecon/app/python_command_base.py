@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import inspect
 import os
 import threading
 import time
@@ -588,6 +589,204 @@ class PythonCommand(
         self.alive = False
         self.checkIfAlive()
 
+    def _instantiate_sub_command(
+        self, target_cls: type[PythonCommand]
+    ) -> PythonCommand:
+        """call_command 用の子コマンドをシグネチャに応じて生成する。"""
+        cam = getattr(self, "camera", None)
+        gui = getattr(self, "gui", None)
+        audio = getattr(self, "audio", None)
+        if issubclass(target_cls, ImageProcPythonCommand):
+            try:
+                sig = inspect.signature(target_cls.__init__)
+                params = [
+                    p
+                    for name, p in sig.parameters.items()
+                    if name != "self"
+                    and p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    )
+                ]
+                has_varargs = any(
+                    p.kind == inspect.Parameter.VAR_POSITIONAL
+                    for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                params = []
+                has_varargs = False
+            if (has_varargs or len(params) >= 2) and gui is not None:
+                sub: PythonCommand = target_cls(cam, gui)
+            else:
+                sub = target_cls(cam)
+            try:
+                sub.audio = audio
+                if hasattr(sub, "onSoundDetected") and not hasattr(
+                    sub, "_sound_triggers"
+                ):
+                    sub._sound_triggers = []
+            except Exception:
+                pass
+            return sub
+        if issubclass(target_cls, AudioPythonCommand):
+            try:
+                sig = inspect.signature(target_cls.__init__)
+                accepts_audio = any(
+                    name != "self"
+                    and p.kind
+                    in (
+                        inspect.Parameter.POSITIONAL_ONLY,
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.VAR_POSITIONAL,
+                    )
+                    for name, p in sig.parameters.items()
+                )
+            except (TypeError, ValueError):
+                accepts_audio = False
+            if accepts_audio:
+                return target_cls(audio)
+            return target_cls()
+        return target_cls()
+
+    def call_command(
+        self,
+        name: str,
+        *,
+        inputs: dict[str, Any] | None = None,
+        input_policy: str = "default",
+    ) -> None:
+        """登録済みコマンドを NAME で安全に呼び出す（直接 import 不要）。
+
+        子コマンドが `self.finish()` を呼んでも親の `keys` や実行寿命は壊さず、
+        親側の停止要求（`sendStopRequest`）と `WatchTriggeredError` は伝播させる。
+        """
+        from pokecon.domain import inputs as input_domain
+        from pokecon.runtime.command_registry import resolve_command_class
+
+        self.checkIfAlive()
+        max_depth = 8
+        depth = int(getattr(self, "_call_command_depth", 0))
+        if depth >= max_depth:
+            raise RuntimeError(
+                f"call_command の呼び出し深さが上限（{max_depth}）を超えました: {name}"
+            )
+
+        key = str(name or "").strip()
+        target_cls = resolve_command_class(key)
+        if target_cls is None or not issubclass(target_cls, PythonCommand):
+            raise ValueError(f"呼び出し先のコマンドが見つかりません: {key!r}")
+
+        if input_policy not in ("default", "fail"):
+            raise ValueError(
+                "call_command の input_policy は 'default' または 'fail' を指定してください"
+            )
+        raw_spec = getattr(target_cls, "POKECON_INPUTS", None)
+        resolved_inputs: dict[str, Any] = {}
+        if raw_spec:
+            specs, spec_errors = input_domain.parse_spec(raw_spec, _POKECON_APP_DIR)
+            if spec_errors:
+                raise ValueError(
+                    f"コマンド '{key}' の POKECON_INPUTS 定義が不正です: "
+                    + "; ".join(spec_errors)
+                )
+            res = input_domain.resolve(
+                specs, inputs or {}, input_policy, _POKECON_APP_DIR
+            )
+            if not res.ok:
+                parts = list(res.errors) + [
+                    f"必須引数が未指定です: {m.get('key', '?')}" for m in res.missing
+                ]
+                raise ValueError(
+                    f"コマンド '{key}' の実行時引数を解決できませんでした: "
+                    + "; ".join(parts)
+                )
+            resolved_inputs = dict(res.values)
+        elif inputs:
+            raise ValueError(f"コマンド '{key}' は POKECON_INPUTS を宣言していません")
+
+        sub = self._instantiate_sub_command(target_cls)
+        parent = self
+        shared_attrs: dict[str, Any] = {
+            "keys": self.keys,
+            "alive": True,
+            "_stop_event": self._stop_event,
+            "_resume_event": self._resume_event,
+            "_paused_total": self._paused_total,
+            "_pause_started": self._pause_started,
+            "gui_root": getattr(self, "gui_root", None),
+            "serial_config": getattr(self, "serial_config", None),
+            "pokecon_input_values": resolved_inputs,
+            "_run_context": getattr(self, "_run_context", None),
+            "_watch_poll": getattr(self, "_watch_poll", None),
+            "_call_command_depth": depth + 1,
+        }
+        if getattr(self, "sub_log_queue", None) is not None:
+            shared_attrs["sub_log_queue"] = getattr(self, "sub_log_queue")
+        for attr, val in shared_attrs.items():
+            try:
+                setattr(sub, attr, val)
+            except Exception:
+                pass
+
+        # 子側の終了後始末で親の keys.end() や postProcess が走らないよう無効化する。
+        orig_check_alive = sub.checkIfAlive
+
+        def _child_cleanup(_ser: Any = None) -> None:
+            return None
+
+        def _child_check_alive() -> bool:
+            if not parent.alive or parent._stop_event.is_set():
+                sub.alive = False
+            return bool(orig_check_alive())
+
+        try:
+            setattr(sub, "_cleanup", _child_cleanup)
+            setattr(sub, "checkIfAlive", _child_check_alive)
+        except Exception:
+            pass
+
+        resolved_name = str(getattr(target_cls, "NAME", target_cls.__name__))
+        ctx = getattr(self, "_run_context", None)
+        report = getattr(ctx, "report", None)
+        try:
+            sub.__post_init__()
+            sub.do()
+        except StopThread:
+            if not self.alive or self._stop_event.is_set():
+                raise
+            # 子が自発的に finish() しただけなら正常終了として親へ戻る。
+        except BaseException as exc:
+            if report is not None and callable(getattr(report, "record", None)):
+                try:
+                    report.record(
+                        event="call_command",
+                        command=resolved_name,
+                        status="error",
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                except Exception:
+                    pass
+            raise
+        finally:
+            try:
+                self._paused_total = max(
+                    self._paused_total, float(getattr(sub, "_paused_total", 0.0))
+                )
+            except Exception:
+                pass
+
+        if report is not None and callable(getattr(report, "record", None)):
+            try:
+                report.record(
+                    event="call_command",
+                    command=resolved_name,
+                    status="ok",
+                )
+            except Exception:
+                pass
+        self.checkIfAlive()
+
     def input_value(self, key: str, default: Any = _MISSING) -> Any:
         """Start 前に確定した実行時引数を返す。
 
@@ -992,11 +1191,13 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
         self.Discord = Discord_Notify(camera=self.camera)
 
     def _ensure_screen_handle(self) -> Any:
-        ctx = self._ensure_run_context()
-        screen = getattr(ctx, "_screen_handle", None)
+        # パック所属・依存関係・停止チェックがコマンド個体ごとに異なるため self に保持する。
+        screen = getattr(self, "_screen_handle", None)
         if screen is None:
             from pokecon.paths import BASE_DIR
             from pokecon.runtime.command_context import ScreenHandle
+
+            ctx = self._ensure_run_context()
 
             def _read_cam() -> Any | None:
                 cam = getattr(self, "camera", None)
@@ -1009,8 +1210,11 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
                 store=ctx.store,
                 frame_getter=_read_cam,
                 app_dir=BASE_DIR,
+                active_pack=getattr(self, "_pokecon_pack_name", None),
+                requires=tuple(getattr(self, "_pokecon_pack_requires", ()) or ()),
+                check_alive=self.checkIfAlive,
             )
-            ctx._screen_handle = screen
+            self._screen_handle = screen
         return screen
 
     @property
