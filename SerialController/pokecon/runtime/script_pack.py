@@ -332,17 +332,34 @@ def _check_pack_requires(app: Path, manifest: pack_manifest.PackManifest) -> lis
         return []
     unsatisfied: list[str] = []
     for req in manifest.requires:
+        op = ""
         if ">=" in req:
             r_name, r_ver = (p.strip() for p in req.split(">=", 1))
+            op = ">="
         elif "==" in req:
             r_name, r_ver = (p.strip() for p in req.split("==", 1))
+            op = "=="
         else:
             r_name, r_ver = req.strip(), ""
+        dep_ver: str | None = None
         rec_dep = read_record(app, r_name)
-        if rec_dep is None:
+        if rec_dep is not None:
+            dep_ver = rec_dep.version
+        else:
+            # promote_pack でローカル配置されたパックの manifest.json も認識する
+            local_mf = app / "Packs" / r_name / pack_manifest.MANIFEST_FILENAME
+            if local_mf.is_file():
+                try:
+                    dep_ver = pack_manifest.load_manifest(local_mf).version
+                except Exception:
+                    dep_ver = None
+        if dep_ver is None:
             unsatisfied.append(f"{req}（未導入）")
-        elif r_ver and not _is_app_compatible(r_ver, rec_dep.version):
-            unsatisfied.append(f"{req}（導入済み {rec_dep.version}）")
+        elif r_ver and op == "==":
+            if _parse_version(dep_ver) != _parse_version(r_ver):
+                unsatisfied.append(f"{req}（導入済み {dep_ver}）")
+        elif r_ver and op == ">=" and not _is_app_compatible(r_ver, dep_ver):
+            unsatisfied.append(f"{req}（導入済み {dep_ver}）")
     return unsatisfied
 
 
@@ -396,6 +413,26 @@ def _collect_install_pairs(
     else:
         rels = list(src_rels)
     return rels, list(zip(src_rels, rels, strict=True))
+
+
+def _cleanup_after_install(
+    app: Path,
+    old: InstalledRecord | None,
+    manifest: pack_manifest.PackManifest,
+    new_rels: list[str],
+    migrating_v0_to_v1: bool,
+) -> None:
+    if migrating_v0_to_v1 and old is not None:
+        _remove_migrated_v0_files(app, old)
+    elif old is not None and old.format == 1 and manifest.format == 1:
+        obsolete = sorted(set(old.files) - set(new_rels))
+        for obs_rel in obsolete:
+            obs_path = _confined_path(app, obs_rel)
+            if obs_path is not None and obs_path.is_file():
+                try:
+                    obs_path.unlink()
+                except OSError as exc:
+                    logger.warning(f"旧パックファイル削除に失敗: {obs_rel} ({exc})")
 
 
 def _remove_migrated_v0_files(app: Path, old: InstalledRecord) -> None:
@@ -594,8 +631,7 @@ def install_zip(
             return InstallResult(
                 status="failed", message=f"導入に失敗しました（書き戻しました）: {e}"
             )
-        if migrating_v0_to_v1 and old is not None:
-            _remove_migrated_v0_files(app, old)
+        _cleanup_after_install(app, old, manifest, rels, migrating_v0_to_v1)
         record = InstalledRecord(
             name=manifest.name,
             version=manifest.version,

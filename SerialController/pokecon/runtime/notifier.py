@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -16,6 +17,9 @@ from typing import Any, Protocol
 import requests
 import yaml
 from loguru import logger
+
+#: Discord Webhook 本文上限（2000 文字制限に対する安全マージン）。
+_DISCORD_MAX_CONTENT = 1990
 
 #: 既定で通知を送るイベント種別（通常完了 finished は notify_on_finish=True 時のみ）。
 DEFAULT_NOTIFY_EVENTS: frozenset[str] = frozenset(
@@ -82,11 +86,30 @@ class DiscordNotifier:
         webhook_index: int = 0,
         notify_on_finish: bool = False,
         timeout_s: float = 5.0,
+        sync: bool = False,
     ) -> None:
         self._config_path = Path(config_path)
         self._webhook_index = int(webhook_index)
         self._notify_on_finish = bool(notify_on_finish)
         self._timeout_s = float(timeout_s)
+        self._sync = bool(sync)
+
+    def _send_webhook(self, url: str, content: str) -> bool:
+        try:
+            resp = requests.post(
+                url,
+                json={"content": content},
+                timeout=self._timeout_s,
+            )
+            if 200 <= resp.status_code < 300:
+                return True
+            logger.warning(
+                f"notifier: Discord 送信が HTTP {resp.status_code} で失敗しました"
+            )
+            return False
+        except Exception as exc:
+            logger.warning(f"notifier: Discord 送信に失敗しました: {exc}")
+            return False
 
     def _resolve_webhook_url(self) -> str | None:
         if not self._config_path.is_file():
@@ -118,13 +141,15 @@ class DiscordNotifier:
         if not url:
             return False
         content = format_handoff_message(payload)
-        try:
-            resp = requests.post(
-                url,
-                json={"content": content},
-                timeout=self._timeout_s,
-            )
-            return 200 <= resp.status_code < 300
-        except Exception as exc:
-            logger.warning(f"notifier: Discord 送信に失敗しました: {exc}")
-            return False
+        if len(content) > _DISCORD_MAX_CONTENT:
+            content = content[: _DISCORD_MAX_CONTENT - 3] + "..."
+        if self._sync:
+            return self._send_webhook(url, content)
+        # GUI スレッドをブロックしないようバックグラウンドで送信する
+        threading.Thread(
+            target=self._send_webhook,
+            args=(url, content),
+            name="pokecon-discord-notify",
+            daemon=True,
+        ).start()
+        return True

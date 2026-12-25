@@ -142,11 +142,17 @@ class ScreenHandle:
         store: RunStore | None = None,
         frame_getter: Callable[[], Any | None] | None = None,
         app_dir: str | None = None,
+        active_pack: str | None = None,
+        requires: tuple[str, ...] = (),
+        check_alive: Callable[[], None] | None = None,
     ) -> None:
         self._run_id = run_id
         self._store = store
         self._frame_getter = frame_getter
         self._app_dir = app_dir
+        self._active_pack = active_pack
+        self._requires = tuple(requires)
+        self._check_alive = check_alive
 
     def _get_frame(self) -> Any | None:
         if self._frame_getter is None:
@@ -163,28 +169,36 @@ class ScreenHandle:
         threshold: float = 0.7,
         use_gray: bool = True,
         crop: tuple[int, int, int, int] | None = None,
+        pack: str | None = None,
     ) -> dict[str, Any]:
         from pokecon.paths import BASE_DIR
-        from pokecon.runtime import blockly_match
+        from pokecon.runtime.scene_evaluator import _match_template_in_roots
 
         frame = self._get_frame()
         if frame is None:
             return {"matched": False, "score": 0.0, "status": "no_frame"}
-        res = blockly_match.match_template(
-            self._app_dir or BASE_DIR,
+        base_dir = self._app_dir or BASE_DIR
+        roots = resolve_pack_roots(
+            base_dir,
+            pack=pack,
+            active_pack=self._active_pack,
+            requires=self._requires,
+        )
+        matched, score, message = _match_template_in_roots(
+            template,
             frame,
-            template=template,
+            app_dir=base_dir,
+            pack_roots=roots,
             threshold=threshold,
             use_gray=use_gray,
-            crop=list(crop) if crop is not None else None,
+            crop=crop,
         )
+        ok_status = "ok" if message != "テンプレートが見つかりません" else "failed"
         return {
-            "matched": bool(res.matched) if res.status == "ok" else False,
-            "score": float(res.score) if res.status == "ok" else 0.0,
-            "count": int(res.count) if res.status == "ok" else 0,
-            "rect": res.rect if res.status == "ok" else None,
-            "status": res.status,
-            "message": res.message,
+            "matched": bool(matched) if ok_status == "ok" else False,
+            "score": float(score) if ok_status == "ok" else 0.0,
+            "status": ok_status,
+            "message": message,
         }
 
     def ocr(
@@ -192,40 +206,57 @@ class ScreenHandle:
         target: str | tuple[int, int, int, int] | None = None,
         *,
         pack: str | None = None,
-        scale: float = 2.0,
-        pad: int = 16,
-        binarize: bool = False,
-        invert: bool = False,
-        strip_spaces: bool = True,
-        lang: str = "ja",
+        scale: float | None = None,
+        pad: int | None = None,
+        binarize: bool | None = None,
+        invert: bool | None = None,
+        strip_spaces: bool | None = None,
+        lang: str | None = None,
     ) -> str:
+        from dataclasses import replace
+
         from pokecon.paths import BASE_DIR
 
         frame = self._get_frame()
         if frame is None:
             return ""
         h, w = frame.shape[:2]
-        opts = OcrPreprocessSpec(
-            scale=scale,
-            pad=pad,
-            binarize=binarize,
-            invert=invert,
-            strip_spaces=strip_spaces,
-            lang=lang,
-        )
+        opts = OcrPreprocessSpec()
         sub = frame
         if isinstance(target, str):
-            roots = resolve_pack_roots(self._app_dir or BASE_DIR, pack=pack)
+            roots = resolve_pack_roots(
+                self._app_dir or BASE_DIR,
+                pack=pack,
+                active_pack=self._active_pack,
+                requires=self._requires,
+            )
             regions = load_regions(roots)
-            if target in regions:
-                x1, y1, x2, y2 = scale_rect(regions[target].rect, w, h)
-                sub = frame[y1:y2, x1:x2]
-                opts = regions[target].ocr_opts
+            if target not in regions:
+                raise ValueError(f"未登録の領域名です: {target!r}")
+            x1, y1, x2, y2 = scale_rect(regions[target].rect, w, h)
+            sub = frame[y1:y2, x1:x2]
+            opts = regions[target].ocr_opts
         elif isinstance(target, (list, tuple)) and len(target) == 4:
             x1, y1, x2, y2 = scale_rect(
                 (int(target[0]), int(target[1]), int(target[2]), int(target[3])), w, h
             )
             sub = frame[y1:y2, x1:x2]
+        # 明示指定されたオプションがあれば領域既定値を上書きする
+        overrides: dict[str, Any] = {}
+        if scale is not None:
+            overrides["scale"] = float(scale)
+        if pad is not None:
+            overrides["pad"] = int(pad)
+        if binarize is not None:
+            overrides["binarize"] = bool(binarize)
+        if invert is not None:
+            overrides["invert"] = bool(invert)
+        if strip_spaces is not None:
+            overrides["strip_spaces"] = bool(strip_spaces)
+        if lang is not None:
+            overrides["lang"] = str(lang)
+        if overrides:
+            opts = replace(opts, **overrides)
         return get_ocr_engine().recognize(sub, opts=opts).text
 
     def describe(
@@ -245,6 +276,8 @@ class ScreenHandle:
             frame,
             app_dir=self._app_dir or BASE_DIR,
             pack=pack,
+            active_pack=self._active_pack,
+            requires=self._requires,
             include_regions=regions,
         )
 
@@ -261,12 +294,14 @@ class ScreenHandle:
         deadline = time.monotonic() + max(0.0, float(timeout))
         interval = max(0.02, float(poll_s))
         while True:
+            if callable(self._check_alive):
+                self._check_alive()
             if scene is not None:
                 desc = self.describe(pack=pack)
                 if desc.get("scene") == scene:
                     return True
             elif template is not None:
-                if self.find(template, threshold=threshold).get("matched"):
+                if self.find(template, threshold=threshold, pack=pack).get("matched"):
                     return True
             else:
                 return False

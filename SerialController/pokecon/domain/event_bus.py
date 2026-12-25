@@ -118,9 +118,29 @@ class EventBus:
         kind_set = frozenset(kinds) if kinds is not None else None
         deadline = time.monotonic() + eff_timeout
 
-        with self._cond:
-            while True:
-                # 1) cursor がリングバッファから溢れている場合は即座に返す（取りこぼし通知）
+        while True:
+            # ABBA デッドロック防止のため terminal_check はロック外で呼ぶ
+            term_ev: dict[str, Any] | None = None
+            if callable(terminal_check):
+                raw_term = terminal_check()
+                if isinstance(raw_term, dict):
+                    t_cursor = int(raw_term.get("cursor", 0))
+                    t_kind = str(raw_term.get("kind", "")).lower()
+                    if t_cursor > after_cursor and (
+                        kind_set is None or t_kind in kind_set
+                    ):
+                        term_ev = raw_term
+
+            with self._cond:
+                # 1) cursor 不整合（溢れ・アプリ再起動後の旧 cursor）は即座に返す
+                if after_cursor >= self._next_cursor:
+                    return {
+                        "matched": False,
+                        "timed_out": False,
+                        "overflow": True,
+                        "cursor": self._next_cursor - 1,
+                        "events": [],
+                    }
                 if self._buf and after_cursor > 0:
                     oldest = self._buf[0].cursor
                     if after_cursor < oldest - 1:
@@ -149,17 +169,15 @@ class EventBus:
                         "events": [ev.to_dict() for ev in matched],
                     }
 
-                # 3) 呼び出し側が終端状態を先行判定できる場合の即時返却（run→wait レース防止）
-                if callable(terminal_check):
-                    term = terminal_check()
-                    if term is not None:
-                        return {
-                            "matched": True,
-                            "timed_out": False,
-                            "overflow": False,
-                            "cursor": self._next_cursor - 1,
-                            "events": [term] if isinstance(term, dict) else [],
-                        }
+                # 3) ロック外で取得した終端イベントが after_cursor / kinds を満たせば即時返却
+                if term_ev is not None:
+                    return {
+                        "matched": True,
+                        "timed_out": False,
+                        "overflow": False,
+                        "cursor": int(term_ev.get("cursor", self._next_cursor - 1)),
+                        "events": [term_ev],
+                    }
 
                 remain = deadline - time.monotonic()
                 if remain <= 0.0:

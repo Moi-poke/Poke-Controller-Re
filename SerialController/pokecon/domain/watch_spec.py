@@ -9,13 +9,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+from pokecon.domain.Keys import Button, Hat
 from pokecon.domain.scene_spec import ConditionSpec, parse_condition
 
 VALID_WATCH_ACTIONS: frozenset[str] = frozenset({"recover", "pause", "abort"})
+_VALID_WATCH_BUTTONS: frozenset[str] = frozenset(Button.__members__.keys()) | frozenset(
+    Hat.__members__.keys()
+)
 
 
-class WatchTriggeredError(RuntimeError):
-    """協調 watch が上限超過または pause/abort で実行を安全停止させた例外。"""
+class WatchTriggeredError(BaseException):
+    """協調 watch が上限超過または pause/abort で実行を安全停止させた制御例外。
+
+    ユーザースクリプト内の汎用 `except Exception:` に握り潰されないよう BaseException を継承する。
+    """
 
     def __init__(
         self,
@@ -75,6 +82,11 @@ def _parse_step(raw: Any, label: str) -> WatchStepSpec:
         buttons = tuple(str(p).strip().upper() for p in raw_btns if str(p).strip())
     else:
         raise ValueError(f"{label}.buttons は配列または文字列にしてください")
+    invalid_btns = [b for b in buttons if b not in _VALID_WATCH_BUTTONS]
+    if invalid_btns:
+        raise ValueError(
+            f"{label}.buttons に未知のボタン名があります: {', '.join(invalid_btns)}"
+        )
     duration_s = max(0.0, float(raw.get("duration_s", 0.1)))
     wait_s = max(0.0, float(raw.get("wait_s", 0.2)))
     neutral = bool(raw.get("neutral", False))

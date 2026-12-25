@@ -61,3 +61,35 @@ def test_run_store_gc_protects_flagged_runs(tmp_path: Path) -> None:
     assert store.run_dir(ctx_flag.run_id).is_dir()
     assert not store.run_dir(ctx_old.run_id).is_dir()
     assert store.run_dir(ctx_new.run_id).is_dir()
+
+
+def test_run_store_rejects_traversal_and_protects_latest_when_flagged_exceeds_max(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    store = RunStore(tmp_path, max_runs=1, max_keep_frames=5)
+    for bad in ("../evil", "D:relative", "CON", "bad/name", "a\\b"):
+        with pytest.raises(ValueError):
+            store.run_dir(bad)
+    with pytest.raises(ValueError):
+        store.read_report("latest", table_name="../secret")
+
+    # flag 付き保護ランが max_runs(1) を超えて蓄積しても、完了直後の最新ランは消されない
+    for i in range(2):
+        cf = RunContext(command_name="F", run_id=f"20261225-00000{i}-fl", store=store)
+        store.append_flag(cf.run_id, RunFlag(name="keep", ts=float(i)))
+        cf.finalize_if_missing(status="ok")
+    latest = RunContext(command_name="Cur", run_id="20261225-000099-cur", store=store)
+    latest.finalize_if_missing(status="ok")
+    assert store.run_dir(latest.run_id).is_dir()
+
+    # 破損 JSONL 行が混ざっても後続の正常レコードを読める
+    rp = store.run_dir(latest.run_id) / "records.jsonl"
+    rp.write_text(
+        '{"ts":1,"data":{"ok":1}}\n{corrupt\n{"ts":2,"data":{"ok":2}}\n',
+        encoding="utf-8",
+    )
+    rep = store.read_report(latest.run_id, sections=("records",))
+    assert rep is not None
+    assert len(rep["records"]) == 2

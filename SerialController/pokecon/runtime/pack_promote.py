@@ -48,6 +48,42 @@ def _skill_template(pack_name: str, description: str, kind: str) -> str:
 """
 
 
+def _resolve_confined_entry(base: Path, entry_source: str, source_pack: str) -> Path:
+    """entry_source を Commands/PythonCommands または Packs/<source_pack> 配下へ閉じ込める。"""
+    raw = str(entry_source or "").strip()
+    if not raw or raw.startswith("\\\\") or raw.startswith("//"):
+        raise ValueError(f"不正な entry_source です: {entry_source!r}")
+    allowed_roots = (
+        (base / "Commands" / "PythonCommands").resolve(),
+        (base / PACKS_DIRNAME / source_pack).resolve(),
+    )
+    cand = Path(raw)
+    candidates: list[Path] = []
+    if cand.is_absolute():
+        candidates.append(cand)
+    else:
+        candidates.append(base / "Commands" / "PythonCommands" / cand)
+        candidates.append(base / PACKS_DIRNAME / source_pack / cand)
+    for item in candidates:
+        if item.is_symlink():
+            raise ValueError(
+                f"entry_source にシンボリックリンクは使えません: {entry_source!r}"
+            )
+        resolved = item.resolve()
+        if not any(resolved.is_relative_to(root) for root in allowed_roots):
+            continue
+        if resolved.is_file() and resolved.suffix.lower() == ".py":
+            return resolved
+    # 絶対パスが許可ルート外だった場合は明示的に拒否する
+    if cand.is_absolute():
+        resolved_abs = cand.resolve()
+        if not any(resolved_abs.is_relative_to(root) for root in allowed_roots):
+            raise ValueError(
+                "entry_source は Commands/PythonCommands または source_pack 配下のみ許可されます"
+            )
+    raise ValueError(f"entry_source が見つかりません: {entry_source!r}")
+
+
 def promote_pack(
     app_dir: str | Path,
     *,
@@ -60,8 +96,12 @@ def promote_pack(
     requires: Sequence[str] = (),
     source_pack: str = DRAFT_PACK_NAME,
     min_app_version: str = "0.1.0",
+    overwrite: bool = False,
 ) -> dict[str, Any]:
-    """実験中資産（既定 Packs/_draft/）と任意スクリプトを Packs/<pack_name>/ へ昇格する。"""
+    """実験中資産（既定 Packs/_draft/）と任意スクリプトを Packs/<pack_name>/ へ昇格する。
+
+    ステージングディレクトリで全ファイルを組み立てて検証し、成功時のみ配置する。
+    """
     base = Path(app_dir)
     safe_name = sanitize_pack_name(pack_name, allow_empty_as_draft=False)
     if safe_name == DRAFT_PACK_NAME:
@@ -73,104 +113,119 @@ def promote_pack(
 
     src_dir = base / PACKS_DIRNAME / safe_src
     dst_dir = base / PACKS_DIRNAME / safe_name
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    slug = pack_manifest.pack_slug(safe_name)
-
-    entry_rel = ""
-    if entry_source:
-        src_entry = Path(entry_source)
-        if not src_entry.is_absolute():
-            src_entry = (base / "Commands" / "PythonCommands" / entry_source).resolve()
-            if not src_entry.is_file():
-                src_entry = (base / entry_source).resolve()
-        if not src_entry.is_file():
-            raise ValueError(f"entry_source が見つかりません: {entry_source}")
-        entry_rel = f"{slug}/{src_entry.name}"
-        dst_entry = dst_dir / "Commands" / "PythonCommands" / entry_rel
-        dst_entry.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_entry, dst_entry)
-    elif clean_kind != "core":
-        raise ValueError(f"kind={clean_kind!r} では entry_source が必要です")
-
-    # templates の移行（Template/<source_pack>/* -> Template/<pack_name>/*）
-    templates: list[str] = []
-    src_tpl_root = src_dir / "Template" / safe_src
-    if src_tpl_root.is_dir():
-        dst_tpl_root = dst_dir / "Template" / safe_name
-        dst_tpl_root.mkdir(parents=True, exist_ok=True)
-        for fp in sorted(src_tpl_root.rglob("*")):
-            if not fp.is_file():
-                continue
-            rel_sub = fp.relative_to(src_tpl_root).as_posix()
-            out_fp = dst_tpl_root / rel_sub
-            out_fp.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fp, out_fp)
-            templates.append(f"{safe_name}/{rel_sub}")
-
-    scenes_rel = ""
-    if (src_dir / "scenes.yaml").is_file():
-        shutil.copy2(src_dir / "scenes.yaml", dst_dir / "scenes.yaml")
-        scenes_rel = "scenes.yaml"
-
-    regions_rel = ""
-    if (src_dir / "regions.yaml").is_file():
-        shutil.copy2(src_dir / "regions.yaml", dst_dir / "regions.yaml")
-        regions_rel = "regions.yaml"
-
-    watch_rels: list[str] = []
-    src_watch = src_dir / "watch"
-    if src_watch.is_dir():
-        dst_watch = dst_dir / "watch"
-        dst_watch.mkdir(parents=True, exist_ok=True)
-        for wf in sorted(src_watch.glob("*.yaml")):
-            shutil.copy2(wf, dst_watch / wf.name)
-            watch_rels.append(f"watch/{wf.name}")
-
-    skill_path = dst_dir / "SKILL.md"
-    if not skill_path.is_file():
-        skill_path.write_text(
-            _skill_template(safe_name, description, clean_kind), encoding="utf-8"
+    if dst_dir.exists() and not overwrite:
+        raise FileExistsError(
+            f"パック '{safe_name}' は既に存在します（上書きする場合は overwrite=True を指定してください）"
         )
 
-    manifest_data: dict[str, Any] = {
-        "format": 1,
-        "name": safe_name,
-        "version": str(version),
-        "author": str(author),
-        "description": str(description or f"{safe_name} パック"),
-        "minAppVersion": str(min_app_version),
-        "kind": clean_kind,
-        "requires": list(requires),
-        "entry": entry_rel,
-        "templates": templates,
-        "skill": "SKILL.md",
-    }
-    if scenes_rel:
-        manifest_data["scenes"] = scenes_rel
-    if regions_rel:
-        manifest_data["regions"] = regions_rel
-    if watch_rels:
-        manifest_data["watch"] = watch_rels
+    packs_parent = base / PACKS_DIRNAME
+    packs_parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = packs_parent / f".staging_{safe_name}_{id(packs_parent)}"
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    slug = pack_manifest.pack_slug(safe_name)
+    try:
+        entry_rel = ""
+        if entry_source:
+            src_entry = _resolve_confined_entry(base, entry_source, safe_src)
+            entry_rel = f"{slug}/{src_entry.name}"
+            dst_entry = staging_dir / "Commands" / "PythonCommands" / entry_rel
+            dst_entry.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_entry, dst_entry)
+        elif clean_kind != "core":
+            raise ValueError(f"kind={clean_kind!r} では entry_source が必要です")
 
-    (dst_dir / pack_manifest.MANIFEST_FILENAME).write_text(
-        json.dumps(manifest_data, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    errors = pack_manifest.validate_package_layout(dst_dir)
-    if errors:
+        templates: list[str] = []
+        src_tpl_root = src_dir / "Template" / safe_src
+        if src_tpl_root.is_dir():
+            dst_tpl_root = staging_dir / "Template" / safe_name
+            dst_tpl_root.mkdir(parents=True, exist_ok=True)
+            for fp in sorted(src_tpl_root.rglob("*")):
+                if not fp.is_file() or fp.is_symlink():
+                    continue
+                rel_sub = fp.relative_to(src_tpl_root).as_posix()
+                out_fp = dst_tpl_root / rel_sub
+                out_fp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fp, out_fp)
+                templates.append(f"{safe_name}/{rel_sub}")
+
+        scenes_rel = ""
+        if (src_dir / "scenes.yaml").is_file():
+            shutil.copy2(src_dir / "scenes.yaml", staging_dir / "scenes.yaml")
+            scenes_rel = "scenes.yaml"
+
+        regions_rel = ""
+        if (src_dir / "regions.yaml").is_file():
+            shutil.copy2(src_dir / "regions.yaml", staging_dir / "regions.yaml")
+            regions_rel = "regions.yaml"
+
+        watch_rels: list[str] = []
+        src_watch = src_dir / "watch"
+        if src_watch.is_dir():
+            dst_watch = staging_dir / "watch"
+            dst_watch.mkdir(parents=True, exist_ok=True)
+            for wf in sorted(src_watch.glob("*.yaml")):
+                if wf.is_symlink():
+                    continue
+                shutil.copy2(wf, dst_watch / wf.name)
+                watch_rels.append(f"watch/{wf.name}")
+
+        skill_dst = staging_dir / "SKILL.md"
+        existing_skill = dst_dir / "SKILL.md"
+        if overwrite and existing_skill.is_file():
+            shutil.copy2(existing_skill, skill_dst)
+        else:
+            skill_dst.write_text(
+                _skill_template(safe_name, description, clean_kind), encoding="utf-8"
+            )
+
+        manifest_data: dict[str, Any] = {
+            "format": 1,
+            "name": safe_name,
+            "version": str(version),
+            "author": str(author),
+            "description": str(description or f"{safe_name} パック"),
+            "minAppVersion": str(min_app_version),
+            "kind": clean_kind,
+            "requires": list(requires),
+            "entry": entry_rel,
+            "templates": templates,
+            "skill": "SKILL.md",
+        }
+        if scenes_rel:
+            manifest_data["scenes"] = scenes_rel
+        if regions_rel:
+            manifest_data["regions"] = regions_rel
+        if watch_rels:
+            manifest_data["watch"] = watch_rels
+
+        (staging_dir / pack_manifest.MANIFEST_FILENAME).write_text(
+            json.dumps(manifest_data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        errors = pack_manifest.validate_package_layout(staging_dir)
+        if errors:
+            return {
+                "status": "failed",
+                "pack": safe_name,
+                "pack_dir": str(dst_dir),
+                "errors": errors,
+            }
+        # 検証通過後にのみ本番ディレクトリへ配置する（既存上書き時は置換）
+        if dst_dir.exists():
+            shutil.rmtree(dst_dir)
+        shutil.move(str(staging_dir), str(dst_dir))
         return {
-            "status": "failed",
+            "status": "ok",
             "pack": safe_name,
             "pack_dir": str(dst_dir),
-            "errors": errors,
+            "manifest": manifest_data,
+            "errors": [],
         }
-    return {
-        "status": "ok",
-        "pack": safe_name,
-        "pack_dir": str(dst_dir),
-        "manifest": manifest_data,
-        "errors": [],
-    }
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 def load_pack_command_classes(
@@ -189,11 +244,35 @@ def load_pack_command_classes(
         return []
 
     found: list[type] = []
-    for pdir in sorted(p for p in packs_base.iterdir() if p.is_dir()):
+    for pdir in sorted(
+        p for p in packs_base.iterdir() if p.is_dir() and not p.is_symlink()
+    ):
+        if pdir.name.startswith(".staging_"):
+            continue
         if not include_draft and pdir.name == DRAFT_PACK_NAME:
             continue
+        manifest_path = pdir / pack_manifest.MANIFEST_FILENAME
+        if not manifest_path.is_file():
+            continue
+        try:
+            manifest = pack_manifest.load_manifest(manifest_path)
+        except Exception as exc:
+            logger.warning(
+                f"パック manifest の検証に失敗したため読込をスキップします: {pdir.name} ({exc})"
+            )
+            continue
+        if not manifest.entry:
+            continue
         cmd_root = pdir / "Commands" / "PythonCommands"
-        if not cmd_root.is_dir():
+        entry_file = (cmd_root / PurePosixPath(manifest.entry).as_posix()).resolve()
+        if (
+            not entry_file.is_file()
+            or entry_file.is_symlink()
+            or not entry_file.is_relative_to(cmd_root.resolve())
+        ):
+            logger.warning(
+                f"パック entry が見つからないか範囲外です: {pdir.name} ({manifest.entry})"
+            )
             continue
         slug = pack_manifest.pack_slug(pdir.name)
         lib_dir = pdir / "lib"
@@ -203,15 +282,11 @@ def load_pack_command_classes(
             sys.path.append(str(lib_dir))
             added_lib = True
         try:
-            for py_file in sorted(cmd_root.rglob("*.py")):
-                if py_file.name.startswith("_"):
-                    continue
-                rel = PurePosixPath(py_file.relative_to(cmd_root).as_posix())
-                mod_name = f"pokecon_pack_{slug}_" + "_".join(rel.with_suffix("").parts)
-                try:
-                    mod = _load_single_module(mod_name, py_file)
-                    if mod is None:
-                        continue
+            rel = PurePosixPath(entry_file.relative_to(cmd_root.resolve()).as_posix())
+            mod_name = f"pokecon_pack_{slug}_" + "_".join(rel.with_suffix("").parts)
+            try:
+                mod = _load_single_module(mod_name, entry_file)
+                if mod is not None:
                     for _cname, obj in inspect.getmembers(mod, inspect.isclass):
                         if (
                             issubclass(obj, base_class)
@@ -220,10 +295,10 @@ def load_pack_command_classes(
                             and getattr(obj, "NAME", None)
                         ):
                             found.append(obj)
-                except (Exception, SystemExit):
-                    logger.error(
-                        f"パックコマンドの読込に失敗しました: {py_file}\n{traceback.format_exc()}"
-                    )
+            except (Exception, SystemExit):
+                logger.error(
+                    f"パックコマンドの読込に失敗しました: {entry_file}\n{traceback.format_exc()}"
+                )
         finally:
             if added_lib:
                 try:

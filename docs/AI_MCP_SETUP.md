@@ -195,22 +195,25 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_queue_list` | メモリ上ジョブキューの一覧・一時停止状態を取得 | `profile?` |
 | `pokecon_describe` | `scenes.yaml` / `regions.yaml` / Windows 標準 OCR で最新画面をテキスト要約（画像ゼロ） | `profile?`, `pack?`, `regions?` |
 | `pokecon_frame` | 最新画面を MCP `image` ブロックで取得（メタに `camera_opened` / `blank`、差分時は `diff_*` を含む） | `profile?`, `format?` (`jpeg`/`png`), `max_width?` (`640`), `quality?` (`80`), `crop?` (`[x1,y1,x2,y2]`), `diff_crop?`, `diff_reset?`, `diff_mode?` (`auto`/`bbox`/`primary`/`tile`) |
-| `pokecon_vision_template` | `Template/` 画像照合スコア取得 | `profile?`, `template`, `threshold?`, `use_gray?`, `crop?` |
-| `pokecon_vision_template_multi` | `Template/` 複数画像の一括照合（個別スコア・一致一覧・最高スコア） | `profile?`, `templates`, `threshold?`, `use_gray?`, `crop?` |
+| `pokecon_vision_template` | `Packs/` / `Template/` 画像照合スコア取得（1280×720 正規化） | `profile?`, `pack?`, `template`, `threshold?`, `use_gray?`, `crop?` |
+| `pokecon_vision_template_multi` | `Packs/` / `Template/` 複数画像の一括照合（最大 20 件） | `profile?`, `pack?`, `templates`, `threshold?`, `use_gray?`, `crop?` |
 | `pokecon_vision_hsv` | HSV 色範囲の画素割合判定 | `profile?`, `lower` (`[h,s,v]`), `upper` (`[h,s,v]`), `ratio?`, `crop?` |
-| `pokecon_vision_gemini` | Gemini Decision 2（`gemini-decision-2`）による較正確率判定 | `profile?`, `mode?` (`yes_no`/`choice`/`score`), `question`, `threshold?`, `choices?`, `min_confidence?`, `legend?`, `resolution?` (`low`) |
+| `pokecon_replay` | 静止画ディレクトリで `scenes`/`regions`/`watch`/M7 分布をオフライン検証 | `frames_dir`, `pack?` |
 
-#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +9 本、`[write]`）
+> **オプトイン（`--enable-gemini` 時 +1 本、`[read/external]`）**: `pokecon_vision_gemini`（外部クラウド送信・課金発生のため既定無効、自動リトライなし、`timeout_s` 既定 `30.0`、`crop?` 対応）。Windows 標準 OCR は OS 側の「日本語 OCR 言語機能」が導入されている必要があります。
+
+#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +10 本、`[write]`）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
-| `pokecon_input_neutral` | 進行中の時間付き入力を即時中断し、`ai_control` の入力を即時中立・解放（安全解除のため Level 1 でも許可） | `all?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
+| `pokecon_input_neutral` | 進行中の時間付き入力を即時中断し、`ai_control` の入力を即時中立・解放（`all=true` は Level 2 限定） | `all?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
 | `pokecon_log_write` | GUI ログエリア（`LogPane.sub_log_queue` → 結果欄＋時系列欄＋`CONTROL_LOG_RING`）へ進捗・メモを書き込む | `message`, `level?` (`info`/`result`/`warning`/`error`), `timeout_s?` |
-| `pokecon_template_add` | 最新フレーム（または `crop`）を `Packs/<pack or _draft>/Template/` へ登録 | `name`, `pack?`, `crop?`, `timeout_s?` |
+| `pokecon_template_add` | 最新フレーム（または `crop`）を `Packs/<pack or _draft>/Template/<pack or _draft>/<name>.png` へ登録（1280×720 正規化） | `name`, `pack?`, `crop?`, `timeout_s?` |
 | `pokecon_region_add` | 名前付き領域（1280×720 基準 `rect` と任意 OCR 前処理）を `Packs/<pack or _draft>/regions.yaml` へ登録 | `name`, `rect`, `pack?`, `ocr?`, `ocr_opts?`, `note?`, `timeout_s?` |
 | `pokecon_queue_add` | メモリ上ジョブキューへコマンドを追加（異常・手動停止時は自動で一時停止） | `target`, `max_seconds`, `allow_input: true`, `answers?`, `input_policy?`, `resume_from?`, `timeout_s?` |
 | `pokecon_queue_clear` | メモリ上ジョブキューの未実行ジョブを消去 | `timeout_s?` |
-| `pokecon_promote` | `_draft` 資産と任意スクリプトを `Packs/<pack_name>/`（`format: 1`、`SKILL.md` 雛形つき）へ昇格 | `pack_name`, `version?`, `kind?`, `entry_source?`, `requires?`, `source_pack?` |
+| `pokecon_queue_resume` | 異常・手動停止で一時停止したメモリ上ジョブキューを再開 | `timeout_s?` |
+| `pokecon_promote` | `_draft` 資産と任意スクリプトを `Packs/<pack_name>/`（`format: 1`、`SKILL.md` 雛形つき）へ昇格（既存上書きは `overwrite: true` 必須） | `pack_name`, `version?`, `kind?`, `entry_source?`, `requires?`, `source_pack?`, `overwrite?` |
 | `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行（応答に `job_id` と初期 `cursor` を返す） | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`), `resume_from?`, `timeout_s?` |
 | `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`), `timeout_s?` |
 

@@ -213,3 +213,27 @@ def test_promote_pack_and_isolated_loader(tmp_path: Path) -> None:
 
     loaded = pack_promote.load_pack_command_classes(app, PythonCommand)
     assert any(getattr(c, "NAME", "") == "DemoLoaded" for c in loaded)
+
+    # overwrite=False では既存パックを上書き拒否する
+    import pytest
+
+    with pytest.raises(FileExistsError):
+        pack_promote.promote_pack(
+            app,
+            pack_name="demo-task",
+            kind="task",
+            entry_source="DraftCmd.py",
+            overwrite=False,
+        )
+
+    # 許可ルート外の entry_source は拒否する
+    outside = tmp_path / "evil.py"
+    outside.write_text("NAME = 'EVIL'\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        pack_promote.promote_pack(
+            app,
+            pack_name="evil-task",
+            kind="task",
+            entry_source=str(outside),
+        )
+    assert not (app / "Packs" / "evil-task").exists()

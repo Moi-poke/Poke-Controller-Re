@@ -147,6 +147,7 @@ class CommandRunner:
         self._current_context: Any = None
         self._next_resume_from: str | None = None
         self._terminal_jobs: dict[str, dict[str, Any]] = {}
+        self._terminal_lock = threading.Lock()
         self._stop_reason_override: str = ""
         # Phase 3: メモリ上ジョブキューと通知フック。
         self.job_queue = JobQueue()
@@ -183,8 +184,9 @@ class CommandRunner:
 
     def get_terminal_event(self, job_id: str) -> dict[str, Any] | None:
         """既に終端へ到達した job_id ならイベント辞書を返す（run→wait レース防止）。"""
-        ev = self._terminal_jobs.get(str(job_id))
-        return dict(ev) if ev is not None else None
+        with self._terminal_lock:
+            ev = self._terminal_jobs.get(str(job_id))
+            return dict(ev) if ev is not None else None
 
     # -- 読み取り -----------------------------------------------------------
 
@@ -951,8 +953,15 @@ class CommandRunner:
                     status=term_status, reason=reason_override or end_reason
                 )
                 term_status = summary.status
-            except Exception:
-                logger.debug("summary.json の自動確定に失敗しました")
+            except Exception as exc:
+                logger.warning(f"summary.json の自動確定に失敗しました: {exc}")
+        # summary.status が異常系（watch_abort/error/timeout/stopped）なら term_kind も必ず合わせる
+        if term_status in ("watch_abort", "error", "timeout", "stopped"):
+            term_kind = term_status
+        elif end_reason == CommandHistory.RESULT_ERROR and term_kind == "finished":
+            term_status = "error"
+            term_kind = "error"
+        dequeue_next: Any = None
         if job_id:
             ev_data = {
                 "status": term_status,
@@ -960,16 +969,17 @@ class CommandRunner:
                 "command": str(getattr(finished, "NAME", "")),
             }
             cur = self.event_bus.publish(term_kind, job_id=job_id, data=ev_data)
-            self._terminal_jobs[job_id] = {
-                "cursor": cur,
-                "kind": term_kind,
-                "job_id": job_id,
-                "data": ev_data,
-            }
-            if len(self._terminal_jobs) > 64:
-                oldest_key = next(iter(self._terminal_jobs))
-                self._terminal_jobs.pop(oldest_key, None)
-            if term_kind in ("error", "timeout", "stopped"):
+            with self._terminal_lock:
+                self._terminal_jobs[job_id] = {
+                    "cursor": cur,
+                    "kind": term_kind,
+                    "job_id": job_id,
+                    "data": ev_data,
+                }
+                if len(self._terminal_jobs) > 64:
+                    oldest_key = next(iter(self._terminal_jobs))
+                    self._terminal_jobs.pop(oldest_key, None)
+            if term_kind in ("error", "timeout", "stopped", "watch_abort"):
                 self.job_queue.pause(reason=reason_override or end_reason)
                 try:
                     cp = (
@@ -986,15 +996,10 @@ class CommandRunner:
                             checkpoint=cp,
                         )
                     )
-                except Exception:
-                    logger.debug("notifier 通知に失敗しました")
+                except Exception as exc:
+                    logger.warning(f"notifier 通知に失敗しました: {exc}")
             elif term_kind == "finished" and self._on_dequeue is not None:
-                nxt = self.job_queue.pop_next()
-                if nxt is not None:
-                    try:
-                        self._on_dequeue(nxt)
-                    except Exception:
-                        logger.warning("キュー次ジョブ起動に失敗しました")
+                dequeue_next = self.job_queue.pop_next()
         try:
             # 履歴は理由がまだ有効なうちに閉じる。失敗しても後始末は続ける。
             self._hist_finish(finished, end_reason)
@@ -1014,3 +1019,21 @@ class CommandRunner:
         except Exception:
             logger.error(traceback.format_exc())
             self._notify("コマンド一覧の更新に失敗しました（操作は続けられます）")
+        # 前ジョブの後始末完了後にのみ次ジョブを起動する（状態上書き防止）
+        if dequeue_next is not None and self._on_dequeue is not None:
+            try:
+                self._on_dequeue(dequeue_next)
+            except Exception as exc:
+                logger.warning(f"キュー次ジョブ起動に失敗しました: {exc}")
+                self.job_queue.pause(reason=f"dequeue_failed: {exc}")
+                try:
+                    self._notifier.notify(
+                        NotificationPayload(
+                            event="error",
+                            job_id=str(getattr(dequeue_next, "job_id", "")),
+                            command=str(getattr(dequeue_next, "target", "")),
+                            reason=f"キュー次ジョブ起動失敗: {exc}",
+                        )
+                    )
+                except Exception:
+                    pass

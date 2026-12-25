@@ -579,6 +579,9 @@ class AppControlAdapter:
             init_cursor = int(bus.latest_cursor()) if bus is not None else 0
             err = panel.start_external_command(cmd_cls, resolved_inputs)
             if err is not None:
+                # 起動失敗時は予約した resume_from をクリアして後続手動実行への残留を防ぐ
+                if callable(set_resume):
+                    set_resume(None)
                 raise ControlOperationError("start_failed", str(err), status=409)
             launched = getattr(runner, "running_command", None)
             job_id = getattr(runner, "current_job_id", None) or getattr(
@@ -734,20 +737,13 @@ class AppControlAdapter:
         note: str = "",
     ) -> dict[str, Any]:
         """Packs/<pack or _draft>/regions.yaml へ領域定義を登録する。"""
-        from pokecon.domain.scene_spec import OcrPreprocessSpec
+        from pokecon.domain.scene_spec import parse_ocr_opts_dict
         from pokecon.runtime.scene_evaluator import save_region
 
-        parsed_opts: OcrPreprocessSpec | None = None
-        if ocr_opts is not None:
-            parsed_opts = OcrPreprocessSpec(
-                scale=float(ocr_opts.get("scale", 2.0)),
-                pad=max(0, int(ocr_opts.get("pad", 16))),
-                binarize=bool(ocr_opts.get("binarize", False)),
-                invert=bool(ocr_opts.get("invert", False)),
-                strip_spaces=bool(ocr_opts.get("strip_spaces", True)),
-                lang=str(ocr_opts.get("lang", "ja") or "ja").strip(),
-            )
         try:
+            parsed_opts = (
+                parse_ocr_opts_dict(ocr_opts) if ocr_opts is not None else None
+            )
             return save_region(
                 self._base_dir,
                 pack=pack,
@@ -757,7 +753,7 @@ class AppControlAdapter:
                 ocr_opts=parsed_opts,
                 note=note,
             )
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             raise ControlOperationError(
                 "invalid_request", str(exc), status=400
             ) from None
@@ -783,22 +779,26 @@ class AppControlAdapter:
         if action == "resume":
             jq.resume()
             return {"action": "resume", **jq.snapshot()}
-        cmd_cls, _kind = self._resolve_command_class(str(parsed["target"]))
-        req = RunCommandRequest(
-            target=str(parsed["target"]),
-            max_seconds=float(parsed["max_seconds"]),
-            answers=dict(parsed.get("answers") or {}),
-            input_policy=str(parsed.get("input_policy", "fail")),
-            resume_from=parsed.get("resume_from"),
-        )
-        resolved = self._resolve_inputs(cmd_cls, req)
+
+        def _resolve_on_gui() -> tuple[str, dict[str, Any]]:
+            cmd_cls, _kind = self._resolve_command_class(str(parsed["target"]))
+            req_inner = RunCommandRequest(
+                target=str(parsed["target"]),
+                max_seconds=float(parsed["max_seconds"]),
+                answers=dict(parsed.get("answers") or {}),
+                input_policy=str(parsed.get("input_policy", "fail")),
+                resume_from=parsed.get("resume_from"),
+            )
+            return req_inner.target, self._resolve_inputs(cmd_cls, req_inner)
+
+        target_name, resolved = self._call_on_gui(_resolve_on_gui)
         try:
             job = jq.enqueue(
-                req.target,
-                max_seconds=req.max_seconds,
+                target_name,
+                max_seconds=float(parsed["max_seconds"]),
                 answers=resolved,
-                input_policy=req.input_policy,
-                resume_from=req.resume_from,
+                input_policy=str(parsed.get("input_policy", "fail")),
+                resume_from=parsed.get("resume_from"),
             )
         except ValueError as exc:
             raise ControlOperationError("queue_full", str(exc), status=409) from None
@@ -809,6 +809,8 @@ class AppControlAdapter:
 
         try:
             res = promote_pack(self._base_dir, **parsed)
+        except FileExistsError as exc:
+            raise ControlOperationError("pack_exists", str(exc), status=409) from None
         except ValueError as exc:
             raise ControlOperationError(
                 "invalid_request", str(exc), status=400

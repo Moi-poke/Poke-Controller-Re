@@ -154,12 +154,15 @@ def _run_mcp_session(
     *,
     enable_write: bool = False,
     enable_direct_input: bool = False,
+    enable_gemini: bool = False,
 ) -> list[dict[str, Any]]:
     cmd = [sys.executable, str(MCP), "--app-dir", str(app_dir)]
     if enable_write:
         cmd.append("--enable-write")
     if enable_direct_input:
         cmd.append("--enable-direct-input")
+    if enable_gemini:
+        cmd.append("--enable-gemini")
     stdin_payload = (
         "\n".join(json.dumps(m, ensure_ascii=False) for m in messages) + "\n"
     )
@@ -173,7 +176,10 @@ def _run_mcp_session(
         timeout=20,
     )
     assert proc.returncode == 0, proc.stderr
-    return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    # 並行ディスパッチ下では JSON-RPC 応答順が前後し得るため id 順へ整列して返す
+    resps = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    resps.sort(key=lambda r: int(r["id"]) if isinstance(r.get("id"), int) else -1)
+    return resps
 
 
 def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
@@ -239,7 +245,8 @@ def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
         assert "pokecon_queue_list" in tool_names
         assert "pokecon_describe" in tool_names
         assert "pokecon_vision_template_multi" in tool_names
-        assert "pokecon_vision_gemini" in tool_names
+        assert "pokecon_replay" in tool_names
+        assert "pokecon_vision_gemini" not in tool_names
         assert "pokecon_input_actions" not in tool_names
         assert "pokecon_log_write" not in tool_names
 
@@ -361,9 +368,9 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         )
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5, 6]
 
-        # --enable-direct-input 単体指定時は累積階層で 27 ツール公開（Level 1 も自動包含）
+        # --enable-direct-input 単体指定時は累積階層で 28 ツール公開（Level 1 も自動包含、gemini はオプトイン）
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 27
+        assert len(tool_names) == 28
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
         assert "pokecon_hold" in tool_names
@@ -374,8 +381,38 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         assert "pokecon_region_add" in tool_names
         assert "pokecon_queue_add" in tool_names
         assert "pokecon_queue_clear" in tool_names
+        assert "pokecon_queue_resume" in tool_names
         assert "pokecon_promote" in tool_names
+        assert "pokecon_replay" in tool_names
         assert "pokecon_run_command" in tool_names
+        assert "pokecon_vision_gemini" not in tool_names
+
+        # Level 1 での input_neutral(all=True) は拒否され、--enable-gemini 時のみ gemini が公開される
+        lvl1_resps = _run_mcp_session(
+            app_dir,
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_input_neutral",
+                        "arguments": {"all": True},
+                    },
+                },
+            ],
+            enable_write=True,
+            enable_gemini=True,
+        )
+        lvl1_names = [t["name"] for t in lvl1_resps[0]["result"]["tools"]]
+        assert "pokecon_vision_gemini" in lvl1_names
+        assert len(lvl1_names) == 25  # Level 0(14) + Level 1(10) + gemini(1)
+        assert lvl1_resps[1]["result"]["isError"] is True
+        assert (
+            json.loads(lvl1_resps[1]["result"]["content"][0]["text"])["code"]
+            == "direct_input_disabled"
+        )
 
         # input_actions + return_frame -> MCP image ブロックが分離返却される
         act_res = resps[1]["result"]

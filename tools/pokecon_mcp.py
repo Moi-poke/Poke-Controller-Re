@@ -8,17 +8,20 @@
 
 使い方:
     uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（14 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・キュー・制御・資産登録・promote・ログ書込・中立解放（23 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（27 本、Level 1 を自動包含）
+    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・キュー・再開・制御・資産登録・promote・ログ書込・中立解放（24 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（28 本、Level 1 を自動包含）
+    uv run --frozen python tools/pokecon_mcp.py --enable-gemini         # 外部 API（Gemini Decision 2）を明示有効化（+1 本）
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -287,6 +290,10 @@ def _read_tools() -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Template/ からの相対パス",
                     },
+                    "pack": {
+                        "type": "string",
+                        "description": "探索優先パック名（省略時は実行中パック→_draft）",
+                    },
                     "threshold": {
                         "type": "number",
                         "minimum": 0.0,
@@ -312,6 +319,10 @@ def _read_tools() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "profile": _PROFILE_PROP,
+                    "pack": {
+                        "type": "string",
+                        "description": "探索優先パック名（省略時は実行中パック→_draft）",
+                    },
                     "templates": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -373,8 +384,33 @@ def _read_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_replay",
+            "description": "[read] 静止画ディレクトリに対して scenes / regions / watch / M7 スコア分布を Switch なしで検証する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "frames_dir": {
+                        "type": "string",
+                        "description": "連番 PNG/JPG が入ったディレクトリパス",
+                    },
+                    "pack": {
+                        "type": "string",
+                        "description": "優先参照パック名（省略時は _draft）",
+                    },
+                },
+                "required": ["frames_dir"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+
+def _gemini_tools() -> list[dict[str, Any]]:
+    """オプトイン（--enable-gemini）: 外部クラウド送信・課金を伴う Gemini 判定ツール。"""
+    return [
+        {
             "name": "pokecon_vision_gemini",
-            "description": "[read] Gemini Decision 2（gemini-decision-2）で最新フレームを較正確率判定する（yes_no / choice / score）。",
+            "description": "[read/external] Gemini Decision 2（gemini-decision-2）で最新フレームを較正確率判定する（--enable-gemini 必須・自動リトライ無効）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -411,6 +447,18 @@ def _read_tools() -> list[dict[str, Any]]:
                         "enum": ["low", "medium", "high", "ultra_high"],
                         "default": "low",
                     },
+                    "crop": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                    "timeout_s": {
+                        "type": "number",
+                        "minimum": 1.0,
+                        "maximum": 120.0,
+                        "default": 30.0,
+                    },
                 },
                 "required": ["question"],
                 "additionalProperties": False,
@@ -424,7 +472,7 @@ def _write_tools() -> list[dict[str, Any]]:
     return [
         {
             "name": "pokecon_input_neutral",
-            "description": "[write] AI が保持している入力を即時中立・解放する（安全解除のため Level 1 でも許可）。",
+            "description": "[write] AI が保持している入力を即時中立・解放する（安全解除のため Level 1 でも許可。all=true は Level 2 限定）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -579,8 +627,20 @@ def _write_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_queue_resume",
+            "description": "[write] 異常・手動停止で一時停止したメモリ上ジョブキューを再開する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pokecon_promote",
-            "description": "[write] 実験中資産（既定 Packs/_draft/）と任意スクリプトを Packs/<pack_name>/（format: 1）へ昇格する。",
+            "description": "[write] 実験中資産（既定 Packs/_draft/）と任意スクリプトを Packs/<pack_name>/（format: 1）へ昇格する。既存パック上書きは overwrite=true 必須。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -596,13 +656,14 @@ def _write_tools() -> list[dict[str, Any]]:
                     },
                     "entry_source": {
                         "type": "string",
-                        "description": "Commands/PythonCommands/ 相対または絶対パス（core では省略可）",
+                        "description": "Commands/PythonCommands/ または source_pack 配下の相対/絶対パス（core では省略可）",
                     },
                     "requires": {
                         "type": "array",
                         "items": {"type": "string"},
                     },
                     "source_pack": {"type": "string", "default": "_draft"},
+                    "overwrite": {"type": "boolean", "default": False},
                     "timeout_s": _TIMEOUT_S_PROP,
                 },
                 "required": ["pack_name"],
@@ -792,6 +853,7 @@ class PokeConMcpServer:
         default_profile: str | None = None,
         enable_write: bool = False,
         enable_direct_input: bool = False,
+        enable_gemini: bool = False,
         timeout: float = 5.0,
         log_file: str | None = None,
     ) -> None:
@@ -800,11 +862,14 @@ class PokeConMcpServer:
         # 累積階層: Level 2 (--enable-direct-input) ⊃ Level 1 (--enable-write) ⊃ Level 0
         self._enable_direct_input = bool(enable_direct_input)
         self._enable_write = bool(enable_write or enable_direct_input)
+        self._enable_gemini = bool(enable_gemini)
         self._timeout = float(timeout)
         self._log_file = (
             log_file if log_file is not None else os.environ.get("POKECON_MCP_LOG")
         )
         self._clients: dict[str, tuple[str, str, ControlClient]] = {}
+        self._clients_lock = threading.Lock()
+        self._trace_lock = threading.Lock()
 
     def _emit_trace(
         self,
@@ -830,24 +895,28 @@ class PokeConMcpServer:
             rec["request_id"] = request_id
         line = json.dumps(rec, ensure_ascii=False) + "\n"
         try:
-            if target.lower() == "stderr":
-                sys.stderr.write(line)
-                sys.stderr.flush()
-            else:
-                p = Path(target)
-                p.parent.mkdir(parents=True, exist_ok=True)
-                with p.open("a", encoding="utf-8") as fh:
-                    fh.write(line)
+            with self._trace_lock:
+                if target.lower() == "stderr":
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+                else:
+                    p = Path(target)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    with p.open("a", encoding="utf-8") as fh:
+                        fh.write(line)
         except OSError:
             pass
 
     def close(self) -> None:
-        for _origin, _token, client in self._clients.values():
-            client.close()
-        self._clients.clear()
+        with self._clients_lock:
+            for _origin, _token, client in self._clients.values():
+                client.close()
+            self._clients.clear()
 
     def list_tools(self) -> list[dict[str, Any]]:
         tools = _read_tools()
+        if self._enable_gemini:
+            tools.extend(_gemini_tools())
         if self._enable_write:
             tools.extend(_write_tools())
         if self._enable_direct_input:
@@ -859,19 +928,56 @@ class PokeConMcpServer:
     ) -> ControlClient:
         eff_profile = profile if profile else self._default_profile
         cache_key = normalize_profile_key(eff_profile) if eff_profile else "__auto__"
-        cached = self._clients.get(cache_key)
-        if cached is not None and not refresh:
-            return cached[2]
+        with self._clients_lock:
+            cached = self._clients.get(cache_key)
+            if cached is not None and not refresh:
+                return cached[2]
+            if cached is not None:
+                cached[2].close()
+                self._clients.pop(cache_key, None)
+            client, rec = ControlClient.from_discovery(
+                self._app_dir, profile=eff_profile, timeout=self._timeout
+            )
+            self._clients[cache_key] = (rec.origin, rec.token, client)
+            return client
 
-        if cached is not None:
-            cached[2].close()
-            self._clients.pop(cache_key, None)
+    def _extract_req_id(self, res: dict[str, Any]) -> str | None:
+        for block in res.get("content") or ():
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            try:
+                parsed_meta = json.loads(str(block.get("text", "")))
+                if isinstance(parsed_meta, dict) and parsed_meta.get("request_id"):
+                    return str(parsed_meta["request_id"])
+            except (json.JSONDecodeError, TypeError):
+                continue
+        return None
 
-        client, rec = ControlClient.from_discovery(
-            self._app_dir, profile=eff_profile, timeout=self._timeout
-        )
-        self._clients[cache_key] = (rec.origin, rec.token, client)
-        return client
+    def _run_offline_replay(self, args: dict[str, Any]) -> dict[str, Any]:
+        from pokecon.runtime.replay import evaluate_replay_frames, load_frame_files
+
+        frames_dir = str(args.get("frames_dir", "") or "").strip()
+        if not frames_dir:
+            return {
+                "content": [
+                    _text_block(
+                        {"code": "invalid_request", "message": "frames_dir は必須です"}
+                    )
+                ],
+                "isError": True,
+            }
+        try:
+            loaded = load_frame_files(frames_dir)
+            pack_arg = str(args["pack"]).strip() if args.get("pack") else None
+            res_rep = evaluate_replay_frames(
+                loaded, app_dir=self._app_dir, pack=pack_arg
+            )
+            return {"content": [_text_block(res_rep)], "isError": False}
+        except Exception as exc:
+            return {
+                "content": [_text_block({"code": "replay_error", "message": str(exc)})],
+                "isError": True,
+            }
 
     def _call_with_client(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         profile = str(args["profile"]) if args.get("profile") else None
@@ -881,6 +987,16 @@ class PokeConMcpServer:
                 "content": [_text_block([r.to_public_dict() for r in recs])],
                 "isError": False,
             }
+
+        if name == "pokecon_replay":
+            t0_r = time.monotonic()
+            rep_res = self._run_offline_replay(args)
+            self._emit_trace(
+                tool=name,
+                elapsed_ms=(time.monotonic() - t0_r) * 1000.0,
+                is_error=bool(rep_res.get("isError")),
+            )
+            return rep_res
 
         readonly_names = {
             "pokecon_state",
@@ -895,8 +1011,8 @@ class PokeConMcpServer:
             "pokecon_vision_template",
             "pokecon_vision_template_multi",
             "pokecon_vision_hsv",
-            "pokecon_vision_gemini",
         }
+        gemini_names = {"pokecon_vision_gemini"}
         write_names = {
             "pokecon_input_neutral",
             "pokecon_log_write",
@@ -904,6 +1020,7 @@ class PokeConMcpServer:
             "pokecon_region_add",
             "pokecon_queue_add",
             "pokecon_queue_clear",
+            "pokecon_queue_resume",
             "pokecon_promote",
             "pokecon_run_command",
             "pokecon_control_command",
@@ -914,6 +1031,34 @@ class PokeConMcpServer:
             "pokecon_hold",
             "pokecon_input_trajectory",
         }
+        if name in gemini_names and not self._enable_gemini:
+            return {
+                "content": [
+                    _text_block(
+                        {
+                            "code": "gemini_disabled",
+                            "message": "外部 API（Gemini Decision 2）は無効です。利用する場合は pokecon_mcp.py に --enable-gemini を付与してください。",
+                        }
+                    )
+                ],
+                "isError": True,
+            }
+        if (
+            name == "pokecon_input_neutral"
+            and bool(args.get("all", False))
+            and not self._enable_direct_input
+        ):
+            return {
+                "content": [
+                    _text_block(
+                        {
+                            "code": "direct_input_disabled",
+                            "message": "all=true による全所有者強制解放は --enable-direct-input 時のみ許可されます。Level 1 では all=false を使用してください。",
+                        }
+                    )
+                ],
+                "isError": True,
+            }
         if name in direct_input_names and not self._enable_direct_input:
             return {
                 "content": [
@@ -940,6 +1085,7 @@ class PokeConMcpServer:
             }
         if (
             name not in readonly_names
+            and name not in gemini_names
             and name not in write_names
             and name not in direct_input_names
         ):
@@ -952,22 +1098,14 @@ class PokeConMcpServer:
                 "isError": True,
             }
 
-        is_readonly = name in readonly_names
+        # 外部課金 API（gemini）は二重課金防止のため自動リトライしない
+        is_retryable_read = name in readonly_names
         t0 = time.monotonic()
-        for attempt in range(2 if is_readonly else 1):
-            client = self._get_client(profile, refresh=attempt > 0)
+        for attempt in range(2 if is_retryable_read else 1):
             try:
+                client = self._get_client(profile, refresh=attempt > 0)
                 res = self._invoke_tool(client, name, args)
-                req_id: str | None = None
-                if res.get("content"):
-                    try:
-                        parsed_meta = json.loads(str(res["content"][0].get("text", "")))
-                        if isinstance(parsed_meta, dict) and parsed_meta.get(
-                            "request_id"
-                        ):
-                            req_id = str(parsed_meta["request_id"])
-                    except (json.JSONDecodeError, TypeError):
-                        pass
+                req_id = self._extract_req_id(res)
                 self._emit_trace(
                     tool=name,
                     elapsed_ms=(time.monotonic() - t0) * 1000.0,
@@ -977,20 +1115,20 @@ class PokeConMcpServer:
                 return res
             except ControlApiError as exc:
                 if (
-                    is_readonly
+                    is_retryable_read
                     and attempt == 0
                     and exc.code in ("connection_error", "unauthorized")
                 ):
                     continue
                 if exc.code in ("connection_error", "unauthorized"):
-                    # 書き込み時は二重実行を避けて再試行しないが、キャッシュは破棄する
                     eff_profile = profile if profile else self._default_profile
                     cache_key = (
                         normalize_profile_key(eff_profile)
                         if eff_profile
                         else "__auto__"
                     )
-                    old = self._clients.pop(cache_key, None)
+                    with self._clients_lock:
+                        old = self._clients.pop(cache_key, None)
                     if old is not None:
                         old[2].close()
                 err_obj: dict[str, Any] = {"code": exc.code, "message": str(exc)}
@@ -1062,6 +1200,71 @@ class PokeConMcpServer:
                 regions=str(args["regions"]).strip() if args.get("regions") else None,
             )
             return {"content": [_text_block(data_desc)], "isError": False}
+        return None
+
+    def _invoke_vision_tool(
+        self, client: ControlClient, name: str, args: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if name == "pokecon_vision_template":
+            t_payload: dict[str, Any] = {
+                "kind": "template",
+                "template": args["template"],
+                "threshold": float(args.get("threshold", 0.7)),
+                "use_gray": bool(args.get("use_gray", True)),
+                "crop": args.get("crop"),
+            }
+            if args.get("pack"):
+                t_payload["pack"] = str(args["pack"]).strip()
+            return {
+                "content": [_text_block(client.vision_eval(t_payload))],
+                "isError": False,
+            }
+        if name == "pokecon_vision_template_multi":
+            tm_payload: dict[str, Any] = {
+                "kind": "template_multi",
+                "templates": list(args["templates"]),
+                "threshold": float(args.get("threshold", 0.7)),
+                "use_gray": bool(args.get("use_gray", True)),
+                "crop": args.get("crop"),
+            }
+            if args.get("pack"):
+                tm_payload["pack"] = str(args["pack"]).strip()
+            return {
+                "content": [_text_block(client.vision_eval(tm_payload))],
+                "isError": False,
+            }
+        if name == "pokecon_vision_hsv":
+            res_h = client.vision_eval(
+                {
+                    "kind": "hsv",
+                    "lower": args["lower"],
+                    "upper": args["upper"],
+                    "ratio": float(args.get("ratio", 0.6)),
+                    "crop": args.get("crop"),
+                }
+            )
+            return {"content": [_text_block(res_h)], "isError": False}
+        if name == "pokecon_vision_gemini":
+            g_payload: dict[str, Any] = {
+                "kind": "gemini",
+                "mode": str(args.get("mode", "yes_no")),
+                "question": str(args["question"]),
+                "resolution": str(args.get("resolution", "low")),
+            }
+            for opt_key, cast_fn in (
+                ("threshold", float),
+                ("choices", list),
+                ("min_confidence", float),
+                ("legend", dict),
+            ):
+                if opt_key in args:
+                    g_payload[opt_key] = cast_fn(args[opt_key])
+            if args.get("crop") is not None:
+                g_payload["crop"] = args["crop"]
+            res_g = client.vision_eval(
+                g_payload, timeout_s=float(args.get("timeout_s", 30.0))
+            )
+            return {"content": [_text_block(res_g)], "isError": False}
         return None
 
     def _invoke_tool(
@@ -1137,56 +1340,9 @@ class PokeConMcpServer:
                 ],
                 "isError": False,
             }
-        if name == "pokecon_vision_template":
-            res_t = client.vision_eval(
-                {
-                    "kind": "template",
-                    "template": args["template"],
-                    "threshold": float(args.get("threshold", 0.7)),
-                    "use_gray": bool(args.get("use_gray", True)),
-                    "crop": args.get("crop"),
-                }
-            )
-            return {"content": [_text_block(res_t)], "isError": False}
-        if name == "pokecon_vision_template_multi":
-            res_tm = client.vision_eval(
-                {
-                    "kind": "template_multi",
-                    "templates": list(args["templates"]),
-                    "threshold": float(args.get("threshold", 0.7)),
-                    "use_gray": bool(args.get("use_gray", True)),
-                    "crop": args.get("crop"),
-                }
-            )
-            return {"content": [_text_block(res_tm)], "isError": False}
-        if name == "pokecon_vision_hsv":
-            res_h = client.vision_eval(
-                {
-                    "kind": "hsv",
-                    "lower": args["lower"],
-                    "upper": args["upper"],
-                    "ratio": float(args.get("ratio", 0.6)),
-                    "crop": args.get("crop"),
-                }
-            )
-            return {"content": [_text_block(res_h)], "isError": False}
-        if name == "pokecon_vision_gemini":
-            g_payload: dict[str, Any] = {
-                "kind": "gemini",
-                "mode": str(args.get("mode", "yes_no")),
-                "question": str(args["question"]),
-                "resolution": str(args.get("resolution", "low")),
-            }
-            if "threshold" in args:
-                g_payload["threshold"] = float(args["threshold"])
-            if "choices" in args:
-                g_payload["choices"] = list(args["choices"])
-            if "min_confidence" in args:
-                g_payload["min_confidence"] = float(args["min_confidence"])
-            if "legend" in args:
-                g_payload["legend"] = dict(args["legend"])
-            res_g = client.vision_eval(g_payload)
-            return {"content": [_text_block(res_g)], "isError": False}
+        vis_res = self._invoke_vision_tool(client, name, args)
+        if vis_res is not None:
+            return vis_res
         raw_timeout_s = args.get("timeout_s")
         timeout_s = (
             float(raw_timeout_s)
@@ -1311,6 +1467,11 @@ class PokeConMcpServer:
                 "content": [_text_block(client.queue_clear(timeout_s=timeout_s))],
                 "isError": False,
             }
+        if name == "pokecon_queue_resume":
+            return {
+                "content": [_text_block(client.queue_resume(timeout_s=timeout_s))],
+                "isError": False,
+            }
         if name == "pokecon_promote":
             res_pr = client.promote(
                 str(args["pack_name"]),
@@ -1325,6 +1486,7 @@ class PokeConMcpServer:
                 if isinstance(args.get("requires"), list)
                 else None,
                 source_pack=str(args.get("source_pack", "_draft")),
+                overwrite=bool(args.get("overwrite", False)),
                 timeout_s=timeout_s,
             )
             return {"content": [_text_block(res_pr)], "isError": False}
@@ -1438,12 +1600,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--enable-write",
         action="store_true",
-        help="Level 1: ジョブ実行・制御・ログ書込・中立解放ツール（4 本）を公開する",
+        help="Level 1: ジョブ実行・キュー・再開・制御・資産登録・promote・ログ書込・中立解放ツール（10 本）を公開する",
     )
     parser.add_argument(
         "--enable-direct-input",
         action="store_true",
         help="Level 2: 直接リアルタイム入力ツール（4 本）も公開する（Level 1 を自動包含）",
+    )
+    parser.add_argument(
+        "--enable-gemini",
+        action="store_true",
+        help="外部クラウド送信・課金を伴う pokecon_vision_gemini を明示有効化する",
     )
     parser.add_argument(
         "--timeout", type=float, default=5.0, help="HTTP タイムアウト秒（既定: 5.0）"
@@ -1461,31 +1628,46 @@ def main(argv: list[str] | None = None) -> int:
         default_profile=args.profile,
         enable_write=bool(args.enable_write),
         enable_direct_input=bool(args.enable_direct_input),
+        enable_gemini=bool(args.enable_gemini),
         timeout=float(args.timeout),
         log_file=args.log_file,
     )
+    stdout_lock = threading.Lock()
+
+    def _write_json_line(obj: dict[str, Any]) -> None:
+        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        with stdout_lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+    def _dispatch_msg(message: dict[str, Any]) -> None:
+        resp = server.handle_message(message)
+        if resp is not None:
+            _write_json_line(resp)
+
     try:
-        for line in sys.stdin:
-            text = line.strip()
-            if not text:
-                continue
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError as exc:
-                err_resp = {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
-                }
-                sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
-                continue
-            if not isinstance(msg, dict):
-                continue
-            resp = server.handle_message(msg)
-            if resp is not None:
-                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
+        # hold / trajectory / wait 実行中でも緊急 stop / neutral をブロックしないよう並行ディスパッチする
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="pokecon-mcp"
+        ) as pool:
+            for line in sys.stdin:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    _write_json_line(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                        }
+                    )
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                pool.submit(_dispatch_msg, msg)
     finally:
         server.close()
     return 0

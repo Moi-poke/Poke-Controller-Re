@@ -1,11 +1,16 @@
+# 回復ルールのサンプル（通常画面の白フェード誤発火を避けるため、固有テンプレート基準を推奨）
 rules:
-  sample_pause_on_white:
-    action: pause
-    max_attempts: 1
-    cooldown_s: 2.0
+  sample_recover_dialog:
+    action: recover
+    max_attempts: 2
+    cooldown_s: 3.0
+    steps:
+      - buttons: [B]
+        duration_s: 0.1
+        wait_s: 0.4
     when:
-      kind: hsv
-      lower: [0, 0, 240]
-      upper: [179, 15, 255]
-      ratio: 0.95
-    note: 全面白画面で安全停止するサンプルルール
+      kind: template
+      template: sample-core/unexpected_dialog.png
+      threshold: 0.85
+      use_gray: true
+    note: 想定外ダイアログを B ボタンで閉じるサンプル（実パックに合わせて差し替えてください）

@@ -74,7 +74,14 @@ def _default_step_runner(command: Any, step: WatchStepSpec) -> None:
                 press_fn(btn_arg, duration=step.duration_s, wait=step.wait_s)
                 return
     if step.wait_s > 0.0:
-        time.sleep(step.wait_s)
+        check_alive = getattr(command, "checkIfAlive", None)
+        wait_fn = getattr(command, "wait", None)
+        if callable(wait_fn):
+            wait_fn(step.wait_s)
+        else:
+            time.sleep(step.wait_s)
+            if callable(check_alive):
+                check_alive()
 
 
 class WatchCoordinator:
@@ -133,7 +140,8 @@ class WatchCoordinator:
         recovered: list[str] = []
         for rule in self.rules:
             last_at = self._last_fired.get(rule.name)
-            if not force and last_at is not None and (now - last_at) < rule.cooldown_s:
+            # force=True は最小ポーリング間隔のみバイパスし、cooldown_s は連続発火防止のため維持する
+            if last_at is not None and (now - last_at) < rule.cooldown_s:
                 continue
             ok, score = _eval_condition(
                 rule.condition,
@@ -184,8 +192,10 @@ class WatchCoordinator:
                     attempt=attempt,
                     score=round(float(score), 4),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    f"watch: 回復ログ記録に失敗しました ({rule.name}): {exc}"
+                )
 
     def _save_flag_frame(
         self, rule: WatchRuleSpec, attempts: int, score: float
@@ -197,7 +207,10 @@ class WatchCoordinator:
             try:
                 saved = keep_fn(f"watch_{rule.name}")
                 frame_path = str(saved) if saved else None
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    f"watch: 証拠フレーム保存に失敗しました ({rule.name}): {exc}"
+                )
                 frame_path = None
         report = getattr(self._command, "report", None)
         flag_fn = getattr(report, "flag", None)
@@ -208,6 +221,6 @@ class WatchCoordinator:
                     note=f"action={rule.action} attempts={attempts}/{rule.max_attempts} score={score:.3f}",
                     frame=frame_path,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"watch: フラグ記録に失敗しました ({rule.name}): {exc}")
         return frame_path

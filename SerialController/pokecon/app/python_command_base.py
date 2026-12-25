@@ -233,26 +233,44 @@ class PythonCommand(
         except StopThread:
             print("-- finished successfully. --")
             logger.info("Command finished successfully")
-        except Exception:
-            self._history_failed = True
-            print("例外が発生しました。")
-            print("--------------------------------")
+        except BaseException as exc:
+            from pokecon.domain.watch_spec import WatchTriggeredError
 
-            print(traceback.format_exc(limit=self.traceback_limit))
-            # 画面には直前の print で出したので、ファイルにだけ残す
-            # （logger の ERROR はログ欄へも流れるため、二重になる）。
-            logger.bind(gui=False).error(
-                traceback.format_exc(limit=self.traceback_limit)
-            )
-            print("--------------------------------")
+            if isinstance(exc, WatchTriggeredError):
+                self._history_failed = True
+                self.alive = False
+                self._stop_event.set()
+                print(f"-- watch により安全停止しました: {exc.reason} --")
+                logger.warning(f"watch 安全停止: {exc.reason}")
+                ctx = getattr(self, "_run_context", None)
+                fin = getattr(ctx, "finalize_if_missing", None)
+                if callable(fin):
+                    try:
+                        fin(status="watch_abort", reason=exc.reason)
+                    except Exception:
+                        logger.warning("watch_abort の summary.json 確定に失敗しました")
+            elif isinstance(exc, Exception):
+                self._history_failed = True
+                print("例外が発生しました。")
+                print("--------------------------------")
 
-            # ここで finish() を呼ぶと self.keys.ser を触るため、
-            # 既に checkIfAlive が keys=None にしていた場合に二次例外となり、
-            # 本来の例外が握り潰される。後始末は _cleanup に一本化する。
-            self.alive = False
-            # 待機中のスレッドを即座に起こす
-            self._stop_event.set()
-            # 後始末は finally へ一本化した（下の理由を参照）
+                print(traceback.format_exc(limit=self.traceback_limit))
+                # 画面には直前の print で出したので、ファイルにだけ残す
+                # （logger の ERROR はログ欄へも流れるため、二重になる）。
+                logger.bind(gui=False).error(
+                    traceback.format_exc(limit=self.traceback_limit)
+                )
+                print("--------------------------------")
+
+                # ここで finish() を呼ぶと self.keys.ser を触るため、
+                # 既に checkIfAlive が keys=None にしていた場合に二次例外となり、
+                # 本来の例外が握り潰される。後始末は _cleanup に一本化する。
+                self.alive = False
+                # 待機中のスレッドを即座に起こす
+                self._stop_event.set()
+                # 後始末は finally へ一本化した（下の理由を参照）
+            else:
+                raise
         finally:
             # 実行中フラグはここで下ろす。thread 参照は None にしない。
             # finally はまだそのスレッドの中なので、None にすると

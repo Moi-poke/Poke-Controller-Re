@@ -4,12 +4,36 @@
 
 from __future__ import annotations
 
+import math
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import yaml
+
+#: OCR 前処理の上限（巨大バッファ OOM 防止）。
+MAX_OCR_SCALE = 4.0
+MAX_OCR_PAD = 128
+
+#: 日本語 OCR 照合時の小書き仮名→大書き仮名変換テーブル（Windows OCR の拗音誤認対策）。
+_SMALL_KANA_MAP = str.maketrans(
+    "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ",
+    "あいうえおつやゆよわアイウエオツヤユヨワ",
+)
+_OCR_NOISE_CHARS = (
+    "/\\|｜()（）[]「」『』・。、,.:;0O〇○●①②③④⑤⑥⑦⑧⑨+-_=~*#@!?！？ \u3000"
+)
+
+
+def normalize_jp_for_match(text: str) -> str:
+    """OCR 条件照合向けに小書き仮名の大文字化・前後記号ノイズ除去を行う。"""
+    cleaned = unicodedata.normalize("NFKC", str(text or ""))
+    cleaned = cleaned.replace(" ", "").replace("\u3000", "")
+    cleaned = cleaned.translate(_SMALL_KANA_MAP)
+    return cleaned.strip(_OCR_NOISE_CHARS)
+
 
 PACKS_DIRNAME = "Packs"
 DRAFT_PACK_NAME = "_draft"
@@ -78,7 +102,7 @@ def _parse_rect(raw: Any, label: str) -> tuple[int, int, int, int]:
 
 @dataclass(frozen=True, slots=True)
 class OcrPreprocessSpec:
-    """OCR 前処理設定（Windows 標準 OCR 向けに拡大・白余白・空白除去を既定有効）。"""
+    """OCR 前処理設定（Windows 標準 OCR 向けに拡大・白余白・空白除去・空文字反転フォールバックを既定有効）。"""
 
     scale: float = 2.0
     pad: int = 16
@@ -86,6 +110,7 @@ class OcrPreprocessSpec:
     invert: bool = False
     strip_spaces: bool = True
     lang: str = "ja"
+    fallback_polarity: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -95,6 +120,7 @@ class OcrPreprocessSpec:
             "invert": self.invert,
             "strip_spaces": self.strip_spaces,
             "lang": self.lang,
+            "fallback_polarity": self.fallback_polarity,
         }
 
 
@@ -139,13 +165,26 @@ class SceneSpec:
     note: str = ""
 
 
-def _parse_ocr_opts(raw: Any) -> OcrPreprocessSpec:
-    if not isinstance(raw, Mapping):
+def parse_ocr_opts_dict(raw: Any) -> OcrPreprocessSpec:
+    """辞書から OcrPreprocessSpec を検証付きで生成する（NaN/Inf/過大値 OOM 防止）。"""
+    if raw is None:
         return OcrPreprocessSpec()
-    scale = float(raw.get("scale", 2.0))
-    if scale <= 0.0:
-        raise ValueError("ocr_opts.scale は正の数値にしてください")
-    pad = max(0, int(raw.get("pad", 16)))
+    if not isinstance(raw, Mapping):
+        raise ValueError("ocr_opts はマッピング形式で指定してください")
+    try:
+        scale = float(raw.get("scale", 2.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ocr_opts.scale は数値にしてください") from exc
+    if not math.isfinite(scale) or scale <= 0.0 or scale > MAX_OCR_SCALE:
+        raise ValueError(
+            f"ocr_opts.scale は 0 < scale <= {MAX_OCR_SCALE} の有限数値にしてください"
+        )
+    try:
+        pad = int(raw.get("pad", 16))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ocr_opts.pad は整数にしてください") from exc
+    if pad < 0 or pad > MAX_OCR_PAD:
+        raise ValueError(f"ocr_opts.pad は 0〜{MAX_OCR_PAD} の整数にしてください")
     return OcrPreprocessSpec(
         scale=scale,
         pad=pad,
@@ -153,7 +192,14 @@ def _parse_ocr_opts(raw: Any) -> OcrPreprocessSpec:
         invert=bool(raw.get("invert", False)),
         strip_spaces=bool(raw.get("strip_spaces", True)),
         lang=str(raw.get("lang", "ja") or "ja").strip(),
+        fallback_polarity=bool(raw.get("fallback_polarity", True)),
     )
+
+
+def _parse_ocr_opts(raw: Any) -> OcrPreprocessSpec:
+    if not isinstance(raw, Mapping):
+        return OcrPreprocessSpec()
+    return parse_ocr_opts_dict(raw)
 
 
 def parse_regions_yaml(text: str) -> dict[str, RegionSpec]:
@@ -233,12 +279,26 @@ def parse_condition(raw: Any, label: str = "condition") -> ConditionSpec:
         )
     params = dict(raw)
     params.pop("kind", None)
-    if kind == "template" and not str(params.get("template", "")).strip():
-        raise ValueError(f"{label}: template が必要です")
+    if kind == "template":
+        tmpl = str(params.get("template", "")).strip()
+        if not tmpl:
+            raise ValueError(f"{label}: template が必要です")
+        if (
+            tmpl.startswith("/")
+            or tmpl.startswith("\\")
+            or ":" in tmpl
+            or ".." in tmpl.replace("\\", "/").split("/")
+        ):
+            raise ValueError(f"{label}: template パスが不正です: {tmpl!r}")
     if kind == "hsv" and ("lower" not in params or "upper" not in params):
         raise ValueError(f"{label}: hsv には lower と upper が必要です")
     if kind == "ocr" and (not params.get("region") and not params.get("crop")):
         raise ValueError(f"{label}: ocr には region または crop が必要です")
+    if kind == "ocr" and params.get("regex"):
+        try:
+            re.compile(str(params["regex"]))
+        except re.error as exc:
+            raise ValueError(f"{label}: ocr.regex が不正です: {exc}") from exc
     return ConditionSpec(kind=kind, params=params)
 
 

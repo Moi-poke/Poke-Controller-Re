@@ -96,8 +96,60 @@ rules:
     assert coord.attempts["white_screen"] == 1
     assert len(ctx.report.snapshot()["records"]) == 1
 
-    # 2 回目: max_attempts=1 超過 -> flag 記録 + WatchTriggeredError
+    # 2 回目: max_attempts=1 超過 -> flag 記録 + WatchTriggeredError（BaseException 継承）
     with pytest.raises(WatchTriggeredError) as exc_info:
         coord.poll(force=True)
     assert exc_info.value.rule_name == "white_screen"
+    assert not isinstance(exc_info.value, Exception)
     assert len(ctx.report.snapshot()["flags"]) == 1
+
+
+def test_watch_yaml_rejects_unknown_button_and_force_keeps_cooldown(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError):
+        parse_watch_yaml(
+            """
+rules:
+  bad_btn:
+    action: recover
+    when:
+      kind: hsv
+      lower: [0, 0, 200]
+      upper: [179, 40, 255]
+      ratio: 0.5
+    steps:
+      - buttons: ["NOT_A_BUTTON"]
+"""
+        )
+    rules = parse_watch_yaml(
+        """
+rules:
+  cd_rule:
+    action: recover
+    max_attempts: 3
+    cooldown_s: 10.0
+    when:
+      kind: hsv
+      lower: [0, 0, 200]
+      upper: [179, 40, 255]
+      ratio: 0.8
+    steps: []
+"""
+    )
+    white = np.full((60, 80, 3), 255, dtype=np.uint8)
+    now_box = [100.0]
+    coord = WatchCoordinator(
+        rules,
+        app_dir=tmp_path,
+        frame_getter=lambda: white,
+        command=object(),
+        step_runner=lambda _c, _s: None,
+        min_poll_interval_s=0.0,
+        clock=lambda: now_box[0],
+    )
+    assert coord.poll(force=True) == ["cd_rule"]
+    now_box[0] = 101.0
+    assert coord.poll(force=True) == []
+    now_box[0] = 111.0
+    assert coord.poll(force=True) == ["cd_rule"]

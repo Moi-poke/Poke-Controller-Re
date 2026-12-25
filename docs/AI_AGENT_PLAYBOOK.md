@@ -19,6 +19,8 @@
 ## 2. 段階的観測（画像トークン節約）
 
 1. **まずテキスト**: `pokecon_describe(pack=...)` で `scene`・候補一覧・登録済み領域の Windows OCR 結果を取得する（画像ゼロ・数十トークン）。
+   - 小文字や白抜き文字で濁点落ち・空文字が起きる場合は `ocr_opts` で `binarize: true`（黒背景白文字なら `invert: true`）を指定する。OCR 単独でシーン判定せず、不変テンプレートや HSV 条件と併用する。
+   - テンプレート照合・保存は 1280×720 に自動正規化される（OCR は元フレームから切り出して文字精細度を維持）。
 2. **分からなければ縮小画像**: `pokecon_frame(max_width=640, diff_crop=true)` で差分領域のみ見る。
 3. **細部確認**: `pokecon_frame(crop=[x1,y1,x2,y2], max_width=1280, format="png")` で必要箇所だけ高解像度取得する。
 4. **知識の資産化**: 見て分かった目印や文字領域は `pokecon_template_add` / `pokecon_region_add` で `Packs/<pack or _draft>/` へ登録し、次回から段階 1 で済ませる。

@@ -24,11 +24,14 @@ import numpy as np
 from pokecon.domain.scene_spec import (
     DRAFT_PACK_NAME,
     PACKS_DIRNAME,
+    REFERENCE_HEIGHT,
+    REFERENCE_WIDTH,
     ConditionSpec,
     OcrPreprocessSpec,
     RegionSpec,
     SceneSpec,
     dump_regions_yaml,
+    normalize_jp_for_match,
     parse_regions_yaml,
     parse_scenes_yaml,
     sanitize_pack_name,
@@ -36,6 +39,29 @@ from pokecon.domain.scene_spec import (
 )
 from pokecon.runtime import blockly_color, blockly_match
 from pokecon.runtime.ocr_engine import OcrEngine, get_ocr_engine
+
+
+def normalize_frame_for_templates(
+    frame: np.ndarray,
+    *,
+    ref_w: int = REFERENCE_WIDTH,
+    ref_h: int = REFERENCE_HEIGHT,
+) -> np.ndarray:
+    """テンプレート照合・保存専用に 16:9 フレームを基準解像度 1280x720 へ正規化する。
+
+    既に 1280x720 ならゼロコピーで返し、極小テスト画像・非 16:9 画像は変更しない。
+    """
+    if frame is None or frame.size == 0:
+        return frame
+    h, w = frame.shape[:2]
+    if w == ref_w and h == ref_h:
+        return frame
+    if w < 320 or h < 180:
+        return frame
+    if abs((w / float(h)) - (ref_w / float(ref_h))) > 0.05:
+        return frame
+    interp = cv2.INTER_AREA if w > ref_w else cv2.INTER_LINEAR
+    return cv2.resize(frame, (ref_w, ref_h), interpolation=interp)
 
 
 def packs_root(base_dir: str | Path) -> Path:
@@ -129,6 +155,66 @@ def _resolve_crop(
     return None
 
 
+def match_template_result_in_roots(
+    template: str,
+    frame: np.ndarray,
+    *,
+    app_dir: str | Path,
+    pack_roots: Sequence[Path],
+    threshold: float,
+    use_gray: bool,
+    crop: tuple[int, int, int, int] | None,
+) -> blockly_match.MatchResult:
+    """Packs/<name>/Template/ を先勝ち探索し、MatchResult（rect/count 含む）を返す。"""
+    norm_frame = normalize_frame_for_templates(frame)
+    fh, fw = frame.shape[:2]
+    nh, nw = norm_frame.shape[:2]
+    scaled = (fw, fh) != (nw, nh) and fw > 0 and fh > 0
+    norm_crop: list[int] | None = None
+    if crop is not None:
+        if scaled:
+            norm_crop = list(scale_rect(crop, nw, nh, ref_w=fw, ref_h=fh))
+        else:
+            norm_crop = list(crop)
+
+    search_bases: list[Path] = []
+    for root in pack_roots:
+        if (root / "Template").is_dir():
+            search_bases.append(root)
+    search_bases.append(Path(app_dir))
+
+    last_res = blockly_match.MatchResult(
+        status="failed", message="テンプレートが見つかりません"
+    )
+    for base in search_bases:
+        res = blockly_match.match_template(
+            str(base),
+            norm_frame,
+            template=template,
+            threshold=threshold,
+            use_gray=use_gray,
+            crop=norm_crop,
+        )
+        if res.status == "ok":
+            if scaled and res.rect:
+                sx = fw / float(nw)
+                sy = fh / float(nh)
+                res = blockly_match.MatchResult(
+                    status=res.status,
+                    message=res.message,
+                    score=res.score,
+                    matched=res.matched,
+                    count=res.count,
+                    rect={
+                        k: int(round(v * (sx if k in ("x", "w") else sy)))
+                        for k, v in res.rect.items()
+                    },
+                )
+            return res
+        last_res = res
+    return last_res
+
+
 def _match_template_in_roots(
     template: str,
     frame: np.ndarray,
@@ -140,26 +226,18 @@ def _match_template_in_roots(
     crop: tuple[int, int, int, int] | None,
 ) -> tuple[bool, float, str]:
     """Packs/<name>/Template/ を先勝ち探索し、無ければアプリ共通 Template/ へ落とす。"""
-    search_bases: list[Path] = []
-    for root in pack_roots:
-        if (root / "Template").is_dir():
-            search_bases.append(root)
-    search_bases.append(Path(app_dir))
-
-    last_msg = "テンプレートが見つかりません"
-    for base in search_bases:
-        res = blockly_match.match_template(
-            str(base),
-            frame,
-            template=template,
-            threshold=threshold,
-            use_gray=use_gray,
-            crop=list(crop) if crop is not None else None,
-        )
-        if res.status == "ok":
-            return bool(res.matched), float(res.score), res.message
-        last_msg = res.message
-    return False, 0.0, last_msg
+    res = match_template_result_in_roots(
+        template,
+        frame,
+        app_dir=app_dir,
+        pack_roots=pack_roots,
+        threshold=threshold,
+        use_gray=use_gray,
+        crop=crop,
+    )
+    if res.status == "ok":
+        return bool(res.matched), float(res.score), res.message
+    return False, 0.0, res.message
 
 
 def _eval_condition(
@@ -170,6 +248,7 @@ def _eval_condition(
     app_dir: str | Path,
     pack_roots: Sequence[Path],
     ocr_engine: OcrEngine,
+    ocr_cache: dict[tuple[Any, ...], Any] | None = None,
 ) -> tuple[bool, float]:
     h, w = frame.shape[:2]
     if cond.kind == "all":
@@ -182,6 +261,7 @@ def _eval_condition(
                 app_dir=app_dir,
                 pack_roots=pack_roots,
                 ocr_engine=ocr_engine,
+                ocr_cache=ocr_cache,
             )
             scores.append(sc)
             if not ok:
@@ -199,6 +279,7 @@ def _eval_condition(
                 app_dir=app_dir,
                 pack_roots=pack_roots,
                 ocr_engine=ocr_engine,
+                ocr_cache=ocr_cache,
             )
             if sc > best_sc:
                 best_sc = sc
@@ -214,6 +295,7 @@ def _eval_condition(
             app_dir=app_dir,
             pack_roots=pack_roots,
             ocr_engine=ocr_engine,
+            ocr_cache=ocr_cache,
         )
         return (not ok), round(1.0 - sc, 4)
 
@@ -244,25 +326,36 @@ def _eval_condition(
             return False, 0.0
         return ratio >= ratio_limit, float(ratio)
 
-    # ocr
-    if crop is not None:
-        x1, y1, x2, y2 = crop
-        sub = frame[y1:y2, x1:x2]
-    else:
-        sub = frame
+    # ocr（元フレームから切り出して文字精細度を維持しつつ 1 フレーム内メモ化）
     reg_name = str(cond.params.get("region", "") or "").strip()
     opts = regions[reg_name].ocr_opts if reg_name in regions else OcrPreprocessSpec()
-    ocr_res = ocr_engine.recognize(sub, opts=opts)
+    cache_key = (crop, opts)
+    if ocr_cache is not None and cache_key in ocr_cache:
+        ocr_res = ocr_cache[cache_key]
+    else:
+        if crop is not None:
+            x1, y1, x2, y2 = crop
+            sub = frame[y1:y2, x1:x2]
+        else:
+            sub = frame
+        ocr_res = ocr_engine.recognize(sub, opts=opts)
+        if ocr_cache is not None:
+            ocr_cache[cache_key] = ocr_res
     if not ocr_res.available:
         return False, 0.0
     text = ocr_res.text
+    use_norm_jp = bool(cond.params.get("normalize_jp", True))
+    match_text = normalize_jp_for_match(text) if use_norm_jp else text
     contains = cond.params.get("contains")
     pattern = cond.params.get("regex")
     if contains is not None:
-        hit = str(contains) in text
+        needle = normalize_jp_for_match(str(contains)) if use_norm_jp else str(contains)
+        hit = needle in match_text
         return hit, 1.0 if hit else 0.0
     if pattern is not None:
-        hit = re.search(str(pattern), text) is not None
+        hit = re.search(str(pattern), text) is not None or (
+            use_norm_jp and re.search(str(pattern), match_text) is not None
+        )
         return hit, 1.0 if hit else 0.0
     hit = bool(text)
     return hit, 1.0 if hit else 0.0
@@ -286,6 +379,7 @@ def describe_frame(
     regions = load_regions(roots)
     scenes = load_scenes(roots)
     engine = ocr_engine or get_ocr_engine()
+    ocr_cache: dict[tuple[Any, ...], Any] = {}
 
     candidates: list[dict[str, Any]] = []
     for scene in scenes:
@@ -296,6 +390,7 @@ def describe_frame(
             app_dir=app_dir,
             pack_roots=roots,
             ocr_engine=engine,
+            ocr_cache=ocr_cache,
         )
         if ok:
             candidates.append(
@@ -316,9 +411,15 @@ def describe_frame(
     for name, spec in regions.items():
         if not spec.ocr and name not in wanted_names:
             continue
-        x1, y1, x2, y2 = scale_rect(spec.rect, w, h)
-        sub = frame[y1:y2, x1:x2]
-        res = engine.recognize(sub, opts=spec.ocr_opts)
+        crop = scale_rect(spec.rect, w, h)
+        cache_key = (crop, spec.ocr_opts)
+        if cache_key in ocr_cache:
+            res = ocr_cache[cache_key]
+        else:
+            x1, y1, x2, y2 = crop
+            sub = frame[y1:y2, x1:x2]
+            res = engine.recognize(sub, opts=spec.ocr_opts)
+            ocr_cache[cache_key] = res
         engine_name = res.engine
         region_out[name] = res.to_dict()
 
@@ -364,15 +465,13 @@ def save_template(
     if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$", safe_name):
         raise ValueError(f"不正なテンプレート名です: {name!r}")
 
-    img = frame
+    if frame is None or frame.size == 0:
+        raise ValueError("空フレームはテンプレートとして保存できません")
+    img = normalize_frame_for_templates(frame)
     if crop is not None:
-        h, w = frame.shape[:2]
-        x1, y1, x2, y2 = crop
-        x1 = max(0, min(w - 1, x1))
-        y1 = max(0, min(h - 1, y1))
-        x2 = max(x1 + 1, min(w, x2))
-        y2 = max(y1 + 1, min(h, y2))
-        img = frame[y1:y2, x1:x2]
+        h, w = img.shape[:2]
+        x1, y1, x2, y2 = scale_rect(crop, w, h)
+        img = img[y1:y2, x1:x2]
 
     target = pack_dir(base_dir, safe_pack) / "Template" / safe_pack / f"{safe_name}.png"
     target.parent.mkdir(parents=True, exist_ok=True)

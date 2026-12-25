@@ -447,6 +447,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     reg_add_p.add_argument("--pack", default=None, help="保存先パック名")
     reg_add_p.add_argument("--ocr", action="store_true", help="describe 時に OCR する")
+    reg_add_p.add_argument(
+        "--ocr-scale",
+        type=float,
+        default=None,
+        help="OCR 拡大倍率（既定 2.0、上限 4.0）",
+    )
+    reg_add_p.add_argument(
+        "--ocr-pad",
+        type=int,
+        default=None,
+        help="OCR 余白ピクセル（既定 16、上限 128）",
+    )
+    reg_add_p.add_argument(
+        "--ocr-binarize", action="store_true", help="OCR 前に大津二値化を行う"
+    )
+    reg_add_p.add_argument(
+        "--ocr-invert", action="store_true", help="OCR 前に白黒反転を行う"
+    )
+    reg_add_p.add_argument(
+        "--no-strip-spaces", action="store_true", help="OCR 出力の空白除去を無効化"
+    )
+    reg_add_p.add_argument("--ocr-lang", default=None, help="OCR 言語タグ（既定 ja）")
     reg_add_p.add_argument("--note", default="", help="メモ")
 
     q_p = sub.add_parser("queue", help="メモリ上ジョブキューを操作する")
@@ -458,6 +480,10 @@ def _build_parser() -> argparse.ArgumentParser:
     qadd.add_argument("target", help="コマンド名・クラス名・相対パス")
     qadd.add_argument("--max-seconds", type=float, required=True)
     qadd.add_argument("--allow-input", action="store_true")
+    qadd.add_argument(
+        "--answers", default=None, help="POKECON_INPUTS 回答 JSON ファイル"
+    )
+    qadd.add_argument("--input-policy", choices=["fail", "default"], default="fail")
     qadd.add_argument("--resume-from", default=None)
 
     prom_p = sub.add_parser(
@@ -473,10 +499,13 @@ def _build_parser() -> argparse.ArgumentParser:
     prom_p.add_argument("--entry-source", default=None)
     prom_p.add_argument("--requires", nargs="*", default=None)
     prom_p.add_argument("--source-pack", default="_draft")
+    prom_p.add_argument(
+        "--overwrite", action="store_true", help="既存パックを上書き許可"
+    )
 
     rep_play_p = sub.add_parser(
         "replay",
-        help="静止画シーケンスを Switch なしで検証する（モード A: 認識/M7、モード B: --target-command 指定）",
+        help="静止画シーケンスを Switch なしで検証する（モード A: 認識/M7、モード B: --command 指定）",
     )
     rep_play_p.add_argument("frames_dir", help="連番 PNG/JPG が入ったディレクトリ")
     rep_play_p.add_argument("--pack", default=None, help="優先参照パック名")
@@ -753,11 +782,34 @@ def _dispatch_read_meta(
         crop_t = tuple(args.crop) if args.crop is not None else None
         return True, client.add_template(args.name, pack=args.pack, crop=crop_t)
     if cmd == "region-add":
+        ocr_opts: dict[str, Any] | None = None
+        if (
+            args.ocr_scale is not None
+            or args.ocr_pad is not None
+            or args.ocr_binarize
+            or args.ocr_invert
+            or args.no_strip_spaces
+            or args.ocr_lang is not None
+        ):
+            ocr_opts = {}
+            if args.ocr_scale is not None:
+                ocr_opts["scale"] = float(args.ocr_scale)
+            if args.ocr_pad is not None:
+                ocr_opts["pad"] = int(args.ocr_pad)
+            if args.ocr_binarize:
+                ocr_opts["binarize"] = True
+            if args.ocr_invert:
+                ocr_opts["invert"] = True
+            if args.no_strip_spaces:
+                ocr_opts["strip_spaces"] = False
+            if args.ocr_lang is not None:
+                ocr_opts["lang"] = str(args.ocr_lang)
         return True, client.add_region(
             args.name,
             tuple(args.rect),
             pack=args.pack,
             ocr=bool(args.ocr),
+            ocr_opts=ocr_opts,
             note=args.note,
         )
     if cmd == "queue":
@@ -769,10 +821,15 @@ def _dispatch_read_meta(
             return True, client.queue_resume()
         if not args.allow_input:
             raise ValueError("queue add には --allow-input が必要です")
+        answers: dict[str, Any] | None = None
+        if args.answers:
+            answers = json.loads(Path(args.answers).read_text(encoding="utf-8"))
         return True, client.queue_add(
             args.target,
             max_seconds=args.max_seconds,
             allow_input=True,
+            answers=answers,
+            input_policy=args.input_policy,
             resume_from=args.resume_from,
         )
     if cmd == "promote":
@@ -785,6 +842,7 @@ def _dispatch_read_meta(
             entry_source=args.entry_source,
             requires=args.requires,
             source_pack=args.source_pack,
+            overwrite=bool(args.overwrite),
         )
     return False, None
 
@@ -996,19 +1054,40 @@ def main(argv: list[str] | None = None) -> int:
             replay_command,
         )
 
-        loaded = load_frame_files(args.frames_dir)
-        mod_cls = getattr(args, "target_command", None)
-        if mod_cls:
-            mod_name, cls_name = str(mod_cls).split(":", 1)
-            mod = importlib.import_module(mod_name)
-            cls_obj = getattr(mod, cls_name)
-            res_rep = replay_command(
-                cls_obj, [img for _n, img in loaded], app_dir=app_dir, pack=args.pack
+        try:
+            loaded = load_frame_files(args.frames_dir)
+            mod_cls = getattr(args, "target_command", None)
+            if mod_cls:
+                if ":" not in str(mod_cls):
+                    raise ValueError(
+                        "--command は 'モジュール:クラス' 形式で指定してください"
+                    )
+                if str(app_dir) not in sys.path:
+                    sys.path.insert(0, str(app_dir))
+                mod_name, cls_name = str(mod_cls).split(":", 1)
+                mod = importlib.import_module(mod_name)
+                cls_obj = getattr(mod, cls_name)
+                res_rep = replay_command(
+                    cls_obj,
+                    [img for _n, img in loaded],
+                    app_dir=app_dir,
+                    pack=args.pack,
+                )
+            else:
+                res_rep = evaluate_replay_frames(
+                    loaded, app_dir=app_dir, pack=args.pack
+                )
+            _emit({"ok": True, "data": res_rep}, as_json=as_json)
+            return 0
+        except Exception as exc:
+            _emit(
+                {
+                    "ok": False,
+                    "error": {"code": "replay_failed", "message": str(exc)},
+                },
+                as_json=as_json,
             )
-        else:
-            res_rep = evaluate_replay_frames(loaded, app_dir=app_dir, pack=args.pack)
-        _emit({"ok": True, "data": res_rep}, as_json=as_json)
-        return 0
+            return 1
 
     if args.command == "instances":
         records = list_discoveries(app_dir, prune_stale=True)

@@ -4,12 +4,47 @@
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 #: レポート取得 API の既定セクション。
 VALID_REPORT_SECTIONS: tuple[str, ...] = ("summary", "records", "tables", "flags")
+
+#: run_id / table_name 許可パターン（Windows トラバーサル・ADS・予約名防止）。
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_RESERVED_STEMS: frozenset[str] = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def sanitize_run_id(run_id: str, *, allow_latest: bool = False) -> str:
+    """run_id をホワイトリスト検証して返す。不正なら ValueError。"""
+    cleaned = str(run_id or "").strip()
+    if allow_latest and cleaned == "latest":
+        return cleaned
+    if not cleaned or not _SAFE_ID_RE.match(cleaned):
+        raise ValueError(
+            f"run_id は英数字始まり・英数字/_/- のみ（1〜64文字）にしてください: {run_id!r}"
+        )
+    if cleaned.upper() in _RESERVED_STEMS:
+        raise ValueError(f"Windows 予約名は run_id に使えません: {run_id!r}")
+    return cleaned
+
+
+def sanitize_table_name(name: str) -> str:
+    """table_name をホワイトリスト検証して返す。不正なら ValueError。"""
+    cleaned = str(name or "").strip()
+    if not cleaned or not _SAFE_ID_RE.match(cleaned):
+        raise ValueError(
+            f"table_name は英数字始まり・英数字/_/- のみ（1〜64文字）にしてください: {name!r}"
+        )
+    if cleaned.upper() in _RESERVED_STEMS:
+        raise ValueError(f"Windows 予約名は table_name に使えません: {name!r}")
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)

@@ -96,7 +96,7 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _resolve_request_id(self) -> str:
         raw = self.headers.get("X-Request-Id", "").strip()
-        if raw and len(raw) <= 64:
+        if raw and len(raw) <= 64 and all(32 <= ord(ch) < 127 for ch in raw):
             return raw
         return uuid.uuid4().hex[:12]
 
@@ -465,6 +465,25 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                     request_id=req_id,
                 )
                 return
+            if (
+                route == "/v1/input/neutral"
+                and bool(payload.get("all", False))
+                and not owner._allow_direct_input
+            ):
+                owner.record_request_finish(
+                    req_id,
+                    status="error",
+                    http_status=403,
+                    error_code="mode_direct_input_disabled",
+                    elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
+                )
+                self._send_error_json(
+                    403,
+                    "mode_direct_input_disabled",
+                    "all=true による全所有者強制解放は --control-api-direct-input 時のみ許可されます。",
+                    request_id=req_id,
+                )
+                return
             diff_baseline = None
             if _payload_wants_diff_crop(payload):
                 diff_baseline, _, _ = read_frame_with_seq(owner._provider, copy=True)
@@ -644,22 +663,11 @@ def _dispatch_write_route(
             raise ControlOperationError(
                 "not_supported", "領域保存に対応していません", status=501
             )
-        from pokecon.domain.scene_spec import OcrPreprocessSpec
+        from pokecon.domain.scene_spec import parse_ocr_opts_dict
         from pokecon.runtime.scene_evaluator import save_region
 
         raw_opts = r_args.get("ocr_opts")
-        parsed_opts = (
-            OcrPreprocessSpec(
-                scale=float(raw_opts.get("scale", 2.0)),
-                pad=max(0, int(raw_opts.get("pad", 16))),
-                binarize=bool(raw_opts.get("binarize", False)),
-                invert=bool(raw_opts.get("invert", False)),
-                strip_spaces=bool(raw_opts.get("strip_spaces", True)),
-                lang=str(raw_opts.get("lang", "ja") or "ja").strip(),
-            )
-            if isinstance(raw_opts, dict)
-            else None
-        )
+        parsed_opts = parse_ocr_opts_dict(raw_opts) if raw_opts is not None else None
         return (
             save_region(
                 reader.get_app_dir(),
@@ -1367,17 +1375,36 @@ def _eval_vision(
 
     kind = str(payload.get("kind", "")).strip().lower()
     if kind == "template":
+        from pokecon.runtime.scene_evaluator import (
+            match_template_result_in_roots,
+            resolve_pack_roots,
+        )
+
         template = str(payload.get("template", "")).strip()
-        threshold = payload.get("threshold", 0.7)
+        try:
+            threshold = blockly_match.parse_threshold(payload.get("threshold", 0.7))
+        except ValueError as exc:
+            return 400, {
+                "ok": False,
+                "error": {"code": "invalid_request", "message": str(exc)},
+            }
         use_gray = bool(payload.get("use_gray", True))
         crop = payload.get("crop", None)
-        res = blockly_match.match_template(
-            provider.get_app_dir(),
+        pack_arg = str(payload.get("pack", "") or "").strip() or None
+        crop_tuple = (
+            (int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3]))
+            if isinstance(crop, list) and len(crop) == 4
+            else None
+        )
+        roots = resolve_pack_roots(provider.get_app_dir(), pack=pack_arg)
+        res = match_template_result_in_roots(
+            template,
             frame,
-            template=template,
+            app_dir=provider.get_app_dir(),
+            pack_roots=roots,
             threshold=threshold,
             use_gray=use_gray,
-            crop=crop,
+            crop=crop_tuple,
         )
         if res.status != "ok":
             return 400, {
@@ -1389,9 +1416,9 @@ def _eval_vision(
             "data": {
                 "kind": "template",
                 "template": template,
-                "matched": res.matched,
-                "score": res.score,
-                "count": res.count,
+                "matched": bool(res.matched),
+                "score": float(res.score),
+                "count": int(res.count),
                 "rect": res.rect,
                 "message": res.message,
                 "frame_ts": frame_ts,
@@ -1399,6 +1426,11 @@ def _eval_vision(
         }
 
     if kind == "template_multi":
+        from pokecon.runtime.scene_evaluator import (
+            match_template_result_in_roots,
+            resolve_pack_roots,
+        )
+
         raw_templates = payload.get("templates")
         if not isinstance(raw_templates, list) or not raw_templates:
             return 400, {
@@ -1408,9 +1440,30 @@ def _eval_vision(
                     "message": "templates に 1 件以上の相対パス配列を指定してください",
                 },
             }
-        threshold = payload.get("threshold", 0.7)
+        if len(raw_templates) > 20:
+            return 400, {
+                "ok": False,
+                "error": {
+                    "code": "invalid_request",
+                    "message": "templates は最大 20 件までです",
+                },
+            }
+        try:
+            threshold = blockly_match.parse_threshold(payload.get("threshold", 0.7))
+        except ValueError as exc:
+            return 400, {
+                "ok": False,
+                "error": {"code": "invalid_request", "message": str(exc)},
+            }
         use_gray = bool(payload.get("use_gray", True))
         crop = payload.get("crop", None)
+        pack_arg = str(payload.get("pack", "") or "").strip() or None
+        crop_tuple = (
+            (int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3]))
+            if isinstance(crop, list) and len(crop) == 4
+            else None
+        )
+        roots = resolve_pack_roots(provider.get_app_dir(), pack=pack_arg)
         results: list[dict[str, Any]] = []
         matched_templates: list[str] = []
         best: dict[str, Any] | None = None
@@ -1418,29 +1471,29 @@ def _eval_vision(
             tmpl = str(item).strip()
             if not tmpl:
                 continue
-            res = blockly_match.match_template(
-                provider.get_app_dir(),
+            res = match_template_result_in_roots(
+                tmpl,
                 frame,
-                template=tmpl,
+                app_dir=provider.get_app_dir(),
+                pack_roots=roots,
                 threshold=threshold,
                 use_gray=use_gray,
-                crop=crop,
+                crop=crop_tuple,
             )
+            ok_st = res.status == "ok"
             entry = {
                 "template": tmpl,
                 "status": res.status,
-                "matched": bool(res.matched) if res.status == "ok" else False,
-                "score": float(res.score) if res.status == "ok" else 0.0,
-                "count": int(res.count) if res.status == "ok" else 0,
-                "rect": res.rect if res.status == "ok" else None,
+                "matched": bool(res.matched) if ok_st else False,
+                "score": float(res.score) if ok_st else 0.0,
+                "count": int(res.count) if ok_st else 0,
+                "rect": res.rect if ok_st else None,
                 "message": res.message,
             }
             results.append(entry)
             if entry["matched"]:
                 matched_templates.append(tmpl)
-            if res.status == "ok" and (
-                best is None or entry["score"] > float(best["score"])
-            ):
+            if ok_st and (best is None or entry["score"] > float(best["score"])):
                 best = entry
         return 200, {
             "ok": True,

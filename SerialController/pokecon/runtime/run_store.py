@@ -26,6 +26,8 @@ from pokecon.domain.run_report import (
     RunRecord,
     RunSummary,
     format_summary_text,
+    sanitize_run_id,
+    sanitize_table_name,
 )
 
 RUNS_DIRNAME = "runs"
@@ -84,7 +86,12 @@ class RunStore:
         self._lock = threading.Lock()
 
     def run_dir(self, run_id: str) -> Path:
-        return self.runs_root / run_id
+        safe = sanitize_run_id(run_id, allow_latest=False)
+        root_resolved = self.runs_root.resolve()
+        target = (self.runs_root / safe).resolve()
+        if not target.is_relative_to(root_resolved) or target == root_resolved:
+            raise ValueError(f"不正な run_id です: {run_id!r}")
+        return target
 
     def ensure_run_dir(self, run_id: str) -> Path:
         target = self.run_dir(run_id)
@@ -120,21 +127,27 @@ class RunStore:
         """証拠フレームを上限枚数内で保存し、run_dir からの相対パスを返す。"""
         if self.max_keep_frames <= 0:
             return None
-        frames_dir = self.ensure_run_dir(run_id) / "frames"
-        frames_dir.mkdir(parents=True, exist_ok=True)
-        existing = list(frames_dir.iterdir())
-        if len(existing) >= self.max_keep_frames:
-            logger.debug(
-                f"run_store: run={run_id} のフレーム保存上限 ({self.max_keep_frames}) に達しました"
-            )
-            return None
         safe = (
             "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in name)
             or "frame"
         )
-        fname = f"{len(existing) + 1:03d}_{safe}{ext}"
-        target = frames_dir / fname
-        target.write_bytes(data)
+        with self._lock:
+            frames_dir = self.ensure_run_dir(run_id) / "frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            existing = list(frames_dir.iterdir())
+            if len(existing) >= self.max_keep_frames:
+                logger.debug(
+                    f"run_store: run={run_id} のフレーム保存上限 ({self.max_keep_frames}) に達しました"
+                )
+                return None
+            max_idx = 0
+            for fp in existing:
+                prefix = fp.name.split("_", 1)[0]
+                if prefix.isdigit():
+                    max_idx = max(max_idx, int(prefix))
+            fname = f"{max_idx + 1:03d}_{safe}{ext}"
+            target = frames_dir / fname
+            target.write_bytes(data)
         return f"frames/{fname}"
 
     def write_checkpoint(self, run_id: str, data: dict[str, Any]) -> None:
@@ -143,8 +156,13 @@ class RunStore:
 
     def load_checkpoint(self, run_id: str) -> dict[str, Any]:
         """指定 run_id（または 'latest'）の checkpoint.json を読む。無ければ {}。"""
-        target_id = run_id
-        if run_id == "latest":
+        try:
+            checked = sanitize_run_id(run_id, allow_latest=True)
+        except ValueError:
+            logger.warning(f"不正な resume_from を拒否しました: {run_id!r}")
+            return {}
+        target_id = checked
+        if checked == "latest":
             latest = self.latest_run_id()
             if not latest:
                 return {}
@@ -164,7 +182,7 @@ class RunStore:
         _atomic_write_text(
             target, json.dumps(summary.to_dict(), ensure_ascii=False, indent=2)
         )
-        self.purge_old_runs()
+        self.purge_old_runs(exclude_run_id=summary.run_id)
 
     def list_runs(self, *, limit: int = 20) -> list[dict[str, Any]]:
         if not self.runs_root.is_dir():
@@ -198,6 +216,28 @@ class RunStore:
         )
         return dirs[0].name if dirs else None
 
+    def _read_jsonl_tolerant(self, path: Path) -> list[dict[str, Any]]:
+        if not path.is_file():
+            return []
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            logger.warning(f"run_store: JSONL 読込失敗: {path} ({exc})")
+            return []
+        items: list[dict[str, Any]] = []
+        for idx, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    items.append(parsed)
+            except json.JSONDecodeError as exc:
+                logger.warning(
+                    f"run_store: 破損した JSONL 行をスキップ: {path}:{idx} ({exc})"
+                )
+        return items
+
     def read_report(
         self,
         run_id: str,
@@ -206,7 +246,9 @@ class RunStore:
         table_name: str | None = None,
         max_records: int = 200,
     ) -> dict[str, Any] | None:
-        target_id = self.latest_run_id() if run_id == "latest" else run_id
+        checked = sanitize_run_id(run_id, allow_latest=True)
+        safe_table = sanitize_table_name(table_name) if table_name else None
+        target_id = self.latest_run_id() if checked == "latest" else checked
         if not target_id:
             return None
         rdir = self.run_dir(target_id)
@@ -225,35 +267,16 @@ class RunStore:
                 except (OSError, json.JSONDecodeError):
                     pass
         if "records" in wanted:
-            rp = rdir / "records.jsonl"
-            recs: list[dict[str, Any]] = []
-            if rp.is_file():
-                try:
-                    for line in rp.read_text(encoding="utf-8").splitlines():
-                        if not line.strip():
-                            continue
-                        recs.append(json.loads(line))
-                except (OSError, json.JSONDecodeError):
-                    pass
+            recs = self._read_jsonl_tolerant(rdir / "records.jsonl")
             out["records"] = recs[-max(1, int(max_records)) :]
         if "flags" in wanted:
-            fp = rdir / "flags.jsonl"
-            flags: list[dict[str, Any]] = []
-            if fp.is_file():
-                try:
-                    for line in fp.read_text(encoding="utf-8").splitlines():
-                        if not line.strip():
-                            continue
-                        flags.append(json.loads(line))
-                except (OSError, json.JSONDecodeError):
-                    pass
-            out["flags"] = flags
+            out["flags"] = self._read_jsonl_tolerant(rdir / "flags.jsonl")
         if "tables" in wanted:
             tdir = rdir / "tables"
             tables: dict[str, Any] = {}
             if tdir.is_dir():
                 for tf in sorted(tdir.glob("*.json")):
-                    if table_name and tf.stem != table_name:
+                    if safe_table and tf.stem != safe_table:
                         continue
                     try:
                         tables[tf.stem] = json.loads(tf.read_text(encoding="utf-8"))
@@ -262,25 +285,31 @@ class RunStore:
             out["tables"] = tables
         return out
 
-    def purge_old_runs(self) -> int:
-        """max_runs を超えた古いランを削除する（flag 付きのランは保護する）。"""
+    def purge_old_runs(self, *, exclude_run_id: str | None = None) -> int:
+        """max_runs を超えた古いランを削除する（flag 付き・実行中・最新ラン・symlink は保護）。"""
         if not self.runs_root.is_dir():
             return 0
         dirs = sorted(
-            (d for d in self.runs_root.iterdir() if d.is_dir()),
+            (d for d in self.runs_root.iterdir() if d.is_dir() and not d.is_symlink()),
             key=lambda p: p.name,
         )
-        excess = len(dirs) - self.max_runs
+        # 完了済みラン総数（flag 付き含む）で超過数を求め、flag 付き・実行中・exclude_run_id は削除しない
+        completed = [d for d in dirs if (d / "summary.json").is_file()]
+        excess = len(completed) - self.max_runs
         if excess <= 0:
             return 0
         removed = 0
-        for d in dirs:
+        for d in completed:
             if removed >= excess:
                 break
+            if exclude_run_id and d.name == exclude_run_id:
+                continue
             flags_path = d / "flags.jsonl"
             if flags_path.is_file() and flags_path.stat().st_size > 0:
                 continue
             try:
+                if d.is_symlink():
+                    continue
                 shutil.rmtree(d)
                 removed += 1
             except OSError as exc:

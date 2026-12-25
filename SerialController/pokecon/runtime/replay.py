@@ -75,15 +75,28 @@ def evaluate_replay_frames(
     rules = load_watch_rules(roots)
     engine = ocr_engine or get_ocr_engine()
 
-    # M7: template ごとのスコア履歴・しきい値
+    # M7: template ごとの元 ConditionSpec（crop/region/use_gray 保持）とスコア履歴
+    score_specs: dict[str, ConditionSpec] = {}
     score_samples: dict[str, list[float]] = {}
+    score_matched: dict[str, list[float]] = {}
+    score_unmatched: dict[str, list[float]] = {}
     score_thresholds: dict[str, float] = {}
-    for sc in scenes:
-        for tp in _iter_template_conditions(sc.condition):
+
+    def _register_tmpl_specs(cond: ConditionSpec) -> None:
+        for tp in _iter_template_conditions(cond):
             tname = str(tp.get("template", "")).strip()
-            if tname:
-                score_samples.setdefault(tname, [])
-                score_thresholds[tname] = float(tp.get("threshold", 0.7))
+            if not tname:
+                continue
+            score_specs.setdefault(tname, ConditionSpec(kind="template", params=tp))
+            score_samples.setdefault(tname, [])
+            score_matched.setdefault(tname, [])
+            score_unmatched.setdefault(tname, [])
+            score_thresholds[tname] = float(tp.get("threshold", 0.7))
+
+    for sc in scenes:
+        _register_tmpl_specs(sc.condition)
+    for rule in rules:
+        _register_tmpl_specs(rule.condition)
 
     transitions: list[dict[str, Any]] = []
     watch_triggers: list[dict[str, Any]] = []
@@ -101,19 +114,21 @@ def evaluate_replay_frames(
         scene_name = str(desc["scene"])
         scene_score = float(desc["scene_score"])
 
-        for tname, thr in score_thresholds.items():
-            cond = ConditionSpec(
-                kind="template", params={"template": tname, "threshold": thr}
-            )
-            _ok, val = _eval_condition(
-                cond,
+        for tname, orig_cond in score_specs.items():
+            ok_t, val = _eval_condition(
+                orig_cond,
                 img,
                 regions,
                 app_dir=app_dir,
                 pack_roots=roots,
                 ocr_engine=engine,
             )
-            score_samples[tname].append(float(val))
+            fval = float(val)
+            score_samples[tname].append(fval)
+            if ok_t:
+                score_matched[tname].append(fval)
+            else:
+                score_unmatched[tname].append(fval)
 
         hit_rules: list[str] = []
         for rule in rules:
@@ -154,8 +169,13 @@ def evaluate_replay_frames(
         if not vals:
             continue
         thr = score_thresholds[tname]
-        # しきい値からの最小距離（負なら未達側、絶対値が大きいほど誤検知・取りこぼしに強い）
+        # しきい値からの最小距離と、成立/非成立群それぞれの分離統計を返す
         min_margin = min(abs(v - thr) for v in vals)
+        matched_vals = score_matched.get(tname, [])
+        unmatched_vals = score_unmatched.get(tname, [])
+        sep: float | None = None
+        if matched_vals and unmatched_vals:
+            sep = round(min(matched_vals) - max(unmatched_vals), 4)
         m7_scores[tname] = {
             "count": len(vals),
             "threshold": thr,
@@ -163,6 +183,9 @@ def evaluate_replay_frames(
             "p50": round(float(statistics.median(vals)), 4),
             "max": round(max(vals), 4),
             "min_margin": round(min_margin, 4),
+            "matched_count": len(matched_vals),
+            "unmatched_count": len(unmatched_vals),
+            "separation": sep,
         }
 
     return {
@@ -241,8 +264,10 @@ def replay_command(
     ctx._screen_handle = ScreenHandle(
         ctx.run_id,
         store=None,
-        frame_getter=cap.peekFrame,
+        frame_getter=cap.readFrame,
         app_dir=str(app_dir),
+        active_pack=pack,
+        requires=requires,
     )
 
     try:

@@ -41,8 +41,11 @@ def _action_int(action: dict[str, Any], key: str, default: int) -> int:
         return int(raw)
     if isinstance(raw, str):
         try:
-            return int(float(raw.strip()))
-        except ValueError:
+            val = float(raw.strip())
+            if not math.isfinite(val):
+                return default
+            return int(val)
+        except (ValueError, OverflowError):
             return default
     return default
 
@@ -480,8 +483,15 @@ class ControlClient:
             extra_headers={"Accept": "image/*"},
         )
 
-    def vision_eval(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return dict(self._request_json("POST", "/v1/vision/eval", payload=payload))
+    def vision_eval(
+        self, payload: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        eff = (
+            self._resolve_timeout(timeout_s) if timeout_s is not None else self.timeout
+        )
+        return dict(
+            self._request_json("POST", "/v1/vision/eval", payload=payload, timeout=eff)
+        )
 
     def run_command(
         self,
@@ -529,9 +539,16 @@ class ControlClient:
             params["on"] = str(on)
         qs = urllib.parse.urlencode(params)
         eff_http_timeout = max(self.timeout, min(30.0, float(timeout_s)) + 5.0)
-        return dict(
-            self._request_json("GET", f"/v1/wait?{qs}", timeout=eff_http_timeout)
-        )
+        # 長時間 wait が共有 Keep-Alive 接続ロックを占有しないよう一時クライアントで実行する
+        wait_client = ControlClient(self.origin, self.token, timeout=eff_http_timeout)
+        try:
+            return dict(
+                wait_client._request_json(
+                    "GET", f"/v1/wait?{qs}", timeout=eff_http_timeout
+                )
+            )
+        finally:
+            wait_client.close()
 
     def report(
         self,
@@ -670,6 +687,7 @@ class ControlClient:
         entry_source: str | None = None,
         requires: list[str] | None = None,
         source_pack: str = "_draft",
+        overwrite: bool = False,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -679,6 +697,7 @@ class ControlClient:
             "description": description,
             "kind": kind,
             "source_pack": source_pack,
+            "overwrite": bool(overwrite),
         }
         if entry_source:
             payload["entry_source"] = entry_source

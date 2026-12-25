@@ -33,15 +33,25 @@ def test_event_bus_wait_detects_overflow_and_terminal_race() -> None:
     assert res_ov["overflow"] is True
     assert res_ov["matched"] is False
 
-    # 終端先行チェック（run→wait レース防止）
+    # 終端先行チェック（cursor > after_cursor を満たす場合のみ即時返却）
+    cur_now = bus.latest_cursor()
     res_term = bus.wait(
-        after_cursor=bus.latest_cursor(),
+        after_cursor=cur_now,
         job_id="done_job",
         timeout_s=1.0,
-        terminal_check=lambda: {"kind": "finished", "job_id": "done_job"},
+        terminal_check=lambda: {
+            "cursor": cur_now + 1,
+            "kind": "finished",
+            "job_id": "done_job",
+        },
     )
     assert res_term["matched"] is True
     assert res_term["events"][0]["kind"] == "finished"
+
+    # 再起動後などの未来 cursor（after_cursor >= _next_cursor）は即時 overflow=True
+    res_stale = bus.wait(after_cursor=cur_now + 999, timeout_s=5.0)
+    assert res_stale["overflow"] is True
+    assert res_stale["matched"] is False
 
 
 def test_event_bus_wait_wakes_on_publish_from_another_thread() -> None:

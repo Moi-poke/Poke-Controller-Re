@@ -148,6 +148,16 @@ def _validate_v1_extras(data: dict[str, object]) -> list[str]:
         for req in raw_req:
             if not isinstance(req, str) or not req.strip():
                 errors.append(f"`requires` の要素は空でない文字列です: {req!r}")
+                continue
+            r_name = req.strip().split(">=", 1)[0].split("==", 1)[0].strip()
+            if (
+                not r_name
+                or ".." in r_name
+                or "/" in r_name
+                or "\\" in r_name
+                or ":" in r_name
+            ):
+                errors.append(f"`requires` のパック名が不正です: {req!r}")
     for key in ("skill", "scenes", "regions"):
         val = data.get(key)
         if val is None or val == "":

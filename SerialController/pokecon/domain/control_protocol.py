@@ -356,16 +356,18 @@ def parse_reports_query(
     params: Mapping[str, list[str]],
 ) -> tuple[str | None, tuple[str, ...] | None, str | None, int]:
     """GET /v1/reports のクエリを検証し (run_id, sections, table, limit) を返す。"""
-    run_id = params.get("run_id", [""])[0].strip() or None
-    if run_id and (".." in run_id or "/" in run_id or "\\" in run_id):
-        raise ValueError("run_id にパス区切りや '..' は使えません")
+    from pokecon.domain.run_report import sanitize_run_id, sanitize_table_name
+
+    raw_run_id = params.get("run_id", [""])[0].strip() or None
+    run_id = sanitize_run_id(raw_run_id, allow_latest=True) if raw_run_id else None
     raw_sec = (params.get("sections", [""])[0] or "").strip()
     sections: tuple[str, ...] | None = None
     if raw_sec:
         parsed_sec = tuple(p.strip().lower() for p in raw_sec.split(",") if p.strip())
         if parsed_sec:
             sections = parsed_sec
-    table_name = params.get("table", [""])[0].strip() or None
+    raw_table = params.get("table", [""])[0].strip() or None
+    table_name = sanitize_table_name(raw_table) if raw_table else None
     raw_limit = (params.get("limit", ["20"])[0] or "20").strip()
     try:
         limit = int(raw_limit)
@@ -500,15 +502,26 @@ def parse_promote_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         else ()
     )
     entry_src = payload.get("entry_source")
+    entry_cleaned: str | None = None
+    if entry_src:
+        raw_entry = str(entry_src).strip()
+        if raw_entry.startswith("\\\\") or raw_entry.startswith("//"):
+            raise ControlOperationError(
+                "invalid_request",
+                "entry_source に UNC パスは使えません",
+                status=400,
+            )
+        entry_cleaned = raw_entry
     return {
         "pack_name": pack_name,
         "version": str(payload.get("version", "0.1.0") or "0.1.0").strip(),
         "author": str(payload.get("author", "local") or "local").strip(),
         "description": str(payload.get("description", "") or "").strip(),
         "kind": str(payload.get("kind", "task") or "task").strip().lower(),
-        "entry_source": str(entry_src).strip() if entry_src else None,
+        "entry_source": entry_cleaned,
         "requires": requires,
         "source_pack": str(payload.get("source_pack", "_draft") or "_draft").strip(),
+        "overwrite": bool(payload.get("overwrite", False)),
     }
 
 
@@ -767,17 +780,16 @@ def parse_run_payload(payload: Mapping[str, Any]) -> RunCommandRequest:
             )
         cleaned_resume = raw_resume.strip()
         if cleaned_resume:
-            if (
-                ".." in cleaned_resume
-                or "/" in cleaned_resume
-                or "\\" in cleaned_resume
-            ):
+            from pokecon.domain.run_report import sanitize_run_id
+
+            try:
+                resume_from = sanitize_run_id(cleaned_resume, allow_latest=True)
+            except ValueError as exc:
                 raise ControlOperationError(
                     "invalid_request",
-                    "resume_from にパス区切りや '..' は使えません",
+                    f"resume_from が不正です: {exc}",
                     status=400,
-                )
-            resume_from = cleaned_resume
+                ) from exc
 
     return RunCommandRequest(
         target=target,

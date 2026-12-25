@@ -100,3 +100,56 @@ scenes:
     assert len(desc["candidates"]) == 2
     assert desc["regions"]["dialog"]["text"] == "はい、わかりました"
     assert desc["ocr_engine"] == "stub_ocr"
+
+
+def test_template_normalization_matches_across_960x540_and_1280x720(
+    tmp_path: Path,
+) -> None:
+    # 1280x720 から切り出したテンプレートが 960x540 の縮小フレームでも高スコア一致する
+    fr720 = np.zeros((720, 1280, 3), dtype=np.uint8)
+    fr720[200:260, 400:560] = (240, 240, 240)
+    fr720[215:245, 430:480] = (40, 180, 250)
+    save_template(
+        tmp_path, pack="_draft", name="norm_btn", frame=fr720, crop=(390, 190, 570, 270)
+    )
+    (tmp_path / "Packs" / "_draft" / "scenes.yaml").write_text(
+        """
+scenes:
+  btn_scene:
+    priority: 10
+    when:
+      kind: template
+      template: "_draft/norm_btn.png"
+      threshold: 0.9
+      crop: [380, 180, 580, 280]
+""",
+        encoding="utf-8",
+    )
+    import cv2
+
+    fr540 = cv2.resize(fr720, (960, 540), interpolation=cv2.INTER_AREA)
+    desc = describe_frame(fr540, app_dir=tmp_path, ocr_engine=_StubOcr(""))
+    assert desc["scene"] == "btn_scene"
+    assert desc["scene_score"] >= 0.95
+
+
+def test_ocr_condition_normalizes_japanese_small_kana(tmp_path: Path) -> None:
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    save_region(tmp_path, pack="_draft", name="msg", rect=(0, 0, 1280, 720), ocr=True)
+    (tmp_path / "Packs" / "_draft" / "scenes.yaml").write_text(
+        """
+scenes:
+  battle_msg:
+    priority: 5
+    when:
+      kind: ocr
+      region: msg
+      contains: "しょうぶがはじまる"
+""",
+        encoding="utf-8",
+    )
+    # Windows OCR が起こしやすい「しようぶ」でも正規化一致する
+    desc = describe_frame(
+        frame, app_dir=tmp_path, ocr_engine=_StubOcr("/しようぶがはじまる/")
+    )
+    assert desc["scene"] == "battle_msg"

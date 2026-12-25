@@ -17,13 +17,19 @@ from pokecon.runtime.ocr_engine import (
 )
 
 
-def test_preprocess_for_ocr_scales_and_pads() -> None:
-    img = np.zeros((20, 60, 3), dtype=np.uint8)
-    out = preprocess_for_ocr(img, scale=2.0, pad=10, binarize=True)
+def test_preprocess_for_ocr_scales_and_pads_adaptively() -> None:
+    # 暗背景（黒背景白文字 UI 想定）は黒余白でコントラストを保つ
+    dark = np.zeros((20, 60, 3), dtype=np.uint8)
+    out_dark = preprocess_for_ocr(dark, scale=2.0, pad=10, binarize=True)
     # 20*2 + 10*2 = 60, 60*2 + 10*2 = 140
-    assert out.shape == (60, 140, 3)
-    # 余白は白 (255, 255, 255)
-    assert tuple(out[0, 0]) == (255, 255, 255)
+    assert out_dark.shape == (60, 140, 3)
+    assert tuple(out_dark[0, 0]) == (0, 0, 0)
+
+    # 明背景（白背景黒文字 UI 想定）は白余白を付与
+    light = np.full((20, 60, 3), 255, dtype=np.uint8)
+    out_light = preprocess_for_ocr(light, scale=2.0, pad=10, binarize=False)
+    assert out_light.shape == (60, 140, 3)
+    assert tuple(out_light[0, 0]) == (255, 255, 255)
 
 
 def test_normalize_ocr_text_strips_spaces() -> None:

@@ -324,6 +324,33 @@ def test_pokecon_ctl_run_and_control_commands(tmp_path: Path) -> None:
         assert no_inp_allow.returncode == 1
         assert json.loads(no_inp_allow.stdout)["error"]["code"] == "input_not_allowed"
 
+        # input: Level 1 (allow_direct_input=False) では 403 mode_direct_input_disabled
+        denied_lvl1 = _run_ctl(
+            "input",
+            "--press",
+            "A",
+            "--allow-input",
+            "--app-dir",
+            str(app_dir),
+            "--json",
+        )
+        assert denied_lvl1.returncode == 1
+        assert (
+            json.loads(denied_lvl1.stdout)["error"]["code"]
+            == "mode_direct_input_disabled"
+        )
+    finally:
+        server.stop()
+
+    server_di = ControlServer(
+        provider,
+        base_dir=app_dir,
+        profile="cli_di",
+        write_provider=writer,
+        allow_direct_input=True,
+    )
+    server_di.start()
+    try:
         # input: --return-frame + --out で画像をファイル保存し data_base64 は JSON から省略
         rf_out = tmp_path / "after_input.jpg"
         inp_ok = _run_ctl(
@@ -462,4 +489,4 @@ def test_pokecon_ctl_run_and_control_commands(tmp_path: Path) -> None:
         assert f2_data["width"] < 128
         assert diff2_out.is_file()
     finally:
-        server.stop()
+        server_di.stop()

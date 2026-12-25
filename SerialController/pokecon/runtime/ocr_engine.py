@@ -14,13 +14,13 @@ import concurrent.futures
 import queue
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 import cv2
 import numpy as np
 from loguru import logger
-from pokecon.domain.scene_spec import OcrPreprocessSpec
+from pokecon.domain.scene_spec import MAX_OCR_PAD, MAX_OCR_SCALE, OcrPreprocessSpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +58,18 @@ class OcrEngine(Protocol):
     ) -> OcrResult: ...
 
 
+def _border_pad_color(bgr_image: np.ndarray) -> tuple[int, int, int]:
+    """外周輝度の中央値から暗背景/明背景を判定し、コントラストを保つ余白色を返す。"""
+    if bgr_image.size == 0:
+        return (255, 255, 255)
+    gray = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+    if h <= 2 or w <= 2:
+        return (255, 255, 255)
+    border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
+    return (0, 0, 0) if float(np.median(border)) < 128.0 else (255, 255, 255)
+
+
 def preprocess_for_ocr(
     bgr_image: np.ndarray,
     *,
@@ -66,34 +78,43 @@ def preprocess_for_ocr(
     binarize: bool = False,
     invert: bool = False,
 ) -> np.ndarray:
-    """ゲーム UI の小さい縁取り文字向けに拡大・白余白・任意二値化を行う。"""
+    """ゲーム UI の小さい縁取り文字向けに拡大・背景適応余白・任意二値化を行う。"""
     if bgr_image.size == 0:
         return bgr_image
     img = bgr_image
     if img.ndim == 2:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    if scale != 1.0 and scale > 0.0:
+    elif img.ndim == 3 and img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    eff_scale = min(MAX_OCR_SCALE, float(scale)) if scale > 0.0 else 1.0
+    eff_pad = max(0, min(MAX_OCR_PAD, int(pad)))
+    if eff_scale != 1.0:
         h, w = img.shape[:2]
-        nw = max(1, int(round(w * scale)))
-        nh = max(1, int(round(h * scale)))
+        nw = max(1, int(round(w * eff_scale)))
+        nh = max(1, int(round(h * eff_scale)))
         img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_CUBIC)
+    pad_color = (255, 255, 255)
     if binarize:
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         if invert:
             gray = cv2.bitwise_not(gray)
         _, thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         img = cv2.cvtColor(thr, cv2.COLOR_GRAY2BGR)
+        pad_color = _border_pad_color(img)
     elif invert:
         img = cv2.bitwise_not(img)
-    if pad > 0:
+        pad_color = _border_pad_color(img)
+    else:
+        pad_color = _border_pad_color(img)
+    if eff_pad > 0:
         img = cv2.copyMakeBorder(
             img,
-            pad,
-            pad,
-            pad,
-            pad,
+            eff_pad,
+            eff_pad,
+            eff_pad,
+            eff_pad,
             cv2.BORDER_CONSTANT,
-            value=(255, 255, 255),
+            value=pad_color,
         )
     return img
 
@@ -111,13 +132,13 @@ class WindowsOcrEngine:
 
     name = "windows_ocr"
 
-    def __init__(self, *, timeout_s: float = 10.0) -> None:
+    def __init__(self, *, timeout_s: float = 10.0, max_queue: int = 8) -> None:
         self._timeout_s = float(timeout_s)
         self._lock = threading.Lock()
         self._jobs: queue.Queue[
             tuple[np.ndarray, OcrPreprocessSpec, concurrent.futures.Future[OcrResult]]
             | None
-        ] = queue.Queue()
+        ] = queue.Queue(maxsize=max(1, int(max_queue)))
         self._thread: threading.Thread | None = None
 
     def _ensure_worker(self) -> None:
@@ -141,26 +162,94 @@ class WindowsOcrEngine:
                 if item is None:
                     break
                 img, opts, fut = item
-                if fut.done():
+                if fut.done() or fut.cancelled():
                     continue
                 try:
                     res = loop.run_until_complete(
-                        self._recognize_async(img, opts, engines)
-                    )
-                    fut.set_result(res)
-                except Exception as exc:
-                    logger.debug(f"windows_ocr: 認識失敗: {exc}")
-                    fut.set_result(
-                        OcrResult(
-                            text="",
-                            lines=(),
-                            engine="unavailable",
-                            available=False,
-                            error=f"Windows OCR 実行に失敗しました: {exc}",
+                        asyncio.wait_for(
+                            self._recognize_async(img, opts, engines),
+                            timeout=self._timeout_s,
                         )
                     )
+                    if not fut.done():
+                        try:
+                            fut.set_result(res)
+                        except concurrent.futures.InvalidStateError:
+                            pass
+                except Exception as exc:
+                    logger.debug(f"windows_ocr: 認識失敗: {exc}")
+                    if not fut.done():
+                        try:
+                            fut.set_result(
+                                OcrResult(
+                                    text="",
+                                    lines=(),
+                                    engine="unavailable",
+                                    available=False,
+                                    error=f"Windows OCR 実行に失敗しました: {exc}",
+                                )
+                            )
+                        except concurrent.futures.InvalidStateError:
+                            pass
         finally:
             loop.close()
+
+    async def _run_winrt_once(
+        self,
+        bgr_image: np.ndarray,
+        opts: OcrPreprocessSpec,
+        engine: Any,
+        *,
+        SoftwareBitmap: Any,
+        BitmapPixelFormat: Any,
+        BitmapAlphaMode: Any,
+        DataWriter: Any,
+    ) -> OcrResult:
+        prep = preprocess_for_ocr(
+            bgr_image,
+            scale=opts.scale,
+            pad=opts.pad,
+            binarize=opts.binarize,
+            invert=opts.invert,
+        )
+        if prep.size == 0:
+            return OcrResult(text="", lines=(), engine=self.name, available=True)
+        bgra = cv2.cvtColor(prep, cv2.COLOR_BGR2BGRA)
+        h, w = bgra.shape[:2]
+        writer = DataWriter()
+        bitmap = None
+        try:
+            writer.write_bytes(bgra.tobytes())
+            bitmap = SoftwareBitmap(
+                BitmapPixelFormat.BGRA8, w, h, BitmapAlphaMode.IGNORE
+            )
+            bitmap.copy_from_buffer(writer.detach_buffer())
+            result = await engine.recognize_async(bitmap)
+        finally:
+            if bitmap is not None and hasattr(bitmap, "close"):
+                try:
+                    bitmap.close()
+                except Exception:
+                    pass
+            if hasattr(writer, "close"):
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+        lines_list = [
+            normalize_ocr_text(str(ln.text), strip_spaces=opts.strip_spaces)
+            for ln in getattr(result, "lines", ())
+        ]
+        joined = normalize_ocr_text(
+            str(getattr(result, "text", "") or ""),
+            strip_spaces=opts.strip_spaces,
+        )
+        return OcrResult(
+            text=joined,
+            lines=tuple(ln for ln in lines_list if ln),
+            engine=self.name,
+            available=True,
+        )
 
     async def _recognize_async(
         self,
@@ -210,36 +299,32 @@ class WindowsOcrEngine:
                 )
             engines[lang_tag] = engine
 
-        prep = preprocess_for_ocr(
+        first = await self._run_winrt_once(
             bgr_image,
-            scale=opts.scale,
-            pad=opts.pad,
-            binarize=opts.binarize,
-            invert=opts.invert,
+            opts,
+            engine,
+            SoftwareBitmap=SoftwareBitmap,
+            BitmapPixelFormat=BitmapPixelFormat,
+            BitmapAlphaMode=BitmapAlphaMode,
+            DataWriter=DataWriter,
         )
-        if prep.size == 0:
-            return OcrResult(text="", lines=(), engine=self.name, available=True)
-        bgra = cv2.cvtColor(prep, cv2.COLOR_BGR2BGRA)
-        h, w = bgra.shape[:2]
-        writer = DataWriter()
-        writer.write_bytes(bgra.tobytes())
-        bitmap = SoftwareBitmap(BitmapPixelFormat.BGRA8, w, h, BitmapAlphaMode.IGNORE)
-        bitmap.copy_from_buffer(writer.detach_buffer())
-        result = await engine.recognize_async(bitmap)
-        lines_list = [
-            normalize_ocr_text(str(ln.text), strip_spaces=opts.strip_spaces)
-            for ln in getattr(result, "lines", ())
-        ]
-        joined = normalize_ocr_text(
-            str(getattr(result, "text", "") or ""),
-            strip_spaces=opts.strip_spaces,
-        )
-        return OcrResult(
-            text=joined,
-            lines=tuple(ln for ln in lines_list if ln),
-            engine=self.name,
-            available=True,
-        )
+        # 空文字かつ非二値化時のみ binarize / binarize_inv で極性フォールバックする
+        if first.text or not opts.fallback_polarity or opts.binarize:
+            return first
+        for inv in (False, True):
+            alt_opts = replace(opts, binarize=True, invert=inv)
+            alt = await self._run_winrt_once(
+                bgr_image,
+                alt_opts,
+                engine,
+                SoftwareBitmap=SoftwareBitmap,
+                BitmapPixelFormat=BitmapPixelFormat,
+                BitmapAlphaMode=BitmapAlphaMode,
+                DataWriter=DataWriter,
+            )
+            if alt.text:
+                return alt
+        return first
 
     def recognize(
         self,
@@ -259,10 +344,19 @@ class WindowsOcrEngine:
             return OcrResult(text="", lines=(), engine=self.name, available=True)
         self._ensure_worker()
         fut: concurrent.futures.Future[OcrResult] = concurrent.futures.Future()
-        self._jobs.put((bgr_image.copy(), eff_opts, fut))
+        try:
+            self._jobs.put_nowait((bgr_image.copy(), eff_opts, fut))
+        except queue.Full:
+            return OcrResult(
+                text="",
+                engine=self.name,
+                available=False,
+                error="Windows OCR キューが満杯です",
+            )
         try:
             return fut.result(timeout=self._timeout_s)
         except concurrent.futures.TimeoutError:
+            fut.cancel()
             return OcrResult(
                 text="",
                 engine=self.name,
@@ -297,6 +391,7 @@ class UnavailableOcrEngine:
 _OCR_REGISTRY: dict[str, OcrEngine] = {}
 _DEFAULT_ENGINE_NAME: str = "windows_ocr"
 _WINDOWS_SINGLETON: WindowsOcrEngine | None = None
+_SINGLETON_LOCK = threading.Lock()
 
 
 def register_ocr_engine(name: str, engine: OcrEngine, *, default: bool = False) -> None:
@@ -316,7 +411,8 @@ def get_ocr_engine(name: str | None = None) -> OcrEngine:
     if found is not None:
         return found
     if key == "windows_ocr":
-        if _WINDOWS_SINGLETON is None:
-            _WINDOWS_SINGLETON = WindowsOcrEngine()
-        return _WINDOWS_SINGLETON
+        with _SINGLETON_LOCK:
+            if _WINDOWS_SINGLETON is None:
+                _WINDOWS_SINGLETON = WindowsOcrEngine()
+            return _WINDOWS_SINGLETON
     return UnavailableOcrEngine(f"未知の OCR エンジンです: {key}")

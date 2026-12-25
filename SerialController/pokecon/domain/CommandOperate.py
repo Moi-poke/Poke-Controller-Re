@@ -72,9 +72,14 @@ class OperateMixin:
     # press button at duration times(s)
     def press(self, buttons: Any, duration: float = 0.1, wait: float = 0.1) -> None:
         self._gate()
-        self.keys.input(buttons)
-        self.wait(duration)
-        self.keys.inputEnd(buttons)
+        depth = int(getattr(self, "_in_press_hold", 0))
+        self._in_press_hold = depth + 1
+        try:
+            self.keys.input(buttons)
+            self.wait(duration)
+            self.keys.inputEnd(buttons)
+        finally:
+            self._in_press_hold = max(0, int(getattr(self, "_in_press_hold", 1)) - 1)
         self.wait(wait)
         self.checkIfAlive()
 
@@ -128,9 +133,14 @@ class OperateMixin:
             )
             duration = interval
         start = time.perf_counter()
-        self.keys.input(buttons)
-        self.wait(duration)
-        self.keys.inputEnd(buttons)
+        depth = int(getattr(self, "_in_press_hold", 0))
+        self._in_press_hold = depth + 1
+        try:
+            self.keys.input(buttons)
+            self.wait(duration)
+            self.keys.inputEnd(buttons)
+        finally:
+            self._in_press_hold = max(0, int(getattr(self, "_in_press_hold", 1)) - 1)
         self.wait(max(0.0, interval - (time.perf_counter() - start)))
         self.checkIfAlive()
 
@@ -319,8 +329,8 @@ class OperateMixin:
             logger.info("Exit from command successfully")
             raise StopThread("exit successfully")
         watch_poll = getattr(self, "_watch_poll", None)
-        if callable(watch_poll):
-            # 協調 watch: 同一コマンドスレッド上でのみ評価・回復する（非同期競合防止）。
+        if callable(watch_poll) and int(getattr(self, "_in_press_hold", 0)) <= 0:
+            # 協調 watch: 同一コマンドスレッド上でのみ評価・回復する（押下保持中の再入・姿勢破壊を防止）。
             watch_poll()
         return True
 
