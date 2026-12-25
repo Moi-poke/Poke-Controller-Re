@@ -283,6 +283,18 @@ class RunStore:
                     except (OSError, json.JSONDecodeError):
                         pass
             out["tables"] = tables
+        if "frames" in wanted:
+            fdir = rdir / "frames"
+            out["run_dir"] = str(rdir)
+            out["frames"] = (
+                [
+                    f"frames/{p.name}"
+                    for p in sorted(fdir.iterdir())
+                    if p.is_file() and not p.is_symlink()
+                ]
+                if fdir.is_dir()
+                else []
+            )
         return out
 
     def purge_old_runs(self, *, exclude_run_id: str | None = None) -> int:

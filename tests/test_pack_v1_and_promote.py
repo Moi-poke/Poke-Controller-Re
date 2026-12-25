@@ -237,3 +237,77 @@ def test_promote_pack_and_isolated_loader(tmp_path: Path) -> None:
             entry_source=str(outside),
         )
     assert not (app / "Packs" / "evil-task").exists()
+
+
+def test_task_pack_imports_lib_from_required_core_pack(tmp_path: Path) -> None:
+    from pokecon.app.python_command_base import PythonCommand
+
+    app = tmp_path / "app"
+    core_dir = app / "Packs" / "demo-core"
+    (core_dir / "lib" / "demo_core").mkdir(parents=True)
+    (core_dir / "lib" / "demo_core" / "__init__.py").write_text("", encoding="utf-8")
+    (core_dir / "lib" / "demo_core" / "helper.py").write_text(
+        "def tag() -> str:\n    return 'from_core'\n", encoding="utf-8"
+    )
+    (core_dir / "SKILL.md").write_text("# core\n", encoding="utf-8")
+    (core_dir / "pokecon.json").write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "name": "demo-core",
+                "version": "0.1.0",
+                "author": "test",
+                "description": "core",
+                "minAppVersion": "0.1.0",
+                "kind": "core",
+                "templates": [],
+                "skill": "SKILL.md",
+                "lib": [
+                    "lib/demo_core/__init__.py",
+                    "lib/demo_core/helper.py",
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    task_dir = app / "Packs" / "demo-subtask"
+    (task_dir / "Commands" / "PythonCommands" / "demo_subtask").mkdir(parents=True)
+    (
+        task_dir / "Commands" / "PythonCommands" / "demo_subtask" / "SubCmd.py"
+    ).write_text(
+        "from demo_core.helper import tag\n"
+        "from pokecon.app.python_command_base import PythonCommand\n"
+        "class SubCmd(PythonCommand):\n"
+        "    NAME = 'SubCmd'\n"
+        "    TAG = tag()\n"
+        "    def do(self) -> None:\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    (task_dir / "SKILL.md").write_text("# subtask\n", encoding="utf-8")
+    (task_dir / "pokecon.json").write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "name": "demo-subtask",
+                "version": "0.1.0",
+                "author": "test",
+                "description": "subtask",
+                "minAppVersion": "0.1.0",
+                "kind": "task",
+                "requires": ["demo-core>=0.1.0"],
+                "entry": "demo_subtask/SubCmd.py",
+                "templates": [],
+                "skill": "SKILL.md",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = pack_promote.load_pack_command_classes(app, PythonCommand)
+    matched = [c for c in loaded if getattr(c, "NAME", "") == "SubCmd"]
+    assert matched
+    assert getattr(matched[0], "TAG", "") == "from_core"
+    assert getattr(matched[0], "_pokecon_pack_name", "") == "demo-subtask"
+    assert getattr(matched[0], "_pokecon_pack_requires", ()) == ("demo-core>=0.1.0",)

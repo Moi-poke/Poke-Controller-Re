@@ -10,7 +10,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: レポート取得 API の既定セクション。
-VALID_REPORT_SECTIONS: tuple[str, ...] = ("summary", "records", "tables", "flags")
+VALID_REPORT_SECTIONS: tuple[str, ...] = (
+    "summary",
+    "records",
+    "tables",
+    "flags",
+    "frames",
+)
 
 #: run_id / table_name 許可パターン（Windows トラバーサル・ADS・予約名防止）。
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")

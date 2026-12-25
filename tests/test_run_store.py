@@ -37,10 +37,12 @@ def test_run_store_explicit_resume_and_frame_cap(tmp_path: Path) -> None:
     )
     assert ctx3.state.restore() == {"hatched": 5}
 
-    rep = store.read_report(ctx1.run_id, sections=("summary", "records"))
+    rep = store.read_report(ctx1.run_id, sections=("summary", "records", "frames"))
     assert rep is not None
     assert rep["summary"]["status"] == "ok"
     assert len(rep["records"]) == 1
+    assert rep["frames"] == ["frames/001_f1.jpg", "frames/002_f2.jpg"]
+    assert Path(rep["run_dir"]).is_dir()
 
 
 def test_run_store_gc_protects_flagged_runs(tmp_path: Path) -> None:

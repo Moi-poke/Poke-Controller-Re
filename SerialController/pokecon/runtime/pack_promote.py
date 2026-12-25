@@ -275,36 +275,46 @@ def load_pack_command_classes(
             )
             continue
         slug = pack_manifest.pack_slug(pdir.name)
-        lib_dir = pdir / "lib"
-        added_lib = False
-        if lib_dir.is_dir() and str(lib_dir) not in sys.path:
-            # 名前空間付き lib/<pack_slug>/ 前提。末尾追加で既存モジュールを覆わない。
-            sys.path.append(str(lib_dir))
-            added_lib = True
-        try:
-            rel = PurePosixPath(entry_file.relative_to(cmd_root.resolve()).as_posix())
-            mod_name = f"pokecon_pack_{slug}_" + "_".join(rel.with_suffix("").parts)
+        # 自パックと requires 依存パックの名前空間付き lib/ を sys.path に登録（遅延 import 対応）
+        lib_dirs: list[Path] = []
+        own_lib = pdir / "lib"
+        if own_lib.is_dir() and not own_lib.is_symlink():
+            lib_dirs.append(own_lib.resolve())
+        for req in manifest.requires:
+            req_name = str(req).strip().split(">=", 1)[0].split("==", 1)[0].strip()
+            if not req_name:
+                continue
             try:
-                mod = _load_single_module(mod_name, entry_file)
-                if mod is not None:
-                    for _cname, obj in inspect.getmembers(mod, inspect.isclass):
-                        if (
-                            issubclass(obj, base_class)
-                            and obj is not base_class
-                            and obj.__module__ == mod.__name__
-                            and getattr(obj, "NAME", None)
-                        ):
-                            found.append(obj)
-            except (Exception, SystemExit):
-                logger.error(
-                    f"パックコマンドの読込に失敗しました: {entry_file}\n{traceback.format_exc()}"
-                )
-        finally:
-            if added_lib:
-                try:
-                    sys.path.remove(str(lib_dir))
-                except ValueError:
-                    pass
+                safe_req = sanitize_pack_name(req_name, allow_empty_as_draft=False)
+            except ValueError:
+                continue
+            dep_lib = packs_base / safe_req / "lib"
+            if dep_lib.is_dir() and not dep_lib.is_symlink():
+                lib_dirs.append(dep_lib.resolve())
+        for lib_path in lib_dirs:
+            lib_str = str(lib_path)
+            if lib_str not in sys.path:
+                # 名前空間付き lib/<pack_slug>/ 前提。末尾追加で既存モジュールを覆わない。
+                sys.path.append(lib_str)
+        rel = PurePosixPath(entry_file.relative_to(cmd_root.resolve()).as_posix())
+        mod_name = f"pokecon_pack_{slug}_" + "_".join(rel.with_suffix("").parts)
+        try:
+            mod = _load_single_module(mod_name, entry_file)
+            if mod is not None:
+                for _cname, obj in inspect.getmembers(mod, inspect.isclass):
+                    if (
+                        issubclass(obj, base_class)
+                        and obj is not base_class
+                        and obj.__module__ == mod.__name__
+                        and getattr(obj, "NAME", None)
+                    ):
+                        setattr(obj, "_pokecon_pack_name", pdir.name)
+                        setattr(obj, "_pokecon_pack_requires", tuple(manifest.requires))
+                        found.append(obj)
+        except (Exception, SystemExit):
+            logger.error(
+                f"パックコマンドの読込に失敗しました: {entry_file}\n{traceback.format_exc()}"
+            )
     return found
 
 

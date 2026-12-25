@@ -490,3 +490,17 @@ def test_pokecon_ctl_run_and_control_commands(tmp_path: Path) -> None:
         assert diff2_out.is_file()
     finally:
         server_di.stop()
+
+
+def test_pokecon_ctl_wait_accepts_timeout_s_alias() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pokecon_ctl_mod", str(CTL))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    parser = mod._build_parser()
+    ns = parser.parse_args(["wait", "--job-id", "j1", "--timeout-s", "12.5"])
+    assert ns.wait_timeout == 12.5
+    ns2 = parser.parse_args(["wait", "--job-id", "j1", "--wait-timeout", "7.0"])
+    assert ns2.wait_timeout == 7.0

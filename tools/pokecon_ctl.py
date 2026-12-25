@@ -390,6 +390,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     wait_p.add_argument(
         "--wait-timeout",
+        "--timeout-s",
+        dest="wait_timeout",
         type=float,
         default=25.0,
         help="待機上限秒（0〜30、既定: 25）",
@@ -408,7 +410,7 @@ def _build_parser() -> argparse.ArgumentParser:
     rep_p.add_argument(
         "--sections",
         default=None,
-        help="カンマ区切りセクション（summary,records,tables,flags）",
+        help="カンマ区切りセクション（summary,records,tables,flags,frames）",
     )
     rep_p.add_argument("--table", default=None, help="テーブル名フィルタ")
     rep_p.add_argument("--limit", type=int, default=20, help="一覧上限件数")
