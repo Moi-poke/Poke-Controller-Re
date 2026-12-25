@@ -551,6 +551,68 @@ class ControlClient:
         qs = urllib.parse.urlencode(params)
         return dict(self._request_json("GET", f"/v1/reports?{qs}"))
 
+    def describe(
+        self,
+        *,
+        pack: str | None = None,
+        regions: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if pack:
+            params["pack"] = str(pack)
+        if regions:
+            params["regions"] = str(regions)
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return dict(self._request_json("GET", f"/v1/describe{qs}"))
+
+    def add_template(
+        self,
+        name: str,
+        *,
+        pack: str | None = None,
+        crop: tuple[int, int, int, int] | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": str(name)}
+        if pack:
+            payload["pack"] = str(pack)
+        if crop is not None:
+            payload["crop"] = list(crop)
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST", "/v1/templates", payload=payload, timeout=effective
+            )
+        )
+
+    def add_region(
+        self,
+        name: str,
+        rect: tuple[int, int, int, int],
+        *,
+        pack: str | None = None,
+        ocr: bool = False,
+        ocr_opts: dict[str, Any] | None = None,
+        note: str = "",
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": str(name),
+            "rect": list(rect),
+            "ocr": bool(ocr),
+            "note": str(note),
+        }
+        if pack:
+            payload["pack"] = str(pack)
+        if ocr_opts is not None:
+            payload["ocr_opts"] = dict(ocr_opts)
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST", "/v1/regions", payload=payload, timeout=effective
+            )
+        )
+
     def control_command(
         self, action: str, *, timeout_s: float | None = None
     ) -> dict[str, Any]:

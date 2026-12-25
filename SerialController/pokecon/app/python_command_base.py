@@ -973,6 +973,33 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
         self.setTemplateDir(None)
         self.Discord = Discord_Notify(camera=self.camera)
 
+    def _ensure_screen_handle(self) -> Any:
+        ctx = self._ensure_run_context()
+        screen = getattr(ctx, "_screen_handle", None)
+        if screen is None:
+            from pokecon.paths import BASE_DIR
+            from pokecon.runtime.command_context import ScreenHandle
+
+            def _read_cam() -> Any | None:
+                cam = getattr(self, "camera", None)
+                if cam is None:
+                    return None
+                return cam.readFrame()
+
+            screen = ScreenHandle(
+                ctx.run_id,
+                store=ctx.store,
+                frame_getter=_read_cam,
+                app_dir=BASE_DIR,
+            )
+            ctx._screen_handle = screen
+        return screen
+
+    @property
+    def screen(self) -> Any:
+        """観測・OCR・待機・証拠保存（find / ocr / describe / wait_until / keep / scan_grid）への窓口。"""
+        return self._ensure_screen_handle()
+
     def discord_image(
         self,
         content: str = "",

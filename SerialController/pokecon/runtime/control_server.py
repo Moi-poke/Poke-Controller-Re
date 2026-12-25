@@ -46,6 +46,7 @@ from pokecon.domain.control_protocol import (
     InputActionsRequest,
     normalize_profile_key,
     parse_control_payload,
+    parse_describe_query,
     parse_frame_query,
     parse_input_actions_payload,
     parse_input_hold_payload,
@@ -53,8 +54,10 @@ from pokecon.domain.control_protocol import (
     parse_input_posture_payload,
     parse_input_trajectory_payload,
     parse_logs_query,
+    parse_region_add_payload,
     parse_reports_query,
     parse_run_payload,
+    parse_template_add_payload,
     parse_wait_query,
     verify_bearer_token,
 )
@@ -339,6 +342,29 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                         )
                     )
                 self._send_json(200, {"ok": True, "data": rep_data})
+            elif route == "/v1/describe":
+                pack, regions = parse_describe_query(params)
+                desc_fn = getattr(owner._provider, "describe", None)
+                if callable(desc_fn):
+                    desc_data = dict(desc_fn(pack=pack, regions=regions))
+                else:
+                    from pokecon.runtime.scene_evaluator import describe_frame
+
+                    fr, fts, _fseq = read_frame_with_seq(owner._provider, copy=True)
+                    if fr is None:
+                        raise ControlOperationError(
+                            "no_frame",
+                            "最新フレームを取得できません（カメラ未接続または停止中）",
+                            status=404,
+                        )
+                    desc_data = describe_frame(
+                        fr,
+                        frame_ts=fts,
+                        app_dir=owner._base_dir,
+                        pack=pack,
+                        include_regions=regions,
+                    )
+                self._send_json(200, {"ok": True, "data": desc_data})
             elif route == "/v1/frame":
                 self._handle_frame(params)
             else:
@@ -368,6 +394,8 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             "/v1/input/trajectory",
             "/v1/input/neutral",
             "/v1/logs/write",
+            "/v1/templates",
+            "/v1/regions",
         )
         if route != "/v1/vision/eval" and route not in write_routes:
             self._send_error_json(
@@ -550,6 +578,67 @@ def _dispatch_write_route(
         message = str(payload.get("message", ""))
         level = str(payload.get("level", "info")).strip().lower() or "info"
         return dict(write_fn(message, level=level, source=AI_CONTROL_SOURCE)), None
+    if route == "/v1/templates":
+        t_pack, t_name, t_crop = parse_template_add_payload(payload)
+        add_tpl = getattr(wp, "add_template", None)
+        if callable(add_tpl):
+            return dict(add_tpl(pack=t_pack, name=t_name, crop=t_crop)), None
+        if reader is None:
+            raise ControlOperationError(
+                "not_supported", "テンプレート保存に対応していません", status=501
+            )
+        from pokecon.runtime.scene_evaluator import save_template
+
+        fr, _fts, _fseq = read_frame_with_seq(reader, copy=True)
+        if fr is None:
+            raise ControlOperationError(
+                "no_frame",
+                "最新フレームを取得できません（カメラ未接続または停止中）",
+                status=404,
+            )
+        return (
+            save_template(
+                reader.get_app_dir(), pack=t_pack, name=t_name, frame=fr, crop=t_crop
+            ),
+            None,
+        )
+    if route == "/v1/regions":
+        r_args = parse_region_add_payload(payload)
+        add_reg = getattr(wp, "add_region", None)
+        if callable(add_reg):
+            return dict(add_reg(**r_args)), None
+        if reader is None:
+            raise ControlOperationError(
+                "not_supported", "領域保存に対応していません", status=501
+            )
+        from pokecon.domain.scene_spec import OcrPreprocessSpec
+        from pokecon.runtime.scene_evaluator import save_region
+
+        raw_opts = r_args.get("ocr_opts")
+        parsed_opts = (
+            OcrPreprocessSpec(
+                scale=float(raw_opts.get("scale", 2.0)),
+                pad=max(0, int(raw_opts.get("pad", 16))),
+                binarize=bool(raw_opts.get("binarize", False)),
+                invert=bool(raw_opts.get("invert", False)),
+                strip_spaces=bool(raw_opts.get("strip_spaces", True)),
+                lang=str(raw_opts.get("lang", "ja") or "ja").strip(),
+            )
+            if isinstance(raw_opts, dict)
+            else None
+        )
+        return (
+            save_region(
+                reader.get_app_dir(),
+                pack=r_args["pack"],
+                name=r_args["name"],
+                rect=r_args["rect"],
+                ocr=r_args["ocr"],
+                ocr_opts=parsed_opts,
+                note=r_args["note"],
+            ),
+            None,
+        )
     req_n = parse_input_neutral_payload(payload)
     return wp.input_neutral(req_n), req_n.return_frame
 

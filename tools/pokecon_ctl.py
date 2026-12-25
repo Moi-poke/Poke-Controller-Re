@@ -413,6 +413,42 @@ def _build_parser() -> argparse.ArgumentParser:
     rep_p.add_argument("--table", default=None, help="テーブル名フィルタ")
     rep_p.add_argument("--limit", type=int, default=20, help="一覧上限件数")
 
+    desc_p = sub.add_parser(
+        "describe",
+        parents=[common],
+        help="最新フレームを scenes/regions/Windows OCR で構造化テキスト要約する",
+    )
+    desc_p.add_argument(
+        "--pack", default=None, help="優先参照パック（省略時は _draft）"
+    )
+    desc_p.add_argument(
+        "--regions", default=None, help="追加で OCR 抽出する領域名（カンマ区切り）"
+    )
+
+    tpl_add_p = sub.add_parser(
+        "template-add",
+        parents=[common],
+        help="最新フレーム（または crop）を Packs/<pack or _draft>/Template/ へ登録する",
+    )
+    tpl_add_p.add_argument("name", help="テンプレート名")
+    tpl_add_p.add_argument("--pack", default=None, help="保存先パック名")
+    tpl_add_p.add_argument(
+        "--crop", nargs=4, type=int, default=None, metavar=("X1", "Y1", "X2", "Y2")
+    )
+
+    reg_add_p = sub.add_parser(
+        "region-add",
+        parents=[common],
+        help="領域定義（1280x720 基準 rect）を Packs/<pack or _draft>/regions.yaml へ登録する",
+    )
+    reg_add_p.add_argument("name", help="領域名")
+    reg_add_p.add_argument(
+        "--rect", nargs=4, type=int, required=True, metavar=("X1", "Y1", "X2", "Y2")
+    )
+    reg_add_p.add_argument("--pack", default=None, help="保存先パック名")
+    reg_add_p.add_argument("--ocr", action="store_true", help="describe 時に OCR する")
+    reg_add_p.add_argument("--note", default="", help="メモ")
+
     ctrl_p = sub.add_parser(
         "control",
         parents=[common],
@@ -642,29 +678,53 @@ def _build_actions_from_args(args: argparse.Namespace) -> list[dict[str, Any]]:
     return [step]
 
 
-def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace) -> Any:
-    if args.command == "health":
-        return client.health()
-    if args.command == "state":
-        return client.state()
-    if args.command == "commands":
-        return client.commands(tag=args.tag, query=args.q)
-    if args.command == "logs":
-        return client.logs(tab=args.tab, since=args.since, limit=args.limit)
-    if args.command == "wait":
-        return client.wait(
+def _dispatch_read_meta(
+    client: ControlClient, args: argparse.Namespace
+) -> tuple[bool, Any]:
+    """読み取り・資産登録系の単純ディスパッチ（_dispatch の複雑度を抑えるため分離）。"""
+    cmd = args.command
+    if cmd == "health":
+        return True, client.health()
+    if cmd == "state":
+        return True, client.state()
+    if cmd == "commands":
+        return True, client.commands(tag=args.tag, query=args.q)
+    if cmd == "logs":
+        return True, client.logs(tab=args.tab, since=args.since, limit=args.limit)
+    if cmd == "wait":
+        return True, client.wait(
             job_id=args.job_id,
             cursor=args.cursor,
             on=args.on,
             timeout_s=args.wait_timeout,
         )
-    if args.command == "report":
-        return client.report(
+    if cmd == "report":
+        return True, client.report(
             run_id=args.run_id,
             sections=args.sections,
             table=args.table,
             limit=args.limit,
         )
+    if cmd == "describe":
+        return True, client.describe(pack=args.pack, regions=args.regions)
+    if cmd == "template-add":
+        crop_t = tuple(args.crop) if args.crop is not None else None
+        return True, client.add_template(args.name, pack=args.pack, crop=crop_t)
+    if cmd == "region-add":
+        return True, client.add_region(
+            args.name,
+            tuple(args.rect),
+            pack=args.pack,
+            ocr=bool(args.ocr),
+            note=args.note,
+        )
+    return False, None
+
+
+def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace) -> Any:
+    handled, meta_res = _dispatch_read_meta(client, args)
+    if handled:
+        return meta_res
     if args.command == "frame":
         crop_tuple = tuple(args.crop) if args.crop is not None else None
         raw, hdrs = client.frame(

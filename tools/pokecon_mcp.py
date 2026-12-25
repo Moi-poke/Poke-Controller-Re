@@ -7,9 +7,9 @@
 1 手ごとの Python 起動・TCP ハンドシェイクを排除し、低遅延なリアルタイム操作を可能にする。
 
 使い方:
-    uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（12 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・制御・ログ書込・中立解放（16 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（20 本、Level 1 を自動包含）
+    uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（13 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・制御・資産登録・ログ書込・中立解放（19 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（23 本、Level 1 を自動包含）
 """
 
 from __future__ import annotations
@@ -192,6 +192,25 @@ def _read_tools() -> list[dict[str, Any]]:
                         "minimum": 1,
                         "maximum": 200,
                         "default": 20,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_describe",
+            "description": "[read] 最新フレームを scenes.yaml / regions.yaml / Windows OCR で構造化テキスト要約する（画像ゼロ）。解決順: 明示 pack → 所属パック → requires → _draft。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "pack": {
+                        "type": "string",
+                        "description": "優先参照するパック名（省略時は _draft）",
+                    },
+                    "regions": {
+                        "type": "string",
+                        "description": "追加で OCR 抽出する領域名（カンマ区切り）",
                     },
                 },
                 "additionalProperties": False,
@@ -450,6 +469,68 @@ def _write_tools() -> list[dict[str, Any]]:
                     "timeout_s": _TIMEOUT_S_PROP,
                 },
                 "required": ["target", "max_seconds", "allow_input"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_template_add",
+            "description": "[write] 最新フレーム（または crop）を Packs/<pack or _draft>/Template/<pack or _draft>/<name>.png へ登録する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "pack": {
+                        "type": "string",
+                        "description": "保存先パック名（省略時は _draft）",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "テンプレート名（英数字・_・-）",
+                    },
+                    "crop": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "[x1, y1, x2, y2]",
+                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_region_add",
+            "description": "[write] 名前付き領域（1280x720 基準 rect と任意 OCR 前処理）を Packs/<pack or _draft>/regions.yaml へ登録する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "pack": {
+                        "type": "string",
+                        "description": "保存先パック名（省略時は _draft）",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "領域名（英数字・_・-）",
+                    },
+                    "rect": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "1280x720 基準の [x1, y1, x2, y2]",
+                    },
+                    "ocr": {"type": "boolean", "default": False},
+                    "ocr_opts": {
+                        "type": "object",
+                        "description": "{scale, pad, binarize, invert, strip_spaces, lang}",
+                    },
+                    "note": {"type": "string"},
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["name", "rect"],
                 "additionalProperties": False,
             },
         },
@@ -733,6 +814,7 @@ class PokeConMcpServer:
             "pokecon_request_status",
             "pokecon_wait",
             "pokecon_report",
+            "pokecon_describe",
             "pokecon_frame",
             "pokecon_vision_template",
             "pokecon_vision_template_multi",
@@ -742,6 +824,8 @@ class PokeConMcpServer:
         write_names = {
             "pokecon_input_neutral",
             "pokecon_log_write",
+            "pokecon_template_add",
+            "pokecon_region_add",
             "pokecon_run_command",
             "pokecon_control_command",
         }
@@ -852,9 +936,9 @@ class PokeConMcpServer:
             "isError": True,
         }
 
-    def _invoke_tool(
+    def _invoke_read_simple(
         self, client: ControlClient, name: str, args: dict[str, Any]
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | None:
         if name == "pokecon_state":
             return {"content": [_text_block(client.state())], "isError": False}
         if name == "pokecon_commands":
@@ -869,8 +953,10 @@ class PokeConMcpServer:
             return {"content": [_text_block(data_l)], "isError": False}
         if name == "pokecon_request_status":
             req_id_arg = str(args["id"]).strip() if args.get("id") else None
-            data_req = client.requests(request_id=req_id_arg)
-            return {"content": [_text_block(data_req)], "isError": False}
+            return {
+                "content": [_text_block(client.requests(request_id=req_id_arg))],
+                "isError": False,
+            }
         if name == "pokecon_wait":
             data_w = client.wait(
                 job_id=str(args["job_id"]).strip() if args.get("job_id") else None,
@@ -889,6 +975,20 @@ class PokeConMcpServer:
                 limit=int(args.get("limit", 20)),
             )
             return {"content": [_text_block(data_rep)], "isError": False}
+        if name == "pokecon_describe":
+            data_desc = client.describe(
+                pack=str(args["pack"]).strip() if args.get("pack") else None,
+                regions=str(args["regions"]).strip() if args.get("regions") else None,
+            )
+            return {"content": [_text_block(data_desc)], "isError": False}
+        return None
+
+    def _invoke_tool(
+        self, client: ControlClient, name: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        simple = self._invoke_read_simple(client, name, args)
+        if simple is not None:
+            return simple
         if name == "pokecon_frame":
             fmt = str(args.get("format", "jpeg"))
             crop_raw = args.get("crop")
@@ -1078,6 +1178,40 @@ class PokeConMcpServer:
                 timeout_s=timeout_s,
             )
             return {"content": [_text_block(res_lw)], "isError": False}
+        if name == "pokecon_template_add":
+            crop_raw_t = args.get("crop")
+            crop_t = (
+                tuple(int(v) for v in crop_raw_t)
+                if isinstance(crop_raw_t, list) and len(crop_raw_t) == 4
+                else None
+            )
+            res_ta = client.add_template(
+                str(args["name"]),
+                pack=str(args["pack"]).strip() if args.get("pack") else None,
+                crop=crop_t,
+                timeout_s=timeout_s,
+            )
+            return {"content": [_text_block(res_ta)], "isError": False}
+        if name == "pokecon_region_add":
+            rect_raw_r = args["rect"]
+            rect_r = (
+                int(rect_raw_r[0]),
+                int(rect_raw_r[1]),
+                int(rect_raw_r[2]),
+                int(rect_raw_r[3]),
+            )
+            res_ra = client.add_region(
+                str(args["name"]),
+                rect_r,
+                pack=str(args["pack"]).strip() if args.get("pack") else None,
+                ocr=bool(args.get("ocr", False)),
+                ocr_opts=dict(args["ocr_opts"])
+                if isinstance(args.get("ocr_opts"), dict)
+                else None,
+                note=str(args.get("note", "") or ""),
+                timeout_s=timeout_s,
+            )
+            return {"content": [_text_block(res_ra)], "isError": False}
         if name == "pokecon_run_command":
             res_r = client.run_command(
                 str(args["target"]),

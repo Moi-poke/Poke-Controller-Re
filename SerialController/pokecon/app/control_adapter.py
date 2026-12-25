@@ -669,6 +669,99 @@ class AppControlAdapter:
             )
         return data
 
+    def describe(
+        self,
+        *,
+        pack: str | None = None,
+        regions: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """最新フレームに対する scenes/regions/OCR 構造化サマリを返す。"""
+        from pokecon.runtime.scene_evaluator import describe_frame
+
+        frame, frame_ts, _seq = self.get_latest_frame_with_seq(copy=True)
+        if frame is None:
+            raise ControlOperationError(
+                "no_frame",
+                "最新フレームを取得できません（カメラ未接続または停止中）",
+                status=404,
+            )
+        runner = getattr(self._app, "runner", None)
+        res = describe_frame(
+            frame,
+            frame_ts=frame_ts,
+            app_dir=self._base_dir,
+            pack=pack,
+            include_regions=regions,
+        )
+        res["runner_state"] = str(getattr(runner, "state", "idle"))
+        res["job_id"] = getattr(runner, "current_job_id", None)
+        return res
+
+    def add_template(
+        self,
+        *,
+        pack: str | None = None,
+        name: str,
+        crop: tuple[int, int, int, int] | None = None,
+    ) -> dict[str, Any]:
+        """最新フレーム（または crop）を Packs/<pack or _draft>/Template/ へ登録する。"""
+        from pokecon.runtime.scene_evaluator import save_template
+
+        frame, _ts, _seq = self.get_latest_frame_with_seq(copy=True)
+        if frame is None:
+            raise ControlOperationError(
+                "no_frame",
+                "最新フレームを取得できません（カメラ未接続または停止中）",
+                status=404,
+            )
+        try:
+            return save_template(
+                self._base_dir, pack=pack, name=name, frame=frame, crop=crop
+            )
+        except ValueError as exc:
+            raise ControlOperationError(
+                "invalid_request", str(exc), status=400
+            ) from None
+
+    def add_region(
+        self,
+        *,
+        pack: str | None = None,
+        name: str,
+        rect: tuple[int, int, int, int],
+        ocr: bool = False,
+        ocr_opts: dict[str, Any] | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Packs/<pack or _draft>/regions.yaml へ領域定義を登録する。"""
+        from pokecon.domain.scene_spec import OcrPreprocessSpec
+        from pokecon.runtime.scene_evaluator import save_region
+
+        parsed_opts: OcrPreprocessSpec | None = None
+        if ocr_opts is not None:
+            parsed_opts = OcrPreprocessSpec(
+                scale=float(ocr_opts.get("scale", 2.0)),
+                pad=max(0, int(ocr_opts.get("pad", 16))),
+                binarize=bool(ocr_opts.get("binarize", False)),
+                invert=bool(ocr_opts.get("invert", False)),
+                strip_spaces=bool(ocr_opts.get("strip_spaces", True)),
+                lang=str(ocr_opts.get("lang", "ja") or "ja").strip(),
+            )
+        try:
+            return save_region(
+                self._base_dir,
+                pack=pack,
+                name=name,
+                rect=rect,
+                ocr=ocr,
+                ocr_opts=parsed_opts,
+                note=note,
+            )
+        except ValueError as exc:
+            raise ControlOperationError(
+                "invalid_request", str(exc), status=400
+            ) from None
+
     def control_command(self, action: str) -> dict[str, Any]:
         if action == "stop":
             self.cancel_timers()

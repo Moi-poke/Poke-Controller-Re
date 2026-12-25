@@ -44,7 +44,7 @@ uv sync --frozen
 
 ### 1.3 MCP サーバ単体の動作チェック（本体未起動でも可）
 
-次のワンライナーで `initialize` と `tools/list` が返ることを確認する（既定 12 ツール、`--enable-write` 指定時 16 ツール、`--enable-direct-input` 指定時 20 ツールが返る）。
+次のワンライナーで `initialize` と `tools/list` が返ることを確認する（既定 13 ツール、`--enable-write` 指定時 19 ツール、`--enable-direct-input` 指定時 23 ツールが返る）。
 
 ```powershell
 $payload = @(
@@ -60,9 +60,9 @@ $payload | .\.venv\Scripts\python.exe .\tools\pokecon_mcp.py --enable-write
 
 利用中のクライアントに合わせて以下を設定する。
 
-- **Level 0 読み取り専用（既定）**: 引数なし（12 ツール公開：`wait` / `report` / `vision_*` 含む）。
-- **Level 1 実験ループ（推奨）**: `"--enable-write"` を含める（16 ツール公開：`run_command` / `control_command` / `log_write` / 安全解除用 `input_neutral` を追加）。
-- **Level 2 直接入力（偵察・分類 D）**: `"--enable-direct-input"` を含める（20 ツール公開：Level 1 を自動包含し、`input_actions` / `input_posture` / `hold` / `input_trajectory` を追加）。
+- **Level 0 読み取り専用（既定）**: 引数なし（13 ツール公開：`describe` / `wait` / `report` / `vision_*` 含む）。
+- **Level 1 実験ループ（推奨）**: `"--enable-write"` を含める（19 ツール公開：`run_command` / `control_command` / `template_add` / `region_add` / `log_write` / 安全解除用 `input_neutral` を追加）。
+- **Level 2 直接入力（偵察・分類 D）**: `"--enable-direct-input"` を含める（23 ツール公開：Level 1 を自動包含し、`input_actions` / `input_posture` / `hold` / `input_trajectory` を追加）。
 - **複数プロファイル運用時**: `"--profile", "switch1"` を追加する（1 台のみ起動している場合は省略可）。
 - **MCP 呼び出しトレース記録**: `"--log-file", "<LOG_PATH>"`（または環境変数 `POKECON_MCP_LOG`、`stderr` 指定可）でツール呼び出しごとの所要時間・エラー・`request_id` を JSONL 記録する。
 
@@ -181,7 +181,7 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 
 ### 公開ツール一覧
 
-#### Level 0: 読み取りツール（既定 12 本、`[read]`）
+#### Level 0: 読み取りツール（既定 13 本、`[read]`）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
@@ -192,18 +192,21 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_request_status` | 書き込み POST の完了状態を `request_id` で照会（`timeout` / `connection_error` 後の反映確認用） | `profile?`, `id?`（省略で直近一覧） |
 | `pokecon_wait` | ジョブ状態イベントを最大 30 秒待機（時間切れ時は `200 OK` + `timed_out=true` と次回 `cursor`） | `profile?`, `job_id?`, `cursor?`, `on?`, `timeout_s?` (`<=30`) |
 | `pokecon_report` | `runs/<run_id>/` の構造化レポートまたは一覧を取得 | `profile?`, `run_id?` (`latest` 可), `sections?`, `table?`, `limit?` |
+| `pokecon_describe` | `scenes.yaml` / `regions.yaml` / Windows 標準 OCR で最新画面をテキスト要約（画像ゼロ） | `profile?`, `pack?`, `regions?` |
 | `pokecon_frame` | 最新画面を MCP `image` ブロックで取得（メタに `camera_opened` / `blank`、差分時は `diff_*` を含む） | `profile?`, `format?` (`jpeg`/`png`), `max_width?` (`640`), `quality?` (`80`), `crop?` (`[x1,y1,x2,y2]`), `diff_crop?`, `diff_reset?`, `diff_mode?` (`auto`/`bbox`/`primary`/`tile`) |
 | `pokecon_vision_template` | `Template/` 画像照合スコア取得 | `profile?`, `template`, `threshold?`, `use_gray?`, `crop?` |
 | `pokecon_vision_template_multi` | `Template/` 複数画像の一括照合（個別スコア・一致一覧・最高スコア） | `profile?`, `templates`, `threshold?`, `use_gray?`, `crop?` |
 | `pokecon_vision_hsv` | HSV 色範囲の画素割合判定 | `profile?`, `lower` (`[h,s,v]`), `upper` (`[h,s,v]`), `ratio?`, `crop?` |
 | `pokecon_vision_gemini` | Gemini Decision 2（`gemini-decision-2`）による較正確率判定 | `profile?`, `mode?` (`yes_no`/`choice`/`score`), `question`, `threshold?`, `choices?`, `min_confidence?`, `legend?`, `resolution?` (`low`) |
 
-#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +4 本、`[write]`）
+#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +6 本、`[write]`）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
 | `pokecon_input_neutral` | 進行中の時間付き入力を即時中断し、`ai_control` の入力を即時中立・解放（安全解除のため Level 1 でも許可） | `all?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
 | `pokecon_log_write` | GUI ログエリア（`LogPane.sub_log_queue` → 結果欄＋時系列欄＋`CONTROL_LOG_RING`）へ進捗・メモを書き込む | `message`, `level?` (`info`/`result`/`warning`/`error`), `timeout_s?` |
+| `pokecon_template_add` | 最新フレーム（または `crop`）を `Packs/<pack or _draft>/Template/` へ登録 | `name`, `pack?`, `crop?`, `timeout_s?` |
+| `pokecon_region_add` | 名前付き領域（1280×720 基準 `rect` と任意 OCR 前処理）を `Packs/<pack or _draft>/regions.yaml` へ登録 | `name`, `rect`, `pack?`, `ocr?`, `ocr_opts?`, `note?`, `timeout_s?` |
 | `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行（応答に `job_id` と初期 `cursor` を返す） | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`), `resume_from?`, `timeout_s?` |
 | `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`), `timeout_s?` |
 

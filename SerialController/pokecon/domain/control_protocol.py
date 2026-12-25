@@ -376,6 +376,94 @@ def parse_reports_query(
     return run_id, sections, table_name, limit
 
 
+def parse_describe_query(
+    params: Mapping[str, list[str]],
+) -> tuple[str | None, tuple[str, ...]]:
+    """GET /v1/describe のクエリを検証し (pack, regions) を返す。"""
+    pack = params.get("pack", [""])[0].strip() or None
+    raw_regions = (params.get("regions", [""])[0] or "").strip()
+    regions = (
+        tuple(p.strip() for p in raw_regions.split(",") if p.strip())
+        if raw_regions
+        else ()
+    )
+    return pack, regions
+
+
+def parse_template_add_payload(
+    payload: Mapping[str, Any],
+) -> tuple[str | None, str, tuple[int, int, int, int] | None]:
+    """POST /v1/templates の本文を検証し (pack, name, crop) を返す。"""
+    raw_pack = payload.get("pack")
+    pack = str(raw_pack).strip() or None if raw_pack is not None else None
+    name = str(payload.get("name", "") or "").strip()
+    if not name:
+        raise ControlOperationError(
+            "invalid_request", "name（テンプレート名）は必須です", status=400
+        )
+    raw_crop = payload.get("crop")
+    crop: tuple[int, int, int, int] | None = None
+    if raw_crop is not None:
+        if not isinstance(raw_crop, list) or len(raw_crop) != 4:
+            raise ControlOperationError(
+                "invalid_request",
+                "crop は [x1, y1, x2, y2] で指定してください",
+                status=400,
+            )
+        try:
+            x1, y1, x2, y2 = (int(v) for v in raw_crop)
+        except (TypeError, ValueError) as exc:
+            raise ControlOperationError(
+                "invalid_request", "crop は 4 つの整数にしてください", status=400
+            ) from exc
+        if x1 < 0 or y1 < 0 or x2 <= x1 or y2 <= y1:
+            raise ControlOperationError(
+                "invalid_request",
+                "crop は 0 <= x1 < x2 かつ 0 <= y1 < y2 にしてください",
+                status=400,
+            )
+        crop = (x1, y1, x2, y2)
+    return pack, name, crop
+
+
+def parse_region_add_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """POST /v1/regions の本文を検証して辞書で返す。"""
+    raw_pack = payload.get("pack")
+    pack = str(raw_pack).strip() or None if raw_pack is not None else None
+    name = str(payload.get("name", "") or "").strip()
+    if not name:
+        raise ControlOperationError(
+            "invalid_request", "name（領域名）は必須です", status=400
+        )
+    raw_rect = payload.get("rect")
+    if not isinstance(raw_rect, list) or len(raw_rect) != 4:
+        raise ControlOperationError(
+            "invalid_request", "rect は [x1, y1, x2, y2] で必須です", status=400
+        )
+    try:
+        x1, y1, x2, y2 = (int(v) for v in raw_rect)
+    except (TypeError, ValueError) as exc:
+        raise ControlOperationError(
+            "invalid_request", "rect は 4 つの整数にしてください", status=400
+        ) from exc
+    if x1 < 0 or y1 < 0 or x2 <= x1 or y2 <= y1:
+        raise ControlOperationError(
+            "invalid_request",
+            "rect は 0 <= x1 < x2 かつ 0 <= y1 < y2 にしてください",
+            status=400,
+        )
+    return {
+        "pack": pack,
+        "name": name,
+        "rect": (x1, y1, x2, y2),
+        "ocr": bool(payload.get("ocr", False)),
+        "ocr_opts": payload.get("ocr_opts")
+        if isinstance(payload.get("ocr_opts"), dict)
+        else None,
+        "note": str(payload.get("note", "") or ""),
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ControlLogItem:
     """ControlLogRing 内の 1 行（単調増加 seq 付き）。"""

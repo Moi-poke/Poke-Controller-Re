@@ -229,13 +229,14 @@ def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5]
         assert resps[0]["result"]["serverInfo"]["name"] == "pokecon-ctl"
 
-        # 読み取り専用（Level 0）時は 12 ツールのみ公開
+        # 読み取り専用（Level 0）時は 13 ツールのみ公開
         tool_names = [t["name"] for t in resps[1]["result"]["tools"]]
-        assert len(tool_names) == 12
+        assert len(tool_names) == 13
         assert "pokecon_frame" in tool_names
         assert "pokecon_request_status" in tool_names
         assert "pokecon_wait" in tool_names
         assert "pokecon_report" in tool_names
+        assert "pokecon_describe" in tool_names
         assert "pokecon_vision_template_multi" in tool_names
         assert "pokecon_vision_gemini" in tool_names
         assert "pokecon_input_actions" not in tool_names
@@ -359,15 +360,17 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         )
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5, 6]
 
-        # --enable-direct-input 単体指定時は累積階層で 20 ツール公開（Level 1 も自動包含）
+        # --enable-direct-input 単体指定時は累積階層で 23 ツール公開（Level 1 も自動包含）
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 20
+        assert len(tool_names) == 23
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
         assert "pokecon_hold" in tool_names
         assert "pokecon_input_trajectory" in tool_names
         assert "pokecon_input_neutral" in tool_names
         assert "pokecon_log_write" in tool_names
+        assert "pokecon_template_add" in tool_names
+        assert "pokecon_region_add" in tool_names
         assert "pokecon_run_command" in tool_names
 
         # input_actions + return_frame -> MCP image ブロックが分離返却される
@@ -664,5 +667,69 @@ def test_pokecon_mcp_request_status_log_write_and_template_multi(
         assert any(
             r["request_id"] == log_res["request_id"] for r in req_res["requests"]
         )
+    finally:
+        server.stop()
+
+
+def test_pokecon_mcp_describe_template_add_and_region_add(tmp_path: Path) -> None:
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    frame[10:30, 10:30] = 240
+    provider = _McpReadProvider(tmp_path)
+    provider.frame = frame
+    writer = _McpWriteProvider()
+    server = ControlServer(
+        provider,
+        base_dir=tmp_path,
+        profile="mcp_p2",
+        write_provider=writer,
+        allow_direct_input=False,
+    )
+    server.start()
+    try:
+        resps = _run_mcp_session(
+            tmp_path,
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_template_add",
+                        "arguments": {"name": "box", "crop": [10, 10, 30, 30]},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_region_add",
+                        "arguments": {
+                            "name": "title_area",
+                            "rect": [0, 0, 1280, 200],
+                            "ocr": False,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "pokecon_describe", "arguments": {}},
+                },
+            ],
+            enable_write=True,
+        )
+        t_res = json.loads(resps[0]["result"]["content"][0]["text"])
+        assert t_res["pack"] == "_draft"
+        assert Path(t_res["path"]).is_file()
+
+        r_res = json.loads(resps[1]["result"]["content"][0]["text"])
+        assert r_res["region"] == "title_area"
+        assert Path(r_res["path"]).is_file()
+
+        d_res = json.loads(resps[2]["result"]["content"][0]["text"])
+        assert d_res["scene"] == "unknown"
+        assert "_draft" in d_res["packs_checked"]
     finally:
         server.stop()

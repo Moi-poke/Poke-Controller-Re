@@ -8,10 +8,19 @@ GUI 非依存。`CommandRunner` が実行開始時に生成してコマンドへ
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from typing import Any
 
 from pokecon.domain.run_report import InMemoryReportBuffer, RunSummary
+from pokecon.domain.scene_spec import OcrPreprocessSpec, scale_rect
+from pokecon.runtime.ocr_engine import get_ocr_engine
 from pokecon.runtime.run_store import RunStore, generate_run_id
+from pokecon.runtime.scene_evaluator import (
+    describe_frame,
+    load_regions,
+    resolve_pack_roots,
+)
 
 
 class ReportHandle:
@@ -121,6 +130,199 @@ class StateHandle:
     @property
     def latest(self) -> dict[str, Any]:
         return dict(self._latest)
+
+
+class ScreenHandle:
+    """コマンドスクリプトの `self.screen` 公開面（観測・OCR・待機・証拠保存）。"""
+
+    def __init__(
+        self,
+        run_id: str,
+        *,
+        store: RunStore | None = None,
+        frame_getter: Callable[[], Any | None] | None = None,
+        app_dir: str | None = None,
+    ) -> None:
+        self._run_id = run_id
+        self._store = store
+        self._frame_getter = frame_getter
+        self._app_dir = app_dir
+
+    def _get_frame(self) -> Any | None:
+        if self._frame_getter is None:
+            return None
+        try:
+            return self._frame_getter()
+        except Exception:
+            return None
+
+    def find(
+        self,
+        template: str,
+        *,
+        threshold: float = 0.7,
+        use_gray: bool = True,
+        crop: tuple[int, int, int, int] | None = None,
+    ) -> dict[str, Any]:
+        from pokecon.paths import BASE_DIR
+        from pokecon.runtime import blockly_match
+
+        frame = self._get_frame()
+        if frame is None:
+            return {"matched": False, "score": 0.0, "status": "no_frame"}
+        res = blockly_match.match_template(
+            self._app_dir or BASE_DIR,
+            frame,
+            template=template,
+            threshold=threshold,
+            use_gray=use_gray,
+            crop=list(crop) if crop is not None else None,
+        )
+        return {
+            "matched": bool(res.matched) if res.status == "ok" else False,
+            "score": float(res.score) if res.status == "ok" else 0.0,
+            "count": int(res.count) if res.status == "ok" else 0,
+            "rect": res.rect if res.status == "ok" else None,
+            "status": res.status,
+            "message": res.message,
+        }
+
+    def ocr(
+        self,
+        target: str | tuple[int, int, int, int] | None = None,
+        *,
+        pack: str | None = None,
+        scale: float = 2.0,
+        pad: int = 16,
+        binarize: bool = False,
+        invert: bool = False,
+        strip_spaces: bool = True,
+        lang: str = "ja",
+    ) -> str:
+        from pokecon.paths import BASE_DIR
+
+        frame = self._get_frame()
+        if frame is None:
+            return ""
+        h, w = frame.shape[:2]
+        opts = OcrPreprocessSpec(
+            scale=scale,
+            pad=pad,
+            binarize=binarize,
+            invert=invert,
+            strip_spaces=strip_spaces,
+            lang=lang,
+        )
+        sub = frame
+        if isinstance(target, str):
+            roots = resolve_pack_roots(self._app_dir or BASE_DIR, pack=pack)
+            regions = load_regions(roots)
+            if target in regions:
+                x1, y1, x2, y2 = scale_rect(regions[target].rect, w, h)
+                sub = frame[y1:y2, x1:x2]
+                opts = regions[target].ocr_opts
+        elif isinstance(target, (list, tuple)) and len(target) == 4:
+            x1, y1, x2, y2 = scale_rect(
+                (int(target[0]), int(target[1]), int(target[2]), int(target[3])), w, h
+            )
+            sub = frame[y1:y2, x1:x2]
+        return get_ocr_engine().recognize(sub, opts=opts).text
+
+    def describe(
+        self, *, pack: str | None = None, regions: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
+        from pokecon.paths import BASE_DIR
+
+        frame = self._get_frame()
+        if frame is None:
+            return {
+                "scene": "unknown",
+                "scene_score": 0.0,
+                "candidates": [],
+                "regions": {},
+            }
+        return describe_frame(
+            frame,
+            app_dir=self._app_dir or BASE_DIR,
+            pack=pack,
+            include_regions=regions,
+        )
+
+    def wait_until(
+        self,
+        *,
+        scene: str | None = None,
+        template: str | None = None,
+        threshold: float = 0.7,
+        timeout: float = 10.0,
+        poll_s: float = 0.1,
+        pack: str | None = None,
+    ) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        interval = max(0.02, float(poll_s))
+        while True:
+            if scene is not None:
+                desc = self.describe(pack=pack)
+                if desc.get("scene") == scene:
+                    return True
+            elif template is not None:
+                if self.find(template, threshold=threshold).get("matched"):
+                    return True
+            else:
+                return False
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+
+    def keep(self, name: str = "frame", *, quality: int = 85) -> str | None:
+        if self._store is None:
+            return None
+        frame = self._get_frame()
+        if frame is None:
+            return None
+        import cv2
+
+        ok, buf = cv2.imencode(
+            ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)]
+        )
+        if not ok:
+            return None
+        return self._store.save_frame_bytes(
+            self._run_id, name, buf.tobytes(), ext=".jpg"
+        )
+
+    def scan_grid(
+        self,
+        cols: int,
+        rows: int,
+        *,
+        crop: tuple[int, int, int, int] | None = None,
+    ) -> list[dict[str, Any]]:
+        frame = self._get_frame()
+        if frame is None or cols <= 0 or rows <= 0:
+            return []
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = scale_rect(crop, w, h) if crop is not None else (0, 0, w, h)
+        cw = max(1, (x2 - x1) // cols)
+        ch = max(1, (y2 - y1) // rows)
+        cells: list[dict[str, Any]] = []
+        for r in range(rows):
+            for c in range(cols):
+                cx1 = x1 + c * cw
+                cy1 = y1 + r * ch
+                cx2 = x2 if c == cols - 1 else min(x2, cx1 + cw)
+                cy2 = y2 if r == rows - 1 else min(y2, cy1 + ch)
+                sub = frame[cy1:cy2, cx1:cx2]
+                mean_bgr = sub.mean(axis=(0, 1)) if sub.size else (0.0, 0.0, 0.0)
+                cells.append(
+                    {
+                        "row": r,
+                        "col": c,
+                        "rect": [cx1, cy1, cx2, cy2],
+                        "mean_bgr": [round(float(v), 1) for v in mean_bgr],
+                    }
+                )
+        return cells
 
 
 class RunContext:
