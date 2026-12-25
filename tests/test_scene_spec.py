@@ -49,7 +49,7 @@ scenes:
     when:
       kind: hsv
       lower: [0, 0, 200]
-      upper: [180, 40, 255]
+      upper: [179, 40, 255]
   high_scene:
     priority: 10
     when:

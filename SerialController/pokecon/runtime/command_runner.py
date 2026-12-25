@@ -32,7 +32,9 @@ from typing import Any
 from loguru import logger
 from pokecon.domain import CommandHistory, CommandStats
 from pokecon.domain.event_bus import EventBus
+from pokecon.domain.job_queue import JobQueue
 from pokecon.runtime.live_fence import LiveFenceController
+from pokecon.runtime.notifier import NotificationPayload, Notifier, NullNotifier
 from pokecon.runtime.run_store import RunStore, generate_run_id
 
 # 停止を頼んでから、戻って来ないかを見に行く間隔(ms)。
@@ -146,6 +148,18 @@ class CommandRunner:
         self._next_resume_from: str | None = None
         self._terminal_jobs: dict[str, dict[str, Any]] = {}
         self._stop_reason_override: str = ""
+        # Phase 3: メモリ上ジョブキューと通知フック。
+        self.job_queue = JobQueue()
+        self._notifier: Notifier = NullNotifier()
+        self._on_dequeue: Callable[[Any], None] | None = None
+
+    def set_notifier(self, notifier: Notifier | None) -> None:
+        """異常停止・引き継ぎ通知の送信先を設定する。"""
+        self._notifier = notifier if notifier is not None else NullNotifier()
+
+    def set_on_dequeue(self, cb: Callable[[Any], None] | None) -> None:
+        """通常終了後にキューから取り出した次ジョブの起動コールバックを設定する。"""
+        self._on_dequeue = cb
 
     def set_run_store(self, store: RunStore | None) -> None:
         """runs/<run_id>/ 保存先を設定する（未設定時はインメモリのみ）。"""
@@ -955,6 +969,32 @@ class CommandRunner:
             if len(self._terminal_jobs) > 64:
                 oldest_key = next(iter(self._terminal_jobs))
                 self._terminal_jobs.pop(oldest_key, None)
+            if term_kind in ("error", "timeout", "stopped"):
+                self.job_queue.pause(reason=reason_override or end_reason)
+                try:
+                    cp = (
+                        ctx.state.latest
+                        if ctx is not None and hasattr(ctx, "state")
+                        else {}
+                    )
+                    self._notifier.notify(
+                        NotificationPayload(
+                            event=term_kind,
+                            job_id=job_id,
+                            command=str(getattr(finished, "NAME", "")),
+                            reason=reason_override or end_reason,
+                            checkpoint=cp,
+                        )
+                    )
+                except Exception:
+                    logger.debug("notifier 通知に失敗しました")
+            elif term_kind == "finished" and self._on_dequeue is not None:
+                nxt = self.job_queue.pop_next()
+                if nxt is not None:
+                    try:
+                        self._on_dequeue(nxt)
+                    except Exception:
+                        logger.warning("キュー次ジョブ起動に失敗しました")
         try:
             # 履歴は理由がまだ有効なうちに閉じる。失敗しても後始末は続ける。
             self._hist_finish(finished, end_reason)

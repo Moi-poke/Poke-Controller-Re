@@ -464,6 +464,28 @@ def parse_region_add_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def parse_queue_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """POST /v1/queue の本文を検証して辞書で返す（action: add | clear | resume）。"""
+    action = str(payload.get("action", "add")).strip().lower()
+    if action not in ("add", "clear", "resume"):
+        raise ControlOperationError(
+            "invalid_request",
+            "action は add / clear / resume のいずれかを指定してください",
+            status=400,
+        )
+    if action != "add":
+        return {"action": action}
+    req = parse_run_payload(payload)
+    return {
+        "action": "add",
+        "target": req.target,
+        "max_seconds": req.max_seconds,
+        "answers": dict(req.answers),
+        "input_policy": req.input_policy,
+        "resume_from": req.resume_from,
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ControlLogItem:
     """ControlLogRing 内の 1 行（単調増加 seq 付き）。"""

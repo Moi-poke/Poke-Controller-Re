@@ -613,6 +613,52 @@ class ControlClient:
             )
         )
 
+    def queue_list(self) -> dict[str, Any]:
+        return dict(self._request_json("GET", "/v1/queue"))
+
+    def queue_add(
+        self,
+        target: str,
+        *,
+        max_seconds: float,
+        allow_input: bool,
+        answers: dict[str, Any] | None = None,
+        input_policy: str = "fail",
+        resume_from: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "action": "add",
+            "target": target,
+            "max_seconds": float(max_seconds),
+            "allow_input": bool(allow_input),
+            "input_policy": input_policy,
+        }
+        if answers is not None:
+            payload["answers"] = answers
+        if resume_from:
+            payload["resume_from"] = resume_from
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json("POST", "/v1/queue", payload=payload, timeout=effective)
+        )
+
+    def queue_clear(self, *, timeout_s: float | None = None) -> dict[str, Any]:
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST", "/v1/queue", payload={"action": "clear"}, timeout=effective
+            )
+        )
+
+    def queue_resume(self, *, timeout_s: float | None = None) -> dict[str, Any]:
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST", "/v1/queue", payload={"action": "resume"}, timeout=effective
+            )
+        )
+
     def control_command(
         self, action: str, *, timeout_s: float | None = None
     ) -> dict[str, Any]:

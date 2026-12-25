@@ -54,6 +54,7 @@ from pokecon.domain.control_protocol import (
     parse_input_posture_payload,
     parse_input_trajectory_payload,
     parse_logs_query,
+    parse_queue_payload,
     parse_region_add_payload,
     parse_reports_query,
     parse_run_payload,
@@ -365,6 +366,14 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                         include_regions=regions,
                     )
                 self._send_json(200, {"ok": True, "data": desc_data})
+            elif route == "/v1/queue":
+                q_fn = getattr(owner._provider, "queue_list", None)
+                q_data = (
+                    dict(q_fn())
+                    if callable(q_fn)
+                    else {"paused": False, "pause_reason": "", "count": 0, "items": []}
+                )
+                self._send_json(200, {"ok": True, "data": q_data})
             elif route == "/v1/frame":
                 self._handle_frame(params)
             else:
@@ -396,6 +405,7 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             "/v1/logs/write",
             "/v1/templates",
             "/v1/regions",
+            "/v1/queue",
         )
         if route != "/v1/vision/eval" and route not in write_routes:
             self._send_error_json(
@@ -567,6 +577,15 @@ def _dispatch_write_route(
     if route == "/v1/input/trajectory":
         req_t = parse_input_trajectory_payload(payload)
         return wp.input_trajectory(req_t), req_t.return_frame
+    if route == "/v1/queue":
+        q_op = getattr(wp, "queue_op", None)
+        if not callable(q_op):
+            raise ControlOperationError(
+                "not_supported",
+                "このインスタンスはジョブキュー操作に対応していません",
+                status=501,
+            )
+        return dict(q_op(parse_queue_payload(payload))), None
     if route == "/v1/logs/write":
         write_fn = getattr(wp, "write_log", None)
         if not callable(write_fn):

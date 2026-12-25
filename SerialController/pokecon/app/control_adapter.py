@@ -762,6 +762,48 @@ class AppControlAdapter:
                 "invalid_request", str(exc), status=400
             ) from None
 
+    def queue_list(self) -> dict[str, Any]:
+        runner = getattr(self._app, "runner", None)
+        jq = getattr(runner, "job_queue", None)
+        if jq is None:
+            return {"paused": False, "pause_reason": "", "count": 0, "items": []}
+        return dict(jq.snapshot())
+
+    def queue_op(self, parsed: dict[str, Any]) -> dict[str, Any]:
+        runner = getattr(self._app, "runner", None)
+        jq = getattr(runner, "job_queue", None)
+        if jq is None:
+            raise ControlOperationError(
+                "runner_unavailable", "ジョブキューが利用できません", status=503
+            )
+        action = str(parsed["action"])
+        if action == "clear":
+            removed = jq.clear()
+            return {"action": "clear", "removed": removed, **jq.snapshot()}
+        if action == "resume":
+            jq.resume()
+            return {"action": "resume", **jq.snapshot()}
+        cmd_cls, _kind = self._resolve_command_class(str(parsed["target"]))
+        req = RunCommandRequest(
+            target=str(parsed["target"]),
+            max_seconds=float(parsed["max_seconds"]),
+            answers=dict(parsed.get("answers") or {}),
+            input_policy=str(parsed.get("input_policy", "fail")),
+            resume_from=parsed.get("resume_from"),
+        )
+        resolved = self._resolve_inputs(cmd_cls, req)
+        try:
+            job = jq.enqueue(
+                req.target,
+                max_seconds=req.max_seconds,
+                answers=resolved,
+                input_policy=req.input_policy,
+                resume_from=req.resume_from,
+            )
+        except ValueError as exc:
+            raise ControlOperationError("queue_full", str(exc), status=409) from None
+        return {"action": "add", "job": job.to_dict(), **jq.snapshot()}
+
     def control_command(self, action: str) -> dict[str, Any]:
         if action == "stop":
             self.cancel_timers()

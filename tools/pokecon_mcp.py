@@ -7,9 +7,9 @@
 1 手ごとの Python 起動・TCP ハンドシェイクを排除し、低遅延なリアルタイム操作を可能にする。
 
 使い方:
-    uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（13 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・制御・資産登録・ログ書込・中立解放（19 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（23 本、Level 1 を自動包含）
+    uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（14 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・キュー・制御・資産登録・ログ書込・中立解放（22 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（26 本、Level 1 を自動包含）
 """
 
 from __future__ import annotations
@@ -194,6 +194,15 @@ def _read_tools() -> list[dict[str, Any]]:
                         "default": 20,
                     },
                 },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_queue_list",
+            "description": "[read] メモリ上ジョブキューの一覧と一時停止状態を取得する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"profile": _PROFILE_PROP},
                 "additionalProperties": False,
             },
         },
@@ -535,6 +544,41 @@ def _write_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_queue_add",
+            "description": "[write] ジョブキューへコマンドを追加する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "target": {"type": "string"},
+                    "max_seconds": {"type": "number", "minimum": 0.5, "maximum": 3600},
+                    "allow_input": {"type": "boolean"},
+                    "answers": {"type": "object"},
+                    "input_policy": {
+                        "type": "string",
+                        "enum": ["fail", "default"],
+                        "default": "fail",
+                    },
+                    "resume_from": {"type": "string"},
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["target", "max_seconds", "allow_input"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_queue_clear",
+            "description": "[write] メモリ上ジョブキューの未実行ジョブを消去する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pokecon_control_command",
             "description": "[write] 実行中コマンドの停止・一時停止・再開・リロードを行う。",
             "inputSchema": {
@@ -814,6 +858,7 @@ class PokeConMcpServer:
             "pokecon_request_status",
             "pokecon_wait",
             "pokecon_report",
+            "pokecon_queue_list",
             "pokecon_describe",
             "pokecon_frame",
             "pokecon_vision_template",
@@ -826,6 +871,8 @@ class PokeConMcpServer:
             "pokecon_log_write",
             "pokecon_template_add",
             "pokecon_region_add",
+            "pokecon_queue_add",
+            "pokecon_queue_clear",
             "pokecon_run_command",
             "pokecon_control_command",
         }
@@ -975,6 +1022,8 @@ class PokeConMcpServer:
                 limit=int(args.get("limit", 20)),
             )
             return {"content": [_text_block(data_rep)], "isError": False}
+        if name == "pokecon_queue_list":
+            return {"content": [_text_block(client.queue_list())], "isError": False}
         if name == "pokecon_describe":
             data_desc = client.describe(
                 pack=str(args["pack"]).strip() if args.get("pack") else None,
@@ -1212,6 +1261,24 @@ class PokeConMcpServer:
                 timeout_s=timeout_s,
             )
             return {"content": [_text_block(res_ra)], "isError": False}
+        if name == "pokecon_queue_add":
+            res_qa = client.queue_add(
+                str(args["target"]),
+                max_seconds=float(args["max_seconds"]),
+                allow_input=bool(args.get("allow_input", False)),
+                answers=args.get("answers"),
+                input_policy=str(args.get("input_policy", "fail")),
+                resume_from=str(args["resume_from"]).strip()
+                if args.get("resume_from")
+                else None,
+                timeout_s=timeout_s,
+            )
+            return {"content": [_text_block(res_qa)], "isError": False}
+        if name == "pokecon_queue_clear":
+            return {
+                "content": [_text_block(client.queue_clear(timeout_s=timeout_s))],
+                "isError": False,
+            }
         if name == "pokecon_run_command":
             res_r = client.run_command(
                 str(args["target"]),

@@ -449,6 +449,34 @@ def _build_parser() -> argparse.ArgumentParser:
     reg_add_p.add_argument("--ocr", action="store_true", help="describe 時に OCR する")
     reg_add_p.add_argument("--note", default="", help="メモ")
 
+    q_p = sub.add_parser("queue", help="メモリ上ジョブキューを操作する")
+    qsub = q_p.add_subparsers(dest="queue_action", required=True)
+    qsub.add_parser("list", parents=[common], help="キュー一覧を表示")
+    qsub.add_parser("clear", parents=[common], help="未実行ジョブを消去")
+    qsub.add_parser("resume", parents=[common], help="一時停止したキューを再開")
+    qadd = qsub.add_parser("add", parents=[common], help="ジョブをキューへ追加")
+    qadd.add_argument("target", help="コマンド名・クラス名・相対パス")
+    qadd.add_argument("--max-seconds", type=float, required=True)
+    qadd.add_argument("--allow-input", action="store_true")
+    qadd.add_argument("--resume-from", default=None)
+
+    rep_play_p = sub.add_parser(
+        "replay",
+        help="静止画シーケンスを Switch なしで検証する（モード A: 認識/M7、モード B: --target-command 指定）",
+    )
+    rep_play_p.add_argument("frames_dir", help="連番 PNG/JPG が入ったディレクトリ")
+    rep_play_p.add_argument("--pack", default=None, help="優先参照パック名")
+    rep_play_p.add_argument(
+        "--app-dir", default=None, help="アプリディレクトリ（既定: SerialController/）"
+    )
+    rep_play_p.add_argument(
+        "--command",
+        dest="target_command",
+        default=None,
+        help="モード B: リプレイするモジュール:クラス（例: Commands.PythonCommands.MyCmd:MyCmd）",
+    )
+    rep_play_p.add_argument("--json", action="store_true", help="JSON で出力")
+
     ctrl_p = sub.add_parser(
         "control",
         parents=[common],
@@ -718,6 +746,21 @@ def _dispatch_read_meta(
             ocr=bool(args.ocr),
             note=args.note,
         )
+    if cmd == "queue":
+        if args.queue_action == "list":
+            return True, client.queue_list()
+        if args.queue_action == "clear":
+            return True, client.queue_clear()
+        if args.queue_action == "resume":
+            return True, client.queue_resume()
+        if not args.allow_input:
+            raise ValueError("queue add には --allow-input が必要です")
+        return True, client.queue_add(
+            args.target,
+            max_seconds=args.max_seconds,
+            allow_input=True,
+            resume_from=args.resume_from,
+        )
     return False, None
 
 
@@ -918,6 +961,29 @@ def main(argv: list[str] | None = None) -> int:
 
     as_json = bool(args.json)
     app_dir = _app_dir(args)
+
+    if args.command == "replay":
+        import importlib
+
+        from pokecon.runtime.replay import (
+            evaluate_replay_frames,
+            load_frame_files,
+            replay_command,
+        )
+
+        loaded = load_frame_files(args.frames_dir)
+        mod_cls = getattr(args, "target_command", None)
+        if mod_cls:
+            mod_name, cls_name = str(mod_cls).split(":", 1)
+            mod = importlib.import_module(mod_name)
+            cls_obj = getattr(mod, cls_name)
+            res_rep = replay_command(
+                cls_obj, [img for _n, img in loaded], app_dir=app_dir, pack=args.pack
+            )
+        else:
+            res_rep = evaluate_replay_frames(loaded, app_dir=app_dir, pack=args.pack)
+        _emit({"ok": True, "data": res_rep}, as_json=as_json)
+        return 0
 
     if args.command == "instances":
         records = list_discoveries(app_dir, prune_stale=True)

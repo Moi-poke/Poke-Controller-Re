@@ -318,8 +318,11 @@ class OperateMixin:
             # raise exception for exit working thread
             logger.info("Exit from command successfully")
             raise StopThread("exit successfully")
-        else:
-            return True
+        watch_poll = getattr(self, "_watch_poll", None)
+        if callable(watch_poll):
+            # 協調 watch: 同一コマンドスレッド上でのみ評価・回復する（非同期競合防止）。
+            watch_poll()
+        return True
 
     # Controls the system time and get every-other-day bonus without any punishments
     def timeLeap(self, is_go_back: bool = True) -> None:
