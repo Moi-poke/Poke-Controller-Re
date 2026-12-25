@@ -31,7 +31,9 @@ from typing import Any
 
 from loguru import logger
 from pokecon.domain import CommandHistory, CommandStats
+from pokecon.domain.event_bus import EventBus
 from pokecon.runtime.live_fence import LiveFenceController
+from pokecon.runtime.run_store import RunStore, generate_run_id
 
 # 停止を頼んでから、戻って来ないかを見に行く間隔(ms)。
 # 後始末が呼ばれない経路に入ったとき、操作だけは戻すために使う。
@@ -135,6 +137,40 @@ class CommandRunner:
         # 実行中の履歴の行と開始時刻。終わったら None へ戻す。
         self._hist_entry: CommandHistory.HistoryEntry | None = None
         self._hist_t0 = 0.0
+        # 実験ループ用イベントバス・実行ストア・現在ジョブ情報。
+        self.event_bus = EventBus()
+        self._run_store: RunStore | None = None
+        self._current_job_id: str | None = None
+        self._last_job_id: str | None = None
+        self._current_context: Any = None
+        self._next_resume_from: str | None = None
+        self._terminal_jobs: dict[str, dict[str, Any]] = {}
+        self._stop_reason_override: str = ""
+
+    def set_run_store(self, store: RunStore | None) -> None:
+        """runs/<run_id>/ 保存先を設定する（未設定時はインメモリのみ）。"""
+        self._run_store = store
+
+    def set_next_resume_from(self, run_id: str | None) -> None:
+        """次回 request_start() 時のみ checkpoint.json を引き継ぐ run_id を予約する。"""
+        self._next_resume_from = run_id
+
+    @property
+    def current_job_id(self) -> str | None:
+        return self._current_job_id
+
+    @property
+    def last_job_id(self) -> str | None:
+        return self._last_job_id
+
+    @property
+    def run_store(self) -> RunStore | None:
+        return self._run_store
+
+    def get_terminal_event(self, job_id: str) -> dict[str, Any] | None:
+        """既に終端へ到達した job_id ならイベント辞書を返す（run→wait レース防止）。"""
+        ev = self._terminal_jobs.get(str(job_id))
+        return dict(ev) if ev is not None else None
 
     # -- 読み取り -----------------------------------------------------------
 
@@ -382,11 +418,32 @@ class CommandRunner:
         # コマンドの画面を「空き」へ戻してしまう。
         self._run_token += 1
         token = self._run_token
+        resume_from = self._next_resume_from
+        self._next_resume_from = None
+        self._stop_reason_override = ""
+        job_id = generate_run_id()
+        self._current_job_id = job_id
+        self._last_job_id = job_id
+        try:
+            from pokecon.runtime.command_context import RunContext
+
+            ctx = RunContext(
+                command_name=cmd_name,
+                run_id=job_id,
+                store=self._run_store,
+                resume_from=resume_from,
+            )
+            self._current_context = ctx
+            command._run_context = ctx
+        except Exception:
+            logger.debug("RunContext の注入に失敗しました")
+            self._current_context = None
 
         try:
             started = command.start(ser, lambda: self.stop_post(token))
         except Exception:
             # スレッドを起こす前に落ちると後始末も呼ばれない。ここで戻す。
+            self._stop_reason_override = "start_exception"
             self._notify("コマンドを開始できませんでした")
             logger.error(traceback.format_exc())
             self.post_on_gui()
@@ -400,10 +457,15 @@ class CommandRunner:
         # 戻り値を返さない（None）ため、not started で見ると全て失敗扱いに
         # なってしまう。None は従来どおり「開始できた」とみなす。
         if started is False:
+            self._stop_reason_override = "start_failed"
             self._notify("コマンドを開始できませんでした")
             logger.warning(f"Failed to start: {cmd_name}")
             self.post_on_gui()
             return
+
+        self.event_bus.publish(
+            "running", job_id=job_id, data={"command": cmd_name, "token": token}
+        )
 
         # 編集画面の試し実行は数えない・残さない。保存前の組み立てで一覧に
         # 無く、履歴から再実行もできないため、「最近使った」を汚すだけになる。
@@ -436,7 +498,7 @@ class CommandRunner:
         if isinstance(thread_obj, threading.Thread):
             self._start_completion_poll()
 
-    def request_stop(self) -> None:
+    def request_stop(self, *, reason: str = "") -> None:
         """実行中のコマンドへ停止を要求する。
 
         停止したことにするのは、後始末（stop_post）が呼ばれたとき。
@@ -456,6 +518,7 @@ class CommandRunner:
         logger.info(message)
         self._state = "stopping"
         self._end_reason = CommandHistory.RESULT_STOPPED
+        self._stop_reason_override = str(reason) if reason else "MANUAL_STOP"
         self._on_state_changed()
         # 一時停止のまま止めると、退避と「人へ渡した」印が残る。止める
         # 前に戻す。resume は停止中でなければ何もしない。渡しっぱなし
@@ -836,10 +899,16 @@ class CommandRunner:
 
         # 履歴を閉じるために要る。None にする前に退避する。
         finished = self._running
+        job_id = self._current_job_id
+        ctx = self._current_context
+        reason_override = self._stop_reason_override
 
         self._state = "idle"
         self._stop_waited = 0
         self._running = None
+        self._current_job_id = None
+        self._current_context = None
+        self._stop_reason_override = ""
         self._on_state_changed()
         # 塞ぎの線が死んでいたら外す。生きている間は残し二重駆動にしない。
         # 次の開始時に初めて外す作りだと、死んだ線でも開始を1回断ってしまう。
@@ -850,15 +919,51 @@ class CommandRunner:
             # すでに戻っている＝別経路で後始末済み。一覧の作り直しを
             # 二重に走らせても実害は無いが、選択の復元が二度動くため省く。
             return
+        end_reason = self._end_reason
+        term_status = "ok"
+        term_kind = "finished"
+        if reason_override == "timeout":
+            term_status = "timeout"
+            term_kind = "timeout"
+        elif reason_override in ("start_exception", "start_failed"):
+            term_status = "error"
+            term_kind = "error"
+        elif end_reason == CommandHistory.RESULT_STOPPED:
+            term_status = "stopped"
+            term_kind = "stopped"
+        if ctx is not None:
+            try:
+                summary = ctx.finalize_if_missing(
+                    status=term_status, reason=reason_override or end_reason
+                )
+                term_status = summary.status
+            except Exception:
+                logger.debug("summary.json の自動確定に失敗しました")
+        if job_id:
+            ev_data = {
+                "status": term_status,
+                "reason": reason_override or end_reason,
+                "command": str(getattr(finished, "NAME", "")),
+            }
+            cur = self.event_bus.publish(term_kind, job_id=job_id, data=ev_data)
+            self._terminal_jobs[job_id] = {
+                "cursor": cur,
+                "kind": term_kind,
+                "job_id": job_id,
+                "data": ev_data,
+            }
+            if len(self._terminal_jobs) > 64:
+                oldest_key = next(iter(self._terminal_jobs))
+                self._terminal_jobs.pop(oldest_key, None)
         try:
             # 履歴は理由がまだ有効なうちに閉じる。失敗しても後始末は続ける。
-            self._hist_finish(finished, self._end_reason)
+            self._hist_finish(finished, end_reason)
         except Exception:
             logger.error(traceback.format_exc())
         try:
             # 走行記録は後始末の確定時に1回だけ閉じる。二重呼び出しは
             # already_idle で弾かれるため、ここへ来るのは1回だけ。
-            self._diag_end(self._end_reason)
+            self._diag_end(end_reason)
         finally:
             self._end_reason = CommandHistory.RESULT_DONE
         try:

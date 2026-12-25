@@ -370,6 +370,48 @@ def _build_parser() -> argparse.ArgumentParser:
         default="fail",
         help="未指定の POKECON_INPUTS の扱い（既定: fail / default で既定値採用）",
     )
+    run_p.add_argument(
+        "--resume-from",
+        default=None,
+        help="前回 checkpoint.json を引き継ぐ run_id または 'latest'（省略時は新規開始）",
+    )
+
+    wait_p = sub.add_parser(
+        "wait",
+        parents=[common],
+        help="ジョブ状態イベントを最大 30 秒待つ（時間切れ時は timed_out=true）",
+    )
+    wait_p.add_argument("--job-id", default=None, help="待機対象の job_id")
+    wait_p.add_argument("--cursor", type=int, default=0, help="開始 cursor")
+    wait_p.add_argument(
+        "--on",
+        default=None,
+        help="カンマ区切りイベント種別（例: finished,stopped,error,timeout）",
+    )
+    wait_p.add_argument(
+        "--wait-timeout",
+        type=float,
+        default=25.0,
+        help="待機上限秒（0〜30、既定: 25）",
+    )
+
+    rep_p = sub.add_parser(
+        "report",
+        parents=[common],
+        help="runs/<run_id>/ の構造化レポートまたは直近一覧を取得する",
+    )
+    rep_p.add_argument(
+        "--run-id",
+        default=None,
+        help="対象 run_id または 'latest'（省略時は一覧）",
+    )
+    rep_p.add_argument(
+        "--sections",
+        default=None,
+        help="カンマ区切りセクション（summary,records,tables,flags）",
+    )
+    rep_p.add_argument("--table", default=None, help="テーブル名フィルタ")
+    rep_p.add_argument("--limit", type=int, default=20, help="一覧上限件数")
 
     ctrl_p = sub.add_parser(
         "control",
@@ -609,6 +651,20 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
         return client.commands(tag=args.tag, query=args.q)
     if args.command == "logs":
         return client.logs(tab=args.tab, since=args.since, limit=args.limit)
+    if args.command == "wait":
+        return client.wait(
+            job_id=args.job_id,
+            cursor=args.cursor,
+            on=args.on,
+            timeout_s=args.wait_timeout,
+        )
+    if args.command == "report":
+        return client.report(
+            run_id=args.run_id,
+            sections=args.sections,
+            table=args.table,
+            limit=args.limit,
+        )
     if args.command == "frame":
         crop_tuple = tuple(args.crop) if args.crop is not None else None
         raw, hdrs = client.frame(
@@ -699,6 +755,7 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
             allow_input=True,
             answers=answers_dict,
             input_policy=args.input_policy,
+            resume_from=args.resume_from,
             timeout_s=explicit_timeout,
         )
     explicit_timeout_w: float | None = (

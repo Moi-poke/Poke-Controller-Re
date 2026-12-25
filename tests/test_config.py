@@ -366,3 +366,10 @@ def test_controller_layout_defaults_to_auto_and_resets_unknown_values() -> None:
     changed = config.complete_missing(parser)
     assert general["controller_layout"] == AUTO
     assert "General Setting.controller_layout" in changed
+
+
+def test_profile_path_treats_default_as_settings_ini() -> None:
+    assert config.profile_path("settings.ini", "") == "settings.ini"
+    assert config.profile_path("settings.ini", "default") == "settings.ini"
+    assert config.profile_path("settings.ini", "DEFAULT") == "settings.ini"
+    assert config.profile_path("settings.ini", "switch1") == "settings.switch1.ini"

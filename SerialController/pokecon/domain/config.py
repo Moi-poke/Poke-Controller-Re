@@ -48,11 +48,16 @@ def sanitize_profile(name: Any) -> str:
 
 
 def profile_path(setting_path: str, profile: str) -> str:
-    """プロファイル名から settings ファイルのパスを作る。"""
-    if not profile:
+    """プロファイル名から settings ファイルのパスを作る。
+
+    空文字列および 'default' は既定の settings.ini を指す（control_discovery の
+    DEFAULT_PROFILE_KEY と意味を揃え、settings.default.ini の誤生成を防ぐ）。
+    """
+    cleaned = str(profile or "").strip()
+    if not cleaned or cleaned.lower() == "default":
         return setting_path
     root, ext = os.path.splitext(setting_path)
-    return f"{root}.{profile}{ext}"
+    return f"{root}.{cleaned}{ext}"
 
 
 def default_sections() -> dict[str, dict[str, Any]]:

@@ -518,3 +518,27 @@ def test_parse_frame_query_and_return_diff_options() -> None:
     with pytest.raises(ControlOperationError) as exc_dm:
         parse_frame_return({"return_frame": {"diff_crop": True, "diff_mode": "bad"}})
     assert exc_dm.value.code == "invalid_request"
+
+
+def test_parse_stick_diagonal_and_cardinal_are_symmetric() -> None:
+    req = parse_input_actions_payload(
+        {
+            "allow_input": True,
+            "actions": [
+                {"left_stick": "RIGHT"},
+                {"left_stick": "LEFT"},
+                {"left_stick": "UP"},
+                {"left_stick": "DOWN"},
+                {"left_stick": "UP_RIGHT"},
+                {"left_stick": "DOWN_LEFT"},
+                {"left_stick": {"angle": 45, "mag": 0.0}},
+            ],
+        }
+    )
+    assert req.steps[0].left_stick == (255, 128)
+    assert req.steps[1].left_stick == (0, 128)
+    assert req.steps[2].left_stick == (128, 255)
+    assert req.steps[3].left_stick == (128, 0)
+    assert req.steps[4].left_stick == (218, 218)
+    assert req.steps[5].left_stick == (37, 37)
+    assert req.steps[6].left_stick == (128, 128)

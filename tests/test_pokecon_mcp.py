@@ -153,10 +153,13 @@ def _run_mcp_session(
     messages: list[dict[str, Any]],
     *,
     enable_write: bool = False,
+    enable_direct_input: bool = False,
 ) -> list[dict[str, Any]]:
     cmd = [sys.executable, str(MCP), "--app-dir", str(app_dir)]
     if enable_write:
         cmd.append("--enable-write")
+    if enable_direct_input:
+        cmd.append("--enable-direct-input")
     stdin_payload = (
         "\n".join(json.dumps(m, ensure_ascii=False) for m in messages) + "\n"
     )
@@ -226,11 +229,17 @@ def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5]
         assert resps[0]["result"]["serverInfo"]["name"] == "pokecon-ctl"
 
-        # 読み取り専用時は 7 ツールのみ公開
+        # 読み取り専用（Level 0）時は 12 ツールのみ公開
         tool_names = [t["name"] for t in resps[1]["result"]["tools"]]
-        assert len(tool_names) == 7
+        assert len(tool_names) == 12
         assert "pokecon_frame" in tool_names
+        assert "pokecon_request_status" in tool_names
+        assert "pokecon_wait" in tool_names
+        assert "pokecon_report" in tool_names
+        assert "pokecon_vision_template_multi" in tool_names
+        assert "pokecon_vision_gemini" in tool_names
         assert "pokecon_input_actions" not in tool_names
+        assert "pokecon_log_write" not in tool_names
 
         # pokecon_state
         state_res = resps[2]["result"]
@@ -249,7 +258,9 @@ def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
         # --enable-write 無しでは書き込みツール呼出を拒否
         denied = resps[4]["result"]
         assert denied["isError"] is True
-        assert json.loads(denied["content"][0]["text"])["code"] == "write_disabled"
+        assert (
+            json.loads(denied["content"][0]["text"])["code"] == "direct_input_disabled"
+        )
         assert writer.input_calls == 0
     finally:
         server.stop()
@@ -262,7 +273,11 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
     provider = _McpReadProvider(app_dir)
     writer = _McpWriteProvider()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="mcp_rw", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="mcp_rw",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     server.start()
     try:
@@ -340,18 +355,20 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
                     },
                 },
             ],
-            enable_write=True,
+            enable_direct_input=True,
         )
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5, 6]
 
-        # --enable-write 時は 14 ツール公開
+        # --enable-direct-input 単体指定時は累積階層で 20 ツール公開（Level 1 も自動包含）
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 14
+        assert len(tool_names) == 20
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
         assert "pokecon_hold" in tool_names
         assert "pokecon_input_trajectory" in tool_names
         assert "pokecon_input_neutral" in tool_names
+        assert "pokecon_log_write" in tool_names
+        assert "pokecon_run_command" in tool_names
 
         # input_actions + return_frame -> MCP image ブロックが分離返却される
         act_res = resps[1]["result"]
@@ -405,7 +422,11 @@ def test_pokecon_mcp_expect_change_and_diff_crop_meta(tmp_path: Path) -> None:
     provider = _McpReadProvider(app_dir)
     writer = _McpWriteProvider()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="mcp_expect", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="mcp_expect",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     server.start()
     try:
@@ -435,7 +456,7 @@ def test_pokecon_mcp_expect_change_and_diff_crop_meta(tmp_path: Path) -> None:
                     },
                 }
             ],
-            enable_write=True,
+            enable_direct_input=True,
         )
         result = resps[0]["result"]
         assert result["isError"] is False
@@ -471,7 +492,11 @@ def test_pokecon_mcp_frame_diff_crop_and_unified_timeout_s(tmp_path: Path) -> No
 
     writer = _SlowPostureWriter()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="mcp_diff_to", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="mcp_diff_to",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     server.start()
     try:
@@ -527,7 +552,7 @@ def test_pokecon_mcp_frame_diff_crop_and_unified_timeout_s(tmp_path: Path) -> No
                     },
                 },
             ],
-            enable_write=True,
+            enable_direct_input=True,
         )
         assert [r["id"] for r in resps] == [1, 2, 3, 4]
         meta1 = json.loads(resps[0]["result"]["content"][0]["text"])
@@ -546,5 +571,98 @@ def test_pokecon_mcp_frame_diff_crop_and_unified_timeout_s(tmp_path: Path) -> No
         err4_body = json.loads(err4["content"][0]["text"])
         assert err4_body["code"] == "timeout"
         assert err4_body["details"]["may_have_executed"] is True
+        assert err4_body["details"]["request_id"]
+    finally:
+        server.stop()
+
+
+def test_pokecon_mcp_request_status_log_write_and_template_multi(
+    tmp_path: Path,
+) -> None:
+    import cv2
+
+    tmpl_dir = tmp_path / "Template"
+    tmpl_dir.mkdir(parents=True, exist_ok=True)
+    tmpl_img = np.zeros((16, 16, 3), dtype=np.uint8)
+    tmpl_img[:, :8] = 240
+    cv2.imwrite(str(tmpl_dir / "hit.png"), tmpl_img)
+    miss_img = np.zeros((16, 16, 3), dtype=np.uint8)
+    miss_img[:8, :] = 240
+    cv2.imwrite(str(tmpl_dir / "miss.png"), miss_img)
+
+    frame = np.zeros((64, 64, 3), dtype=np.uint8)
+    frame[10:26, 10:26] = tmpl_img
+    writer = _McpWriteProvider()
+    logged: list[dict[str, Any]] = []
+
+    def _write_log(
+        message: str, *, level: str = "info", source: str = "ai_control"
+    ) -> dict[str, Any]:
+        rec = {"status": "ok", "source": source, "level": level, "text": message}
+        logged.append(rec)
+        return rec
+
+    writer.write_log = _write_log  # type: ignore[attr-defined]
+    provider = _McpReadProvider(tmp_path)
+    provider.frame = frame
+    server = ControlServer(
+        provider,
+        base_dir=tmp_path,
+        profile="mcp_ext",
+        write_provider=writer,
+    )
+    server.start()
+    try:
+        resps = _run_mcp_session(
+            tmp_path,
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_log_write",
+                        "arguments": {"message": "テスト進捗", "level": "result"},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_vision_template_multi",
+                        "arguments": {
+                            "templates": ["hit.png", "miss.png"],
+                            "threshold": 0.9,
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_request_status",
+                        "arguments": {},
+                    },
+                },
+            ],
+            enable_write=True,
+        )
+        log_res = json.loads(resps[0]["result"]["content"][0]["text"])
+        assert log_res["status"] == "ok"
+        assert log_res["request_id"]
+        assert logged and logged[0]["text"] == "テスト進捗"
+
+        tm_res = json.loads(resps[1]["result"]["content"][0]["text"])
+        assert tm_res["kind"] == "template_multi"
+        assert tm_res["any_matched"] is True
+        assert tm_res["matched_templates"] == ["hit.png"]
+        assert tm_res["best"]["template"] == "hit.png"
+
+        req_res = json.loads(resps[2]["result"]["content"][0]["text"])
+        assert any(
+            r["request_id"] == log_res["request_id"] for r in req_res["requests"]
+        )
     finally:
         server.stop()

@@ -463,6 +463,7 @@ class PokeControllerApp:
         transport: str = "",
         control_api: bool = False,
         control_api_write: bool = False,
+        control_api_direct_input: bool = False,
     ) -> None:
         """profile を渡すと設定・共有メモリを分けて並列起動できる。
 
@@ -478,7 +479,15 @@ class PokeControllerApp:
         # 起動引数で指定された通信方式。設定より優先する
         self._transport_override = str(transport).strip()
         # どの台のウィンドウか一目で分かるようタイトルに出す。
-        self.profile = Settings.GuiSettings.sanitize_profile(profile)
+        # 'default' は未指定（settings.ini）と同一視し、settings.default.ini の誤生成を防ぐ。
+        cleaned_profile = Settings.GuiSettings.sanitize_profile(profile)
+        self.profile = "" if cleaned_profile.lower() == "default" else cleaned_profile
+        legacy_default_ini = os.path.join(BASE_DIR, "settings.default.ini")
+        if os.path.isfile(legacy_default_ini):
+            logger.warning(
+                "旧形式の settings.default.ini が残っています。"
+                "現在は settings.ini に統一されているため、必要な設定を移行のうえ削除してください。"
+            )
         # 報告窓のために版情報を持たせる。ui 側から Window 本体を
         # import せずに済ませるため（循環防止）。
         self.app_name = NAME
@@ -557,11 +566,19 @@ class PokeControllerApp:
         self._start_inbox_pump()
         self._control_server: Any = None
         self._control_adapter: Any = None
-        if control_api or control_api_write:
-            self._start_control_api(enable_write=bool(control_api_write))
+        if control_api or control_api_write or control_api_direct_input:
+            self._start_control_api(
+                enable_write=bool(control_api_write or control_api_direct_input),
+                allow_direct_input=bool(control_api_direct_input),
+            )
 
-    def _start_control_api(self, *, enable_write: bool = False) -> None:
-        """オプトイン Local Control API を起動する（enable_write=True でコマンド実行・制御も許可）。"""
+    def _start_control_api(
+        self,
+        *,
+        enable_write: bool = False,
+        allow_direct_input: bool = False,
+    ) -> None:
+        """オプトイン Local Control API を起動する（累積階層: direct_input ⊃ write ⊃ readonly）。"""
         try:
             from pokecon.app.control_adapter import AppControlAdapter
             from pokecon.runtime.control_server import ControlServer
@@ -571,7 +588,10 @@ class PokeControllerApp:
                 adapter,
                 base_dir=BASE_DIR,
                 profile=self.profile,
-                write_provider=adapter if enable_write else None,
+                write_provider=adapter
+                if (enable_write or allow_direct_input)
+                else None,
+                allow_direct_input=bool(allow_direct_input),
             )
             server.start()
             self._control_adapter = adapter
@@ -1860,8 +1880,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--control-api-write",
         action="store_true",
-        help="ローカル制御 API でコマンド実行・停止・再ロードおよび直接リアルタイム入力（/v1/input/*）を許可する。"
-        "AI によるリアルタイム操作・自動デバッグ向け（127.0.0.1・トークン認証必須）。",
+        help="ローカル制御 API（Level 1）でコマンド実行・停止・ログ書込・中立解放を許可する。"
+        "直接ボタン入力は含めない（必要時は --control-api-direct-input を使用）。",
+    )
+    parser.add_argument(
+        "--control-api-direct-input",
+        action="store_true",
+        help="ローカル制御 API（Level 2）で直接リアルタイム入力（/v1/input/*）も許可する。"
+        "自動的に Level 1（--control-api-write）を包含する。",
     )
     args = parser.parse_args(argv)
 
@@ -1870,6 +1896,7 @@ def main(argv: list[str] | None = None) -> None:
         transport=args.transport,
         control_api=bool(args.control_api),
         control_api_write=bool(args.control_api_write),
+        control_api_direct_input=bool(args.control_api_direct_input),
     )
 
     # 未捕捉の例外を報告窓へ回す。ワーカー内は各所が握って

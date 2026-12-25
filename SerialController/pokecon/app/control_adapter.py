@@ -48,6 +48,7 @@ from pokecon.runtime.control_server import (
     signature_changed,
     wait_for_signature_change,
 )
+from pokecon.runtime.run_store import RunStore
 
 _T = TypeVar("_T")
 GUI_DISPATCH_TIMEOUT_S = 5.0
@@ -135,6 +136,11 @@ class AppControlAdapter:
         self._active_op_gen: int = 0
         self._active_abort: threading.Event | None = None
         self._ai_holding: bool = False
+        self._run_store = RunStore(self._base_dir)
+        runner = getattr(self._app, "runner", None)
+        set_store = getattr(runner, "set_run_store", None)
+        if callable(set_store):
+            set_store(self._run_store)
 
     def get_app_dir(self) -> str:
         return str(self._base_dir)
@@ -566,10 +572,18 @@ class AppControlAdapter:
                     "別のコマンドが実行中または停止処理中です（先に control stop を実行してください）",
                     status=409,
                 )
+            set_resume = getattr(runner, "set_next_resume_from", None)
+            if callable(set_resume):
+                set_resume(request.resume_from)
+            bus = getattr(runner, "event_bus", None)
+            init_cursor = int(bus.latest_cursor()) if bus is not None else 0
             err = panel.start_external_command(cmd_cls, resolved_inputs)
             if err is not None:
                 raise ControlOperationError("start_failed", str(err), status=409)
             launched = getattr(runner, "running_command", None)
+            job_id = getattr(runner, "current_job_id", None) or getattr(
+                runner, "last_job_id", None
+            )
             overrides = getattr(panel, "tag_overrides", None)
             tag_overrides: dict[str, list[str]] = (
                 overrides if isinstance(overrides, dict) else {}
@@ -577,19 +591,83 @@ class AppControlAdapter:
             meta = _serialize_command_class(
                 cmd_cls, kind, self._base_dir, tag_overrides
             )
-            return launched, meta
+            return launched, {**meta, "job_id": job_id, "cursor": init_cursor}
 
         launched_cmd, meta = self._call_on_gui(_start_on_gui)
         self._arm_deadline_timer(launched_cmd, request.max_seconds)
         return {
             "status": "started",
+            "job_id": meta.get("job_id"),
+            "cursor": meta.get("cursor", 0),
             "name": meta["name"],
             "class_name": meta["class_name"],
             "kind": meta["kind"],
             "file": meta["file"],
             "max_seconds": request.max_seconds,
+            "resume_from": request.resume_from,
             "inputs": resolved_inputs,
         }
+
+    def wait_events(
+        self,
+        *,
+        job_id: str | None = None,
+        cursor: int = 0,
+        kinds: tuple[str, ...] | None = None,
+        timeout_s: float = 25.0,
+    ) -> dict[str, Any]:
+        """EventBus で状態遷移を待つ（終端済み・溢れ時は即時返却）。"""
+        runner = getattr(self._app, "runner", None)
+        bus = getattr(runner, "event_bus", None)
+        if bus is None:
+            return {
+                "matched": False,
+                "timed_out": True,
+                "overflow": False,
+                "cursor": cursor,
+                "runner_state": str(getattr(runner, "state", "idle")),
+                "events": [],
+            }
+
+        def _terminal_check() -> dict[str, Any] | None:
+            if not job_id:
+                return None
+            getter = getattr(runner, "get_terminal_event", None)
+            return getter(job_id) if callable(getter) else None
+
+        res = dict(
+            bus.wait(
+                after_cursor=cursor,
+                job_id=job_id,
+                kinds=kinds,
+                timeout_s=timeout_s,
+                terminal_check=_terminal_check,
+            )
+        )
+        res["runner_state"] = str(getattr(runner, "state", "idle"))
+        return res
+
+    def get_report(
+        self,
+        *,
+        run_id: str | None = None,
+        sections: tuple[str, ...] | None = None,
+        table_name: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """runs/<run_id>/ のレポートまたは一覧を返す。"""
+        if not run_id:
+            return {"runs": self._run_store.list_runs(limit=limit)}
+        data = self._run_store.read_report(
+            run_id, sections=sections, table_name=table_name
+        )
+        if data is None:
+            raise ControlOperationError(
+                "report_not_found",
+                f"レポートが見つかりません: {run_id}",
+                status=404,
+            )
+        return data
 
     def control_command(self, action: str) -> dict[str, Any]:
         if action == "stop":
@@ -970,11 +1048,20 @@ class AppControlAdapter:
             sender.setHat(None, source=AI_CONTROL_SOURCE)
 
         if left_stick is not None:
-            sender.setStick("L", left_stick[0], left_stick[1], source=AI_CONTROL_SOURCE)
-        if right_stick is not None:
-            sender.setStick(
-                "R", right_stick[0], right_stick[1], source=AI_CONTROL_SOURCE
+            # protocol 層は Y 上向き正（UP=255, CENTER=128）、Sender/HID は Y 下向き正（UP=0, CENTER=128）。
+            ly = (
+                STICK_CENTER
+                if left_stick[1] == STICK_CENTER
+                else max(0, min(255, 255 - int(left_stick[1])))
             )
+            sender.setStick("L", left_stick[0], ly, source=AI_CONTROL_SOURCE)
+        if right_stick is not None:
+            ry = (
+                STICK_CENTER
+                if right_stick[1] == STICK_CENTER
+                else max(0, min(255, 255 - int(right_stick[1])))
+            )
+            sender.setStick("R", right_stick[0], ry, source=AI_CONTROL_SOURCE)
 
         self._ai_holding = (
             bool(buttons)
@@ -1506,4 +1593,29 @@ class AppControlAdapter:
             "deadman_cancelled": deadman_cancelled,
             "interrupted_active": interrupted_active,
             "posture": self._sender_snapshot(sender),
+        }
+
+    def write_log(
+        self,
+        message: str,
+        *,
+        level: str = "info",
+        source: str = AI_CONTROL_SOURCE,
+    ) -> dict[str, Any]:
+        """LogPane.sub_log_queue 経由で GUI ログ欄（結果＋時系列）とリングへ書き込む。"""
+        text = str(message).strip()
+        if not text:
+            raise ControlOperationError(
+                "invalid_request", "message は空でない文字列にしてください", status=400
+            )
+        prefix = f"[{source}] " if source else ""
+        line = f"{prefix}{text}"
+        from pokecon.ui import LogPane
+
+        LogPane.sub_log_queue.put(line)
+        return {
+            "status": "ok",
+            "source": source,
+            "level": level,
+            "text": line,
         }

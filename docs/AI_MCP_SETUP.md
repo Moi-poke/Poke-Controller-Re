@@ -44,7 +44,7 @@ uv sync --frozen
 
 ### 1.3 MCP サーバ単体の動作チェック（本体未起動でも可）
 
-次のワンライナーで `initialize` と `tools/list` が返ることを確認する（`--enable-write` 指定時は 14 ツール、省略時は 7 ツールが返る）。
+次のワンライナーで `initialize` と `tools/list` が返ることを確認する（既定 12 ツール、`--enable-write` 指定時 16 ツール、`--enable-direct-input` 指定時 20 ツールが返る）。
 
 ```powershell
 $payload = @(
@@ -60,9 +60,11 @@ $payload | .\.venv\Scripts\python.exe .\tools\pokecon_mcp.py --enable-write
 
 利用中のクライアントに合わせて以下を設定する。
 
-- **リアルタイム操作＋コマンド制御を有効化**: 引数に `"--enable-write"` を含める（14 ツール公開）。
-- **読み取り専用（監視・画像取得のみ）**: `"--enable-write"` を外す（7 ツール公開）。
+- **Level 0 読み取り専用（既定）**: 引数なし（12 ツール公開：`wait` / `report` / `vision_*` 含む）。
+- **Level 1 実験ループ（推奨）**: `"--enable-write"` を含める（16 ツール公開：`run_command` / `control_command` / `log_write` / 安全解除用 `input_neutral` を追加）。
+- **Level 2 直接入力（偵察・分類 D）**: `"--enable-direct-input"` を含める（20 ツール公開：Level 1 を自動包含し、`input_actions` / `input_posture` / `hold` / `input_trajectory` を追加）。
 - **複数プロファイル運用時**: `"--profile", "switch1"` を追加する（1 台のみ起動している場合は省略可）。
+- **MCP 呼び出しトレース記録**: `"--log-file", "<LOG_PATH>"`（または環境変数 `POKECON_MCP_LOG`、`stderr` 指定可）でツール呼び出しごとの所要時間・エラー・`request_id` を JSONL 記録する。
 
 ### OpenCode（`opencode.json`）
 
@@ -128,10 +130,13 @@ MCP から操作するには、Poke-Controller Re: 本体を **オプトイン�
 ```powershell
 Set-Location <REPO_DIR>
 
-# リアルタイム操作・コマンド制御を許可して起動（--enable-write と対になる）
+# Level 1: 実験ループ・コマンド制御・ログ書込・中立解放（--enable-write と対になる）
 uv run --frozen python SerialController/Window.py --control-api-write
 
-# 読み取り専用で起動する場合
+# Level 2: 直接リアルタイム入力も許可する場合（--enable-direct-input と対になる、Level 1 を自動包含）
+# uv run --frozen python SerialController/Window.py --control-api-direct-input
+
+# Level 0: 読み取り専用で起動する場合
 # uv run --frozen python SerialController/Window.py --control-api
 
 # 複数台をプロファイル分離して起動する場合
@@ -176,7 +181,7 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 
 ### 公開ツール一覧
 
-#### 読み取りツール（既定 7 本）
+#### Level 0: 読み取りツール（既定 12 本、`[read]`）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
@@ -184,11 +189,25 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_state` | 接続・カメラ・実行状態 | `profile?` |
 | `pokecon_commands` | 読込済みスクリプト一覧 | `profile?`, `tag?`, `q?` |
 | `pokecon_logs` | ログ差分取得（単調増加 `seq`） | `profile?`, `tab?` (`main`/`problem`/`input`), `since?`, `limit?` |
+| `pokecon_request_status` | 書き込み POST の完了状態を `request_id` で照会（`timeout` / `connection_error` 後の反映確認用） | `profile?`, `id?`（省略で直近一覧） |
+| `pokecon_wait` | ジョブ状態イベントを最大 30 秒待機（時間切れ時は `200 OK` + `timed_out=true` と次回 `cursor`） | `profile?`, `job_id?`, `cursor?`, `on?`, `timeout_s?` (`<=30`) |
+| `pokecon_report` | `runs/<run_id>/` の構造化レポートまたは一覧を取得 | `profile?`, `run_id?` (`latest` 可), `sections?`, `table?`, `limit?` |
 | `pokecon_frame` | 最新画面を MCP `image` ブロックで取得（メタに `camera_opened` / `blank`、差分時は `diff_*` を含む） | `profile?`, `format?` (`jpeg`/`png`), `max_width?` (`640`), `quality?` (`80`), `crop?` (`[x1,y1,x2,y2]`), `diff_crop?`, `diff_reset?`, `diff_mode?` (`auto`/`bbox`/`primary`/`tile`) |
 | `pokecon_vision_template` | `Template/` 画像照合スコア取得 | `profile?`, `template`, `threshold?`, `use_gray?`, `crop?` |
+| `pokecon_vision_template_multi` | `Template/` 複数画像の一括照合（個別スコア・一致一覧・最高スコア） | `profile?`, `templates`, `threshold?`, `use_gray?`, `crop?` |
 | `pokecon_vision_hsv` | HSV 色範囲の画素割合判定 | `profile?`, `lower` (`[h,s,v]`), `upper` (`[h,s,v]`), `ratio?`, `crop?` |
+| `pokecon_vision_gemini` | Gemini Decision 2（`gemini-decision-2`）による較正確率判定 | `profile?`, `mode?` (`yes_no`/`choice`/`score`), `question`, `threshold?`, `choices?`, `min_confidence?`, `legend?`, `resolution?` (`low`) |
 
-#### 直接リアルタイム操作・コマンド制御ツール（`--enable-write` 時 +7 本）
+#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +4 本、`[write]`）
+
+| ツール名 | 用途 | 主な引数 |
+|---|---|---|
+| `pokecon_input_neutral` | 進行中の時間付き入力を即時中断し、`ai_control` の入力を即時中立・解放（安全解除のため Level 1 でも許可） | `all?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
+| `pokecon_log_write` | GUI ログエリア（`LogPane.sub_log_queue` → 結果欄＋時系列欄＋`CONTROL_LOG_RING`）へ進捗・メモを書き込む | `message`, `level?` (`info`/`result`/`warning`/`error`), `timeout_s?` |
+| `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行（応答に `job_id` と初期 `cursor` を返す） | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`), `resume_from?`, `timeout_s?` |
+| `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`), `timeout_s?` |
+
+#### Level 2: 直接リアルタイム操作ツール（`--enable-direct-input` 時 +4 本、`[direct-input]`、Level 1 を自動包含）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
@@ -196,9 +215,33 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_input_posture` | `ttl_ms`（50〜5000ms）デッドマン付き姿勢保持 | `ttl_ms`, `buttons?`, `hat?`, `left_stick?`, `right_stick?`, `allow_input: true`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
 | `pokecon_hold` | 指定姿勢を最大 60 秒間サーバ側で保持（内部デッドマン自動更新）してから解放。別接続の `pokecon_input_neutral` で即時中断可 | `duration_ms` (`1..60000`), `buttons?`, `hat?`, `left_stick?`, `right_stick?`, `allow_input: true`, `allow_system_buttons?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
 | `pokecon_input_trajectory` | ウェイポイント列（最大 128 件・合計最大 60 秒）をサーバ側で連続再生してから解放。`interpolate: true` で線形補間可、`neutral` で即時中断可 | `waypoints`, `interpolate?`, `interval_ms?` (`8..200`, 既定 `20`), `allow_input: true`, `allow_system_buttons?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
-| `pokecon_input_neutral` | 進行中の時間付き入力を即時中断し、`ai_control` の入力を即時中立・解放（`allow_input` 不要） | `all?`, `timeout_s?`, `return_frame?`（`diff_crop?`, `diff_mode?` 可）, `settle_ms?` |
-| `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行 | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`), `timeout_s?` |
-| `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`), `timeout_s?` |
+
+### 用途別の使い分け早見表
+
+| やりたいこと | 推奨ツール | 備考 |
+|---|---|---|
+| 1〜数ボタンの短押し・操作列 | `pokecon_input_actions` | `return_frame: true` / `expect_change: true` と併用 |
+| 5 秒超の長押し（移動・チャージ） | `pokecon_hold` | 最大 60 秒、1 コールで完結 |
+| スティックの滑らかな軌跡・回転 | `pokecon_input_trajectory` | `interpolate: true` で線形補間 |
+| 外部ループで毎フレーム姿勢更新 | `pokecon_input_posture` | `ttl_ms` デッドマン付き（50〜5000ms） |
+| 画面状態が複数候補のどれか判定 | `pokecon_vision_template_multi` | 1 フレームに対して一括照合 |
+| テンプレートで表現しにくい意味判定 | `pokecon_vision_gemini` | `gemini-decision-2`・`resolution: "low"` 既定 |
+| タイムアウト／切断後の反映確認 | `pokecon_request_status` | エラー `details.request_id` をそのまま渡す |
+| 進捗・判定理由を GUI に残す | `pokecon_log_write` | 結果欄＋時系列欄の両方に記録 |
+
+### フレーム取得の組み合わせレシピ
+
+- **低コスト監視**: `pokecon_frame(max_width=640, format="jpeg", diff_crop=true, diff_mode="auto")` で変化領域のみ取得し、初回や画面切替後だけ `diff_reset=true` でベースラインを更新する。
+- **操作→即確認**: `pokecon_input_actions(..., return_frame={"diff_crop": true, "max_width": 640}, settle_ms=150)` で往復回数を 1 回に抑える。
+- **文字・小 UI 読取**: `diff_bbox` を参考に `pokecon_frame(crop=[x1,y1,x2,y2], max_width=1280, format="png")` で再取得する。
+
+### 拡張方針（汎用ブリッジ禁止・3 層追加）
+
+内部関数を任意名で呼び出す汎用ブリッジは設けず、新機能は次の 3 層で型・権限・検証を揃えて追加する。
+
+1. **プロトコル／ドメイン層**（`SerialController/pokecon/domain/control_protocol.py`）: 入出力検証・定数・`source='ai_control'` 境界
+2. **アダプタ／サーバ層**（`app/control_adapter.py` + `runtime/control_server.py` + `runtime/control_client.py`）: 実処理・HTTP ルート・`X-Request-Id` 追跡
+3. **MCP 層**（`tools/pokecon_mcp.py`）: `[read]` / `[write]` 区分・厳格な `inputSchema`・トレース出力
 
 ### 入力値の書式
 
@@ -220,7 +263,7 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 
 ### 実機検証画面の対応とスティック Y 軸表示（実機確認済み）
 
-- **スティック Y 軸の描画対応**: アプリ側の `UP`（`ly=255`）はスティック補正画面で**画面下**、`DOWN`（`ly=0`）は**画面上**に表示される（Y 軸のみ逆、X 軸は `LEFT`→画面左のまま）。方向入力の定義自体は従来どおり。
+- **スティック Y 軸の反転吸収済み**: プロトコル／MCP 層は `UP`=`y=255`・`DOWN`=`y=0`（Y 上向き正）で統一し、`control_adapter` が `Sender.setStick` へ渡す直前に `UP`→`ly=0`・`DOWN`→`ly=255`（`CENTER=128` は維持）へ変換するため、スティック補正画面でも `UP` が上・`DOWN` が下に表示される。斜め方向（`UP_RIGHT` 等）も 128 基準の対称変換に揃えている。
 
 | 入力種別 | 検証に適した画面 | 注意 |
 |---|---|---|

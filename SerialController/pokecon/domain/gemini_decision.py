@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""gemini_decision.py - Gemini Decision 1 を使った画面状態判定（GUI 非依存）.
+"""gemini_decision.py - Gemini Decision 2 を使った画面状態判定（GUI 非依存）.
 
-Switch のキャプチャ画面（OpenCV BGR 配列）を `gemini-decision-1`（Decisions API / v1beta）
+Switch のキャプチャ画面（OpenCV BGR 配列）を `gemini-decision-2`（Decisions API / v1beta）
 へ送り、較正済みの Yes/No 確率・選択肢分類・段階スコアを取得する。
 
 設計上の要点:
@@ -40,7 +40,7 @@ from pokecon.domain.gemini_presets import (
 from pokecon.domain.recovery import RecoverableError, RecoveryAdvice
 from pokecon.paths import BASE_DIR
 
-DECISION_MODEL = "gemini-decision-1"
+DECISION_MODEL = "gemini-decision-2"
 DECISION_API_VERSION = "v1beta"
 VALID_RESOLUTIONS = frozenset({"low", "medium", "high", "ultra_high"})
 DEFAULT_RESOLUTION = "low"
@@ -431,7 +431,7 @@ def _classify_api_exception(
 
 
 class GeminiDecisionClient:
-    """`gemini-decision-1`（Decisions API）の呼び出しとペーシングを担当する。"""
+    """`gemini-decision-2`（Decisions API）の呼び出しとペーシングを担当する。"""
 
     def __init__(
         self,

@@ -20,6 +20,8 @@ import socket
 import threading
 import time
 import urllib.parse
+import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,9 @@ import cv2
 import numpy as np
 from loguru import logger
 from pokecon.domain.control_protocol import (
+    AI_CONTROL_SOURCE,
+    CONTROL_LOG_RING,
+    CONTROL_MODE_DIRECT_INPUT,
     CONTROL_MODE_READONLY,
     CONTROL_MODE_READWRITE,
     EXPECT_RECHECK_SETTLE_MS,
@@ -48,7 +53,9 @@ from pokecon.domain.control_protocol import (
     parse_input_posture_payload,
     parse_input_trajectory_payload,
     parse_logs_query,
+    parse_reports_query,
     parse_run_payload,
+    parse_wait_query,
     verify_bearer_token,
 )
 from pokecon.runtime import blockly_color, blockly_match
@@ -82,12 +89,26 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         logger.debug("control_api: {}", format % args)
 
-    def _send_json(self, status: int, body: dict[str, Any]) -> None:
+    def _resolve_request_id(self) -> str:
+        raw = self.headers.get("X-Request-Id", "").strip()
+        if raw and len(raw) <= 64:
+            return raw
+        return uuid.uuid4().hex[:12]
+
+    def _send_json(
+        self,
+        status: int,
+        body: dict[str, Any],
+        *,
+        request_id: str | None = None,
+    ) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if request_id:
+            self.send_header("X-Request-Id", request_id)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -98,11 +119,12 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
         message: str,
         *,
         details: dict[str, Any] | None = None,
+        request_id: str | None = None,
     ) -> None:
         err: dict[str, Any] = {"code": code, "message": message}
         if details:
             err["details"] = details
-        self._send_json(status, {"ok": False, "error": err})
+        self._send_json(status, {"ok": False, "error": err}, request_id=request_id)
 
     def _authorize(self) -> bool:
         if self.headers.get("Origin") is not None:
@@ -275,12 +297,56 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                         ),
                     },
                 )
+            elif route == "/v1/requests":
+                req_id_q = params.get("id", [""])[0].strip() or None
+                self._send_json(
+                    200,
+                    {"ok": True, "data": owner.get_request_status(req_id_q)},
+                )
+            elif route == "/v1/wait":
+                job_id, cursor, kinds, timeout_s = parse_wait_query(params)
+                wait_fn = getattr(owner._provider, "wait_events", None)
+                if not callable(wait_fn):
+                    wait_data: dict[str, Any] = {
+                        "matched": False,
+                        "timed_out": True,
+                        "overflow": False,
+                        "cursor": cursor,
+                        "events": [],
+                    }
+                else:
+                    wait_data = dict(
+                        wait_fn(
+                            job_id=job_id,
+                            cursor=cursor,
+                            kinds=kinds,
+                            timeout_s=timeout_s,
+                        )
+                    )
+                self._send_json(200, {"ok": True, "data": wait_data})
+            elif route == "/v1/reports":
+                run_id, sections, table_name, limit = parse_reports_query(params)
+                rep_fn = getattr(owner._provider, "get_report", None)
+                if not callable(rep_fn):
+                    rep_data: dict[str, Any] = {"runs": []}
+                else:
+                    rep_data = dict(
+                        rep_fn(
+                            run_id=run_id,
+                            sections=sections,
+                            table_name=table_name,
+                            limit=limit,
+                        )
+                    )
+                self._send_json(200, {"ok": True, "data": rep_data})
             elif route == "/v1/frame":
                 self._handle_frame(params)
             else:
                 self._send_error_json(
                     404, "not_found", f"未対応のエンドポイントです: {route}"
                 )
+        except ControlOperationError as exc:
+            self._send_error_json(exc.status, exc.code, str(exc), details=exc.details)
         except ValueError as exc:
             self._send_error_json(400, "invalid_request", str(exc))
         except (BrokenPipeError, ConnectionResetError):
@@ -301,27 +367,62 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             "/v1/input/hold",
             "/v1/input/trajectory",
             "/v1/input/neutral",
+            "/v1/logs/write",
         )
         if route != "/v1/vision/eval" and route not in write_routes:
             self._send_error_json(
                 404, "not_found", f"未対応のエンドポイントです: {route}"
             )
             return
+        req_id = self._resolve_request_id()
         payload = self._read_json_body()
         if payload is None:
             return
         owner = self._owner
+        t0 = time.monotonic()
+        is_write = route in write_routes
+        if is_write:
+            owner.record_request_start(req_id, route)
         try:
             if route == "/v1/vision/eval":
                 status, resp_body = _eval_vision(owner._provider, payload)
-                self._send_json(status, resp_body)
+                self._send_json(status, resp_body, request_id=req_id)
                 return
             wp = owner._write_provider
             if wp is None:
+                owner.record_request_finish(
+                    req_id,
+                    status="error",
+                    http_status=403,
+                    error_code="mode_readonly",
+                    elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
+                )
                 self._send_error_json(
                     403,
                     "mode_readonly",
                     "読み取り専用モード（--control-api）では実行できません（--control-api-write で起動してください）",
+                    request_id=req_id,
+                )
+                return
+            direct_input_routes = (
+                "/v1/input/actions",
+                "/v1/input/posture",
+                "/v1/input/hold",
+                "/v1/input/trajectory",
+            )
+            if route in direct_input_routes and not owner._allow_direct_input:
+                owner.record_request_finish(
+                    req_id,
+                    status="error",
+                    http_status=403,
+                    error_code="mode_direct_input_disabled",
+                    elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
+                )
+                self._send_error_json(
+                    403,
+                    "mode_direct_input_disabled",
+                    "直接入力は無効です。通常は run_command を使ってください。直接入力が本当に必要な場合のみ --control-api-direct-input を付与して起動してください。",
+                    request_id=req_id,
                 )
                 return
             diff_baseline = None
@@ -332,16 +433,83 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                 data["frame"] = _capture_frame_inline(
                     owner._provider, rf, diff_baseline
                 )
-            self._send_json(200, {"ok": True, "data": data})
+            data["request_id"] = req_id
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            req_status = str(data.get("status") or "ok")
+            owner.record_request_finish(
+                req_id,
+                status=req_status,
+                http_status=200,
+                elapsed_ms=elapsed_ms,
+            )
+            if route != "/v1/logs/write":
+                CONTROL_LOG_RING.append(
+                    "input",
+                    f"[{AI_CONTROL_SOURCE}] req={req_id} {route} status={req_status} ({elapsed_ms:.1f}ms)",
+                    level="input",
+                )
+            logger.info(
+                f"control_api POST {route} req={req_id} status={req_status} elapsed={elapsed_ms:.1f}ms"
+            )
+            self._send_json(200, {"ok": True, "data": data}, request_id=req_id)
         except ControlOperationError as exc:
-            self._send_error_json(exc.status, exc.code, str(exc), details=exc.details)
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            if is_write:
+                owner.record_request_finish(
+                    req_id,
+                    status="error",
+                    http_status=exc.status,
+                    error_code=exc.code,
+                    elapsed_ms=elapsed_ms,
+                )
+            logger.warning(
+                f"control_api POST {route} req={req_id} error={exc.code} status={exc.status} elapsed={elapsed_ms:.1f}ms"
+            )
+            self._send_error_json(
+                exc.status,
+                exc.code,
+                str(exc),
+                details=exc.details,
+                request_id=req_id,
+            )
         except ValueError as exc:
-            self._send_error_json(400, "invalid_request", str(exc))
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            if is_write:
+                owner.record_request_finish(
+                    req_id,
+                    status="error",
+                    http_status=400,
+                    error_code="invalid_request",
+                    elapsed_ms=elapsed_ms,
+                )
+            self._send_error_json(400, "invalid_request", str(exc), request_id=req_id)
         except (BrokenPipeError, ConnectionResetError):
-            logger.debug(f"control_api POST {route}: クライアントが切断されました")
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            if is_write:
+                owner.record_request_finish(
+                    req_id,
+                    status="disconnected",
+                    http_status=0,
+                    error_code="connection_error",
+                    elapsed_ms=elapsed_ms,
+                )
+            logger.debug(
+                f"control_api POST {route} req={req_id}: クライアントが切断されました"
+            )
         except Exception as exc:
-            logger.exception(f"control_api POST {route} で例外: {exc}")
-            self._send_error_json(500, "internal_error", "内部エラーが発生しました")
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            if is_write:
+                owner.record_request_finish(
+                    req_id,
+                    status="error",
+                    http_status=500,
+                    error_code="internal_error",
+                    elapsed_ms=elapsed_ms,
+                )
+            logger.exception(f"control_api POST {route} req={req_id} で例外: {exc}")
+            self._send_error_json(
+                500, "internal_error", "内部エラーが発生しました", request_id=req_id
+            )
 
 
 def _dispatch_write_route(
@@ -371,6 +539,17 @@ def _dispatch_write_route(
     if route == "/v1/input/trajectory":
         req_t = parse_input_trajectory_payload(payload)
         return wp.input_trajectory(req_t), req_t.return_frame
+    if route == "/v1/logs/write":
+        write_fn = getattr(wp, "write_log", None)
+        if not callable(write_fn):
+            raise ControlOperationError(
+                "not_supported",
+                "このインスタンスはログ書き込みに対応していません",
+                status=501,
+            )
+        message = str(payload.get("message", ""))
+        level = str(payload.get("level", "info")).strip().lower() or "info"
+        return dict(write_fn(message, level=level, source=AI_CONTROL_SOURCE)), None
     req_n = parse_input_neutral_payload(payload)
     return wp.input_neutral(req_n), req_n.return_frame
 
@@ -1097,6 +1276,62 @@ def _eval_vision(
             },
         }
 
+    if kind == "template_multi":
+        raw_templates = payload.get("templates")
+        if not isinstance(raw_templates, list) or not raw_templates:
+            return 400, {
+                "ok": False,
+                "error": {
+                    "code": "invalid_request",
+                    "message": "templates に 1 件以上の相対パス配列を指定してください",
+                },
+            }
+        threshold = payload.get("threshold", 0.7)
+        use_gray = bool(payload.get("use_gray", True))
+        crop = payload.get("crop", None)
+        results: list[dict[str, Any]] = []
+        matched_templates: list[str] = []
+        best: dict[str, Any] | None = None
+        for item in raw_templates:
+            tmpl = str(item).strip()
+            if not tmpl:
+                continue
+            res = blockly_match.match_template(
+                provider.get_app_dir(),
+                frame,
+                template=tmpl,
+                threshold=threshold,
+                use_gray=use_gray,
+                crop=crop,
+            )
+            entry = {
+                "template": tmpl,
+                "status": res.status,
+                "matched": bool(res.matched) if res.status == "ok" else False,
+                "score": float(res.score) if res.status == "ok" else 0.0,
+                "count": int(res.count) if res.status == "ok" else 0,
+                "rect": res.rect if res.status == "ok" else None,
+                "message": res.message,
+            }
+            results.append(entry)
+            if entry["matched"]:
+                matched_templates.append(tmpl)
+            if res.status == "ok" and (
+                best is None or entry["score"] > float(best["score"])
+            ):
+                best = entry
+        return 200, {
+            "ok": True,
+            "data": {
+                "kind": "template_multi",
+                "any_matched": bool(matched_templates),
+                "matched_templates": matched_templates,
+                "best": best,
+                "results": results,
+                "frame_ts": frame_ts,
+            },
+        }
+
     if kind == "hsv":
         lower = payload.get("lower")
         upper = payload.get("upper")
@@ -1132,7 +1367,7 @@ def _eval_vision(
         "ok": False,
         "error": {
             "code": "invalid_request",
-            "message": "kind は template / hsv / gemini のいずれかを指定してください",
+            "message": "kind は template / template_multi / hsv / gemini のいずれかを指定してください",
         },
     }
 
@@ -1253,6 +1488,7 @@ class ControlServer:
         token: str | None = None,
         write_discovery_file: bool = True,
         write_provider: ControlWriteProvider | None = None,
+        allow_direct_input: bool | None = None,
     ) -> None:
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError(
@@ -1260,11 +1496,16 @@ class ControlServer:
             )
         self._provider = provider
         self._write_provider = write_provider
-        self._mode = (
-            CONTROL_MODE_READWRITE
-            if write_provider is not None
-            else CONTROL_MODE_READONLY
+        # 累積階層: Level 2 (allow_direct_input=True) ⊃ Level 1 (write_provider!=None) ⊃ Level 0
+        self._allow_direct_input = bool(allow_direct_input) and (
+            write_provider is not None
         )
+        if write_provider is None:
+            self._mode = CONTROL_MODE_READONLY
+        elif self._allow_direct_input:
+            self._mode = CONTROL_MODE_DIRECT_INPUT
+        else:
+            self._mode = CONTROL_MODE_READWRITE
         self._base_dir = Path(base_dir)
         self._profile_key = normalize_profile_key(profile)
         self._host = host
@@ -1279,7 +1520,51 @@ class ControlServer:
         self._lock = threading.Lock()
         self._diff_lock = threading.Lock()
         self._last_frame_gray: np.ndarray | None = None
+        self._request_lock = threading.Lock()
+        self._request_log: deque[dict[str, Any]] = deque(maxlen=64)
         self._atexit_registered = False
+
+    def record_request_start(self, req_id: str, route: str) -> None:
+        with self._request_lock:
+            self._request_log.append(
+                {
+                    "request_id": req_id,
+                    "route": route,
+                    "status": "running",
+                    "http_status": None,
+                    "error_code": None,
+                    "started_at": time.time(),
+                    "elapsed_ms": None,
+                }
+            )
+
+    def record_request_finish(
+        self,
+        req_id: str,
+        *,
+        status: str,
+        http_status: int,
+        error_code: str | None = None,
+        elapsed_ms: float | None = None,
+    ) -> None:
+        with self._request_lock:
+            for rec in reversed(self._request_log):
+                if rec["request_id"] == req_id:
+                    rec["status"] = status
+                    rec["http_status"] = int(http_status)
+                    rec["error_code"] = error_code
+                    rec["elapsed_ms"] = elapsed_ms
+                    rec["finished_at"] = time.time()
+                    return
+
+    def get_request_status(self, req_id: str | None = None) -> dict[str, Any]:
+        with self._request_lock:
+            if req_id:
+                for rec in reversed(self._request_log):
+                    if rec["request_id"] == req_id:
+                        return {"found": True, "request": dict(rec)}
+                return {"found": False, "request_id": req_id, "request": None}
+            return {"requests": [dict(r) for r in reversed(self._request_log)]}
 
     def swap_last_frame_gray(self, cur_gray: np.ndarray) -> np.ndarray | None:
         """前回 GET /v1/frame 返却時のグレースケール画像を返し、現在フレームで原子的に更新する。"""

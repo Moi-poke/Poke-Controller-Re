@@ -14,6 +14,7 @@ import json
 import math
 import threading
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,18 @@ _INPUT_TIMEOUT_MARGIN_S = 5.0
 
 def _action_int(action: dict[str, Any], key: str, default: int) -> int:
     raw = action.get(key, default)
-    if isinstance(raw, bool) or not isinstance(raw, int):
+    if isinstance(raw, bool):
         return default
-    return raw
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float) and math.isfinite(raw):
+        return int(raw)
+    if isinstance(raw, str):
+        try:
+            return int(float(raw.strip()))
+        except ValueError:
+            return default
+    return default
 
 
 def estimate_input_actions_timeout_s(
@@ -240,8 +250,11 @@ class ControlClient:
         body: bytes | None = None,
         extra_headers: dict[str, str] | None = None,
         timeout: float | None = None,
+        request_id: str | None = None,
     ) -> tuple[bytes, dict[str, str]]:
         headers = self._headers(extra_headers)
+        if request_id:
+            headers["X-Request-Id"] = request_id
         effective_timeout = self.timeout if timeout is None else float(timeout)
         # 冪等な GET のみ、アイドル Keep-Alive 切断時に 1 回再接続する（POST 二重実行は避ける）
         attempts = 2 if method == "GET" else 1
@@ -261,6 +274,8 @@ class ControlClient:
                     if idx + 1 < attempts:
                         continue
                     details: dict[str, Any] = {"timeout_s": effective_timeout}
+                    if request_id:
+                        details["request_id"] = request_id
                     if method != "GET":
                         details["may_have_executed"] = True
                     raise ControlApiError(
@@ -277,9 +292,13 @@ class ControlClient:
                     self._close_locked()
                     if idx + 1 < attempts:
                         continue
-                    disc_details = (
-                        {"may_have_executed": True} if method != "GET" else None
-                    )
+                    disc_details: dict[str, Any] | None = None
+                    if method != "GET" or request_id:
+                        disc_details = {}
+                        if request_id:
+                            disc_details["request_id"] = request_id
+                        if method != "GET":
+                            disc_details["may_have_executed"] = True
                     raise ControlApiError(
                         f"Control API との接続が切断されました: {exc}",
                         code="connection_error",
@@ -287,9 +306,13 @@ class ControlClient:
                     ) from None
                 except (http.client.HTTPException, OSError) as exc:
                     self._close_locked()
-                    conn_details = (
-                        {"may_have_executed": True} if method != "GET" else None
-                    )
+                    conn_details: dict[str, Any] | None = None
+                    if method != "GET" or request_id:
+                        conn_details = {}
+                        if request_id:
+                            conn_details["request_id"] = request_id
+                        if method != "GET":
+                            conn_details["may_have_executed"] = True
                     raise ControlApiError(
                         f"Control API へ接続できません: {exc}",
                         code="connection_error",
@@ -323,14 +346,21 @@ class ControlClient:
         *,
         payload: dict[str, Any] | None = None,
         timeout: float | None = None,
+        request_id: str | None = None,
     ) -> Any:
         body: bytes | None = None
         extra: dict[str, str] | None = None
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             extra = {"Content-Type": "application/json"}
+        eff_req_id = request_id or (uuid.uuid4().hex[:12] if method != "GET" else None)
         raw, _ = self._request_raw(
-            method, path, body=body, extra_headers=extra, timeout=timeout
+            method,
+            path,
+            body=body,
+            extra_headers=extra,
+            timeout=timeout,
+            request_id=eff_req_id,
         )
         try:
             parsed = json.loads(raw.decode("utf-8"))
@@ -387,6 +417,27 @@ class ControlClient:
         qs = urllib.parse.urlencode({"tab": tab, "since": since, "limit": limit})
         return dict(self._request_json("GET", f"/v1/logs?{qs}"))
 
+    def requests(self, *, request_id: str | None = None) -> dict[str, Any]:
+        qs = f"?{urllib.parse.urlencode({'id': request_id})}" if request_id else ""
+        return dict(self._request_json("GET", f"/v1/requests{qs}"))
+
+    def write_log(
+        self,
+        message: str,
+        *,
+        level: str = "info",
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/logs/write",
+                payload={"message": str(message), "level": str(level)},
+                timeout=effective,
+            )
+        )
+
     def _resolve_timeout(
         self, timeout_s: float | None, estimated_s: float | None = None
     ) -> float:
@@ -440,6 +491,7 @@ class ControlClient:
         allow_input: bool,
         answers: dict[str, Any] | None = None,
         input_policy: str = "fail",
+        resume_from: str | None = None,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -450,12 +502,54 @@ class ControlClient:
         }
         if answers is not None:
             payload["answers"] = answers
+        if resume_from:
+            payload["resume_from"] = str(resume_from)
         effective = self._resolve_timeout(timeout_s)
         return dict(
             self._request_json(
                 "POST", "/v1/commands/run", payload=payload, timeout=effective
             )
         )
+
+    def wait(
+        self,
+        *,
+        job_id: str | None = None,
+        cursor: int = 0,
+        on: str | None = None,
+        timeout_s: float = 25.0,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {
+            "cursor": str(max(0, int(cursor))),
+            "timeout_s": str(min(30.0, max(0.0, float(timeout_s)))),
+        }
+        if job_id:
+            params["job_id"] = str(job_id)
+        if on:
+            params["on"] = str(on)
+        qs = urllib.parse.urlencode(params)
+        eff_http_timeout = max(self.timeout, min(30.0, float(timeout_s)) + 5.0)
+        return dict(
+            self._request_json("GET", f"/v1/wait?{qs}", timeout=eff_http_timeout)
+        )
+
+    def report(
+        self,
+        *,
+        run_id: str | None = None,
+        sections: str | None = None,
+        table: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {"limit": str(int(limit))}
+        if run_id:
+            params["run_id"] = str(run_id)
+        if sections:
+            params["sections"] = str(sections)
+        if table:
+            params["table"] = str(table)
+        qs = urllib.parse.urlencode(params)
+        return dict(self._request_json("GET", f"/v1/reports?{qs}"))
 
     def control_command(
         self, action: str, *, timeout_s: float | None = None

@@ -7,8 +7,9 @@
 1 手ごとの Python 起動・TCP ハンドシェイクを排除し、低遅延なリアルタイム操作を可能にする。
 
 使い方:
-    uv run --frozen python tools/pokecon_mcp.py                 # 読み取り専用ツール（7 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-write  # 直接入力・制御ツールも含む（12 本）
+    uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（12 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・制御・ログ書込・中立解放（16 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（20 本、Level 1 を自動包含）
 """
 
 from __future__ import annotations
@@ -16,7 +17,9 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -67,7 +70,7 @@ def _read_tools() -> list[dict[str, Any]]:
     return [
         {
             "name": "pokecon_instances",
-            "description": "稼働中の Control API インスタンス一覧を取得する。",
+            "description": "[read] 稼働中の Control API インスタンス一覧を取得する。",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -76,7 +79,7 @@ def _read_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_state",
-            "description": "接続・カメラ・コマンド実行状態のスナップショットを取得する。",
+            "description": "[read] 接続・カメラ・コマンド実行状態のスナップショットを取得する。",
             "inputSchema": {
                 "type": "object",
                 "properties": {"profile": _PROFILE_PROP},
@@ -85,7 +88,7 @@ def _read_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_commands",
-            "description": "読込済みコマンド一覧を取得する。",
+            "description": "[read] 読込済みコマンド一覧を取得する。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -98,7 +101,7 @@ def _read_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_logs",
-            "description": "ログ差分を取得する（main / problem / input）。",
+            "description": "[read] ログ差分を取得する（main / problem / input）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -120,8 +123,83 @@ def _read_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_request_status",
+            "description": "[read] 書き込み POST の完了状態（running / ok / error / interrupted）を request_id で照会する（timeout / connection_error 後の反映確認用）。id 省略で直近履歴を返す。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "id": {
+                        "type": "string",
+                        "description": "エラー details.request_id または応答 request_id（省略で直近一覧）",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_wait",
+            "description": "[read] ジョブ状態イベント（running / finished / stopped / error / timeout）を最大 30 秒待つ。時間切れ時は timed_out=true と次回 cursor を返す。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "job_id": {
+                        "type": "string",
+                        "description": "待機対象の job_id（run_command 応答で取得）",
+                    },
+                    "cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 0,
+                        "description": "この cursor より後のイベントを待つ",
+                    },
+                    "on": {
+                        "type": "string",
+                        "description": "カンマ区切りイベント種別（例: finished,stopped,error,timeout）",
+                    },
+                    "timeout_s": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 30.0,
+                        "default": 25.0,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_report",
+            "description": "[read] runs/<run_id>/ の構造化レポート（または一覧）を取得する。run_id 省略時は直近ラン一覧を返す。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "run_id": {
+                        "type": "string",
+                        "description": "対象 run_id または 'latest'（省略時は一覧）",
+                    },
+                    "sections": {
+                        "type": "string",
+                        "description": "取得セクション（カンマ区切り: summary,records,tables,flags）",
+                    },
+                    "table": {
+                        "type": "string",
+                        "description": "tables 取得時のテーブル名フィルタ",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "default": 20,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pokecon_frame",
-            "description": "Switch キャプチャの最新フレームを画像ブロックとして取得する。diff_crop=true で前回取得フレームとの差分領域のみ返却できる（初回または diff_reset=true で全体ベースライン更新）。",
+            "description": "[read] Switch キャプチャの最新フレームを画像ブロックとして取得する。diff_crop=true で前回取得フレームとの差分領域のみ返却できる（初回または diff_reset=true で全体ベースライン更新）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -172,7 +250,7 @@ def _read_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_vision_template",
-            "description": "最新フレームに対してテンプレート画像照合を行い数値スコア・座標を返す。",
+            "description": "[read] 最新フレームに対してテンプレート画像照合を行い数値スコア・座標を返す。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -200,8 +278,39 @@ def _read_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_vision_template_multi",
+            "description": "[read] 最新フレームに対して複数テンプレート画像を一括照合し、個別スコア・一致一覧・最高スコアを返す。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "templates": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "description": "Template/ からの相対パス配列",
+                    },
+                    "threshold": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "default": 0.7,
+                    },
+                    "use_gray": {"type": "boolean", "default": True},
+                    "crop": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                    },
+                },
+                "required": ["templates"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pokecon_vision_hsv",
-            "description": "最新フレーム内の指定 HSV 色範囲の画素割合を判定する。",
+            "description": "[read] 最新フレーム内の指定 HSV 色範囲の画素割合を判定する。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -235,14 +344,141 @@ def _read_tools() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "pokecon_vision_gemini",
+            "description": "[read] Gemini Decision 2（gemini-decision-2）で最新フレームを較正確率判定する（yes_no / choice / score）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "mode": {
+                        "type": "string",
+                        "enum": ["yes_no", "choice", "score"],
+                        "default": "yes_no",
+                    },
+                    "question": {"type": "string", "description": "判定質問"},
+                    "threshold": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "default": 0.5,
+                    },
+                    "choices": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "choice モードの選択肢配列",
+                    },
+                    "min_confidence": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "default": 0.0,
+                    },
+                    "legend": {
+                        "type": "object",
+                        "description": "score モードの段階定義 {スコア: 説明}",
+                    },
+                    "resolution": {
+                        "type": "string",
+                        "enum": ["low", "medium", "high", "ultra_high"],
+                        "default": "low",
+                    },
+                },
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
 def _write_tools() -> list[dict[str, Any]]:
+    """Level 1（--enable-write）: ジョブ実行・制御・ログ書込・安全中立解放。"""
+    return [
+        {
+            "name": "pokecon_input_neutral",
+            "description": "[write] AI が保持している入力を即時中立・解放する（安全解除のため Level 1 でも許可）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "all": {"type": "boolean", "default": False},
+                    "timeout_s": _TIMEOUT_S_PROP,
+                    **_RETURN_FRAME_PROPS,
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_log_write",
+            "description": "[write] Poke-Controller Re: のログエリア（LogPane.sub_log_queue → 結果欄＋時系列欄＋CONTROL_LOG_RING）へ進捗・メモを書き込む。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "message": {"type": "string", "description": "書き込むメッセージ"},
+                    "level": {
+                        "type": "string",
+                        "enum": ["info", "result", "warning", "error"],
+                        "default": "info",
+                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["message"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_run_command",
+            "description": "[write] 読込済みコマンドを時間上限（max_seconds）付きで開始する。応答に job_id と初期 cursor を返す。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "target": {"type": "string"},
+                    "max_seconds": {"type": "number", "minimum": 0.5, "maximum": 3600},
+                    "allow_input": {"type": "boolean"},
+                    "answers": {"type": "object"},
+                    "input_policy": {
+                        "type": "string",
+                        "enum": ["fail", "default"],
+                        "default": "fail",
+                    },
+                    "resume_from": {
+                        "type": "string",
+                        "description": "前回 checkpoint.json を引き継ぐ run_id または 'latest'（省略時は新規開始）",
+                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["target", "max_seconds", "allow_input"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_control_command",
+            "description": "[write] 実行中コマンドの停止・一時停止・再開・リロードを行う。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "action": {
+                        "type": "string",
+                        "enum": ["stop", "pause", "resume", "reload"],
+                    },
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+
+def _direct_input_tools() -> list[dict[str, Any]]:
+    """Level 2（--enable-direct-input）: 直接コントローラ入力（偵察・分類 D 用）。"""
     return [
         {
             "name": "pokecon_input_actions",
-            "description": "ボタン・十字キー・左右スティックの短い操作列を低遅延に実行する（source='ai_control'）。return_frame=true で操作直後の画像も同時返却する。各ステップに expect_change=true を付けるとサーバ側で画面変化を検証し、変化がなければ自動リトライして steps 結果（attempts/changed）を返す。",
+            "description": "[direct-input] ボタン・十字キー・左右スティックの短い操作列を低遅延に実行する（source='ai_control'）。return_frame=true で操作直後の画像も同時返却する。各ステップに expect_change=true を付けるとサーバ側で画面変化を検証し、変化がなければ自動リトライして steps 結果（attempts/changed）を返す。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -268,7 +504,7 @@ def _write_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_input_posture",
-            "description": "ttl_ms デッドマンタイマー付きでボタン/十字キー/スティック姿勢を連続保持する（更新途絶で自動解放、省略項目は中立）。",
+            "description": "[direct-input] ttl_ms デッドマンタイマー付きでボタン/十字キー/スティック姿勢を連続保持する（更新途絶で自動解放、省略項目は中立）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -296,7 +532,7 @@ def _write_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_hold",
-            "description": "指定姿勢を最大 60 秒間サーバ側で保持し、内部でデッドマンを自動更新してから解放する。別接続の pokecon_input_neutral で即時中断できる。",
+            "description": "[direct-input] 指定姿勢を最大 60 秒間サーバ側で保持し、内部でデッドマンを自動更新してから解放する。別接続の pokecon_input_neutral で即時中断できる。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -329,7 +565,7 @@ def _write_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_input_trajectory",
-            "description": "ウェイポイント列（方向/座標/ボタン＋区間時間）をサーバ側で連続再生してから解放する（合計最大 60 秒）。interpolate=true でスティック座標を線形補間でき、別接続の pokecon_input_neutral で即時中断できる。",
+            "description": "[direct-input] ウェイポイント列（方向/座標/ボタン＋区間時間）をサーバ側で連続再生してから解放する（合計最大 60 秒）。interpolate=true でスティック座標を線形補間でき、別接続の pokecon_input_neutral で即時中断できる。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -362,59 +598,6 @@ def _write_tools() -> list[dict[str, Any]]:
                     **_RETURN_FRAME_PROPS,
                 },
                 "required": ["waypoints", "allow_input"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "pokecon_input_neutral",
-            "description": "AI が保持している入力を即時中立・解放する。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "profile": _PROFILE_PROP,
-                    "all": {"type": "boolean", "default": False},
-                    "timeout_s": _TIMEOUT_S_PROP,
-                    **_RETURN_FRAME_PROPS,
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "pokecon_run_command",
-            "description": "読込済みコマンドを時間上限（max_seconds）付きで開始する。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "profile": _PROFILE_PROP,
-                    "target": {"type": "string"},
-                    "max_seconds": {"type": "number", "minimum": 0.5, "maximum": 3600},
-                    "allow_input": {"type": "boolean"},
-                    "answers": {"type": "object"},
-                    "input_policy": {
-                        "type": "string",
-                        "enum": ["fail", "default"],
-                        "default": "fail",
-                    },
-                    "timeout_s": _TIMEOUT_S_PROP,
-                },
-                "required": ["target", "max_seconds", "allow_input"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "name": "pokecon_control_command",
-            "description": "実行中コマンドの停止・一時停止・再開・リロードを行う。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "profile": _PROFILE_PROP,
-                    "action": {
-                        "type": "string",
-                        "enum": ["stop", "pause", "resume", "reload"],
-                    },
-                    "timeout_s": _TIMEOUT_S_PROP,
-                },
-                "required": ["action"],
                 "additionalProperties": False,
             },
         },
@@ -452,13 +635,55 @@ class PokeConMcpServer:
         app_dir: Path = CONTROLLER_DIR,
         default_profile: str | None = None,
         enable_write: bool = False,
+        enable_direct_input: bool = False,
         timeout: float = 5.0,
+        log_file: str | None = None,
     ) -> None:
         self._app_dir = Path(app_dir)
         self._default_profile = default_profile
-        self._enable_write = bool(enable_write)
+        # 累積階層: Level 2 (--enable-direct-input) ⊃ Level 1 (--enable-write) ⊃ Level 0
+        self._enable_direct_input = bool(enable_direct_input)
+        self._enable_write = bool(enable_write or enable_direct_input)
         self._timeout = float(timeout)
+        self._log_file = (
+            log_file if log_file is not None else os.environ.get("POKECON_MCP_LOG")
+        )
         self._clients: dict[str, tuple[str, str, ControlClient]] = {}
+
+    def _emit_trace(
+        self,
+        *,
+        tool: str,
+        elapsed_ms: float,
+        is_error: bool,
+        error_code: str | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        target = (self._log_file or "").strip()
+        if not target:
+            return
+        rec: dict[str, Any] = {
+            "ts": round(time.time(), 3),
+            "tool": tool,
+            "elapsed_ms": round(elapsed_ms, 2),
+            "is_error": is_error,
+        }
+        if error_code:
+            rec["error_code"] = error_code
+        if request_id:
+            rec["request_id"] = request_id
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        try:
+            if target.lower() == "stderr":
+                sys.stderr.write(line)
+                sys.stderr.flush()
+            else:
+                p = Path(target)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with p.open("a", encoding="utf-8") as fh:
+                    fh.write(line)
+        except OSError:
+            pass
 
     def close(self) -> None:
         for _origin, _token, client in self._clients.values():
@@ -469,6 +694,8 @@ class PokeConMcpServer:
         tools = _read_tools()
         if self._enable_write:
             tools.extend(_write_tools())
+        if self._enable_direct_input:
+            tools.extend(_direct_input_tools())
         return tools
 
     def _get_client(
@@ -503,32 +730,56 @@ class PokeConMcpServer:
             "pokecon_state",
             "pokecon_commands",
             "pokecon_logs",
+            "pokecon_request_status",
+            "pokecon_wait",
+            "pokecon_report",
             "pokecon_frame",
             "pokecon_vision_template",
+            "pokecon_vision_template_multi",
             "pokecon_vision_hsv",
+            "pokecon_vision_gemini",
         }
         write_names = {
+            "pokecon_input_neutral",
+            "pokecon_log_write",
+            "pokecon_run_command",
+            "pokecon_control_command",
+        }
+        direct_input_names = {
             "pokecon_input_actions",
             "pokecon_input_posture",
             "pokecon_hold",
             "pokecon_input_trajectory",
-            "pokecon_input_neutral",
-            "pokecon_run_command",
-            "pokecon_control_command",
         }
+        if name in direct_input_names and not self._enable_direct_input:
+            return {
+                "content": [
+                    _text_block(
+                        {
+                            "code": "direct_input_disabled",
+                            "message": "直接入力は無効です。通常は pokecon_run_command を使ってください。直接入力が本当に必要な場合のみ pokecon_mcp.py に --enable-direct-input を付与してください。",
+                        }
+                    )
+                ],
+                "isError": True,
+            }
         if name in write_names and not self._enable_write:
             return {
                 "content": [
                     _text_block(
                         {
                             "code": "write_disabled",
-                            "message": "書き込み/入力ツールを使うには pokecon_mcp.py を --enable-write 付きで起動してください",
+                            "message": "書き込み/ジョブ制御ツールを使うには pokecon_mcp.py を --enable-write 付きで起動してください",
                         }
                     )
                 ],
                 "isError": True,
             }
-        if name not in readonly_names and name not in write_names:
+        if (
+            name not in readonly_names
+            and name not in write_names
+            and name not in direct_input_names
+        ):
             return {
                 "content": [
                     _text_block(
@@ -539,10 +790,28 @@ class PokeConMcpServer:
             }
 
         is_readonly = name in readonly_names
+        t0 = time.monotonic()
         for attempt in range(2 if is_readonly else 1):
             client = self._get_client(profile, refresh=attempt > 0)
             try:
-                return self._invoke_tool(client, name, args)
+                res = self._invoke_tool(client, name, args)
+                req_id: str | None = None
+                if res.get("content"):
+                    try:
+                        parsed_meta = json.loads(str(res["content"][0].get("text", "")))
+                        if isinstance(parsed_meta, dict) and parsed_meta.get(
+                            "request_id"
+                        ):
+                            req_id = str(parsed_meta["request_id"])
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                self._emit_trace(
+                    tool=name,
+                    elapsed_ms=(time.monotonic() - t0) * 1000.0,
+                    is_error=bool(res.get("isError")),
+                    request_id=req_id,
+                )
+                return res
             except ControlApiError as exc:
                 if (
                     is_readonly
@@ -564,6 +833,17 @@ class PokeConMcpServer:
                 err_obj: dict[str, Any] = {"code": exc.code, "message": str(exc)}
                 if exc.details:
                     err_obj["details"] = exc.details
+                self._emit_trace(
+                    tool=name,
+                    elapsed_ms=(time.monotonic() - t0) * 1000.0,
+                    is_error=True,
+                    error_code=exc.code,
+                    request_id=(
+                        str(exc.details["request_id"])
+                        if exc.details and exc.details.get("request_id")
+                        else None
+                    ),
+                )
                 return {"content": [_text_block(err_obj)], "isError": True}
         return {
             "content": [
@@ -587,6 +867,28 @@ class PokeConMcpServer:
                 limit=int(args.get("limit", 200)),
             )
             return {"content": [_text_block(data_l)], "isError": False}
+        if name == "pokecon_request_status":
+            req_id_arg = str(args["id"]).strip() if args.get("id") else None
+            data_req = client.requests(request_id=req_id_arg)
+            return {"content": [_text_block(data_req)], "isError": False}
+        if name == "pokecon_wait":
+            data_w = client.wait(
+                job_id=str(args["job_id"]).strip() if args.get("job_id") else None,
+                cursor=int(args.get("cursor", 0)),
+                on=str(args["on"]).strip() if args.get("on") else None,
+                timeout_s=float(args.get("timeout_s", 25.0)),
+            )
+            return {"content": [_text_block(data_w)], "isError": False}
+        if name == "pokecon_report":
+            data_rep = client.report(
+                run_id=str(args["run_id"]).strip() if args.get("run_id") else None,
+                sections=str(args["sections"]).strip()
+                if args.get("sections")
+                else None,
+                table=str(args["table"]).strip() if args.get("table") else None,
+                limit=int(args.get("limit", 20)),
+            )
+            return {"content": [_text_block(data_rep)], "isError": False}
         if name == "pokecon_frame":
             fmt = str(args.get("format", "jpeg"))
             crop_raw = args.get("crop")
@@ -665,6 +967,17 @@ class PokeConMcpServer:
                 }
             )
             return {"content": [_text_block(res_t)], "isError": False}
+        if name == "pokecon_vision_template_multi":
+            res_tm = client.vision_eval(
+                {
+                    "kind": "template_multi",
+                    "templates": list(args["templates"]),
+                    "threshold": float(args.get("threshold", 0.7)),
+                    "use_gray": bool(args.get("use_gray", True)),
+                    "crop": args.get("crop"),
+                }
+            )
+            return {"content": [_text_block(res_tm)], "isError": False}
         if name == "pokecon_vision_hsv":
             res_h = client.vision_eval(
                 {
@@ -676,6 +989,23 @@ class PokeConMcpServer:
                 }
             )
             return {"content": [_text_block(res_h)], "isError": False}
+        if name == "pokecon_vision_gemini":
+            g_payload: dict[str, Any] = {
+                "kind": "gemini",
+                "mode": str(args.get("mode", "yes_no")),
+                "question": str(args["question"]),
+                "resolution": str(args.get("resolution", "low")),
+            }
+            if "threshold" in args:
+                g_payload["threshold"] = float(args["threshold"])
+            if "choices" in args:
+                g_payload["choices"] = list(args["choices"])
+            if "min_confidence" in args:
+                g_payload["min_confidence"] = float(args["min_confidence"])
+            if "legend" in args:
+                g_payload["legend"] = dict(args["legend"])
+            res_g = client.vision_eval(g_payload)
+            return {"content": [_text_block(res_g)], "isError": False}
         raw_timeout_s = args.get("timeout_s")
         timeout_s = (
             float(raw_timeout_s)
@@ -741,6 +1071,13 @@ class PokeConMcpServer:
                 timeout_s=timeout_s,
             )
             return _extract_inline_image_result(res_n)
+        if name == "pokecon_log_write":
+            res_lw = client.write_log(
+                str(args["message"]),
+                level=str(args.get("level", "info")),
+                timeout_s=timeout_s,
+            )
+            return {"content": [_text_block(res_lw)], "isError": False}
         if name == "pokecon_run_command":
             res_r = client.run_command(
                 str(args["target"]),
@@ -748,6 +1085,9 @@ class PokeConMcpServer:
                 allow_input=bool(args.get("allow_input", False)),
                 answers=args.get("answers"),
                 input_policy=str(args.get("input_policy", "fail")),
+                resume_from=str(args["resume_from"]).strip()
+                if args.get("resume_from")
+                else None,
                 timeout_s=timeout_s,
             )
             return {"content": [_text_block(res_r)], "isError": False}
@@ -848,10 +1188,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--enable-write",
         action="store_true",
-        help="リアルタイム入力・コマンド制御ツール（5 本）を公開する",
+        help="Level 1: ジョブ実行・制御・ログ書込・中立解放ツール（4 本）を公開する",
+    )
+    parser.add_argument(
+        "--enable-direct-input",
+        action="store_true",
+        help="Level 2: 直接リアルタイム入力ツール（4 本）も公開する（Level 1 を自動包含）",
     )
     parser.add_argument(
         "--timeout", type=float, default=5.0, help="HTTP タイムアウト秒（既定: 5.0）"
+    )
+    parser.add_argument(
+        "--log-file",
+        default=None,
+        help="MCP ツール呼び出しトレース JSONL の出力先（stderr 指定可、POKECON_MCP_LOG でも指定可）",
     )
     args = parser.parse_args(argv)
 
@@ -860,7 +1210,9 @@ def main(argv: list[str] | None = None) -> int:
         app_dir=app_dir,
         default_profile=args.profile,
         enable_write=bool(args.enable_write),
+        enable_direct_input=bool(args.enable_direct_input),
         timeout=float(args.timeout),
+        log_file=args.log_file,
     )
     try:
         for line in sys.stdin:

@@ -496,7 +496,8 @@ class _StickMirrorCamera:
         return True
 
     def readFrameWithSeq(self, copy: bool = False) -> tuple[np.ndarray, int]:
-        tilted = self._sender.snapshot()["ly"] == 255
+        # protocol の UP (y=255) は Sender/HID では ly=0（画面上向き）へ反転される
+        tilted = self._sender.snapshot()["ly"] == 0
         frame = self._tilted if tilted else self._black
         self._seq += 1
         return (frame.copy() if copy else frame), self._seq

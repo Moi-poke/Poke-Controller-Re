@@ -18,13 +18,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from pokecon.domain.Keys import Button, Direction, Hat, Stick
+from pokecon.domain.Keys import Button, Hat
 from pokecon.domain.config import sanitize_profile
 from pokecon.domain.log_model import PROBLEM_LEVELS, LogEntry
 
 PROTOCOL_VERSION = 1
 CONTROL_MODE_READONLY = "readonly"
 CONTROL_MODE_READWRITE = "readwrite"
+CONTROL_MODE_DIRECT_INPUT = "direct_input"
 DEFAULT_PROFILE_KEY = "default"
 AI_CONTROL_SOURCE = "ai_control"
 
@@ -320,6 +321,61 @@ def parse_logs_query(params: Mapping[str, list[str]]) -> tuple[str, int, int]:
     return tab, since, limit
 
 
+def parse_wait_query(
+    params: Mapping[str, list[str]],
+) -> tuple[str | None, int, tuple[str, ...] | None, float]:
+    """GET /v1/wait のクエリを検証し (job_id, cursor, on_kinds, timeout_s) を返す。"""
+    job_id = params.get("job_id", [""])[0].strip() or None
+    raw_cursor = (params.get("cursor", ["0"])[0] or "0").strip()
+    try:
+        cursor = int(raw_cursor)
+    except ValueError as exc:
+        raise ValueError("cursor は 0 以上の整数で指定してください") from exc
+    if cursor < 0:
+        raise ValueError("cursor は 0 以上の整数で指定してください")
+
+    raw_on = (params.get("on", [""])[0] or "").strip()
+    kinds: tuple[str, ...] | None = None
+    if raw_on:
+        parsed_kinds = tuple(p.strip().lower() for p in raw_on.split(",") if p.strip())
+        if parsed_kinds:
+            kinds = parsed_kinds
+
+    raw_timeout = (params.get("timeout_s", ["25"])[0] or "25").strip()
+    try:
+        timeout_s = float(raw_timeout)
+    except ValueError as exc:
+        raise ValueError("timeout_s は数値で指定してください") from exc
+    if not math.isfinite(timeout_s) or timeout_s < 0.0:
+        raise ValueError("timeout_s は 0 以上の有限数値で指定してください")
+    timeout_s = min(30.0, timeout_s)
+    return job_id, cursor, kinds, timeout_s
+
+
+def parse_reports_query(
+    params: Mapping[str, list[str]],
+) -> tuple[str | None, tuple[str, ...] | None, str | None, int]:
+    """GET /v1/reports のクエリを検証し (run_id, sections, table, limit) を返す。"""
+    run_id = params.get("run_id", [""])[0].strip() or None
+    if run_id and (".." in run_id or "/" in run_id or "\\" in run_id):
+        raise ValueError("run_id にパス区切りや '..' は使えません")
+    raw_sec = (params.get("sections", [""])[0] or "").strip()
+    sections: tuple[str, ...] | None = None
+    if raw_sec:
+        parsed_sec = tuple(p.strip().lower() for p in raw_sec.split(",") if p.strip())
+        if parsed_sec:
+            sections = parsed_sec
+    table_name = params.get("table", [""])[0].strip() or None
+    raw_limit = (params.get("limit", ["20"])[0] or "20").strip()
+    try:
+        limit = int(raw_limit)
+    except ValueError as exc:
+        raise ValueError("limit は正の整数で指定してください") from exc
+    if not (1 <= limit <= 200):
+        raise ValueError("limit は 1〜200 の範囲で指定してください")
+    return run_id, sections, table_name, limit
+
+
 @dataclass(frozen=True, slots=True)
 class ControlLogItem:
     """ControlLogRing 内の 1 行（単調増加 seq 付き）。"""
@@ -496,6 +552,7 @@ class RunCommandRequest:
     max_seconds: float
     answers: dict[str, Any] = field(default_factory=dict)
     input_policy: str = "fail"
+    resume_from: str | None = None
 
 
 def parse_run_payload(payload: Mapping[str, Any]) -> RunCommandRequest:
@@ -563,11 +620,35 @@ def parse_run_payload(payload: Mapping[str, Any]) -> RunCommandRequest:
             status=400,
         )
 
+    raw_resume = payload.get("resume_from")
+    resume_from: str | None = None
+    if raw_resume is not None:
+        if not isinstance(raw_resume, str):
+            raise ControlOperationError(
+                "invalid_request",
+                "resume_from は run_id または 'latest' の文字列で指定してください",
+                status=400,
+            )
+        cleaned_resume = raw_resume.strip()
+        if cleaned_resume:
+            if (
+                ".." in cleaned_resume
+                or "/" in cleaned_resume
+                or "\\" in cleaned_resume
+            ):
+                raise ControlOperationError(
+                    "invalid_request",
+                    "resume_from にパス区切りや '..' は使えません",
+                    status=400,
+                )
+            resume_from = cleaned_resume
+
     return RunCommandRequest(
         target=target,
         max_seconds=max_seconds,
         answers=answers,
         input_policy=policy,
+        resume_from=resume_from,
     )
 
 
@@ -707,6 +788,16 @@ def _clamp_u8(val: int) -> int:
     return max(0, min(255, int(val)))
 
 
+def _stick_polar_to_xy(angle_deg: float, mag: float) -> tuple[int, int]:
+    """角度（0°=RIGHT, 90°=UP, 180°=LEFT, -90°=DOWN）と強度を対称な (x, y) へ変換する。"""
+    rad = math.radians(angle_deg)
+    dx = math.cos(rad) * mag
+    dy = math.sin(rad) * mag
+    x = STICK_CENTER + round(dx * (255 - STICK_CENTER if dx >= 0.0 else STICK_CENTER))
+    y = STICK_CENTER + round(dy * (255 - STICK_CENTER if dy >= 0.0 else STICK_CENTER))
+    return (_clamp_u8(x), _clamp_u8(y))
+
+
 def _parse_stick(raw: Any, side: str) -> tuple[int, int]:
     """スティック指定を (x, y)（0..255、UP=y=255, RIGHT=x=255）へ変換する。"""
     label = f"{side}_stick"
@@ -724,9 +815,7 @@ def _parse_stick(raw: Any, side: str) -> tuple[int, int]:
                 f"未知の {label} 方向です: {key}（有効値: {valid}）",
                 status=400,
             )
-        stick_enum = Stick.LEFT if side == "left" else Stick.RIGHT
-        d = Direction(stick_enum, angle, 1.0)
-        return (_clamp_u8(d.x), _clamp_u8(d.y))
+        return _stick_polar_to_xy(angle, 1.0)
     if isinstance(raw, Mapping):
         if "x" in raw or "y" in raw:
             x = _parse_int_bounded(
@@ -779,9 +868,7 @@ def _parse_stick(raw: Any, side: str) -> tuple[int, int]:
                     f"{label}.mag は 0.0〜1.0 の範囲で指定してください",
                     status=400,
                 )
-            stick_enum = Stick.LEFT if side == "left" else Stick.RIGHT
-            d = Direction(stick_enum, angle, mag)
-            return (_clamp_u8(d.x), _clamp_u8(d.y))
+            return _stick_polar_to_xy(angle, mag)
     raise ControlOperationError(
         "invalid_request",
         f"{label} は方向名 / {{x, y}} / {{angle, mag}} / null のいずれかで指定してください",

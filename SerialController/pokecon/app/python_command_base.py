@@ -147,12 +147,34 @@ class PythonCommand(
         # Start 前に確定した実行時引数（key → 値）。
         # GUI が `pokecon_input_values` を設定し、do() は input_value で読む。
         self.pokecon_input_values: dict[str, Any] = {}
+        # CommandRunner が実行ごとに注入する RunContext（report / state）。
+        # 単体テスト等で直接生成された場合はプロパティアクセス時にインメモリ生成する。
+        self._run_context: Any = None
 
         # __post_init__ は do_safe 経由でしか呼ばれない。do() を直接呼ぶ
         # 使い方をされたときに AttributeError にならないよう None で初期化する。
         self.Discord: Any = None
 
         self.traceback_limit = 5
+
+    def _ensure_run_context(self) -> Any:
+        if self._run_context is None:
+            from pokecon.runtime.command_context import RunContext
+
+            self._run_context = RunContext(
+                command_name=str(getattr(self, "NAME", self.__class__.__name__))
+            )
+        return self._run_context
+
+    @property
+    def report(self) -> Any:
+        """実行レポート（record / table / flag / summary）への窓口。"""
+        return self._ensure_run_context().report
+
+    @property
+    def state(self) -> Any:
+        """再開状態（restore / checkpoint）への窓口。"""
+        return self._ensure_run_context().state
 
     def __post_init__(self) -> None:
         self.Discord = Discord_Notify()

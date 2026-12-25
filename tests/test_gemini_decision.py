@@ -216,7 +216,7 @@ def test_client_decide_yes_no_choice_score_and_batch_with_fake_sdk() -> None:
     assert score.legend["2"] == "完了"
 
     sent = endpoint.calls[0]
-    assert sent["model"] == "gemini-decision-1"
+    assert sent["model"] == "gemini-decision-2"
     assert sent["input"][0] == {"type": "text", "text": "Switch 画面"}
     assert sent["input"][1]["resolution"] == "low"
     assert sent["input"][1]["mime_type"] == "image/jpeg"

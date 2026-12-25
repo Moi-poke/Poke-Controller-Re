@@ -418,6 +418,7 @@ def test_control_server_realtime_input_return_frame_and_keepalive(
         base_dir=app_dir,
         profile="rt_prof",
         write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -502,7 +503,11 @@ def test_expect_change_retries_until_frame_changes(tmp_path: Path) -> None:
     # 1回目は画面が変わらず、リトライで変わる
     writer = _FrameChangingWriter(provider, [black.copy(), _block_frame()])
     server = ControlServer(
-        provider, base_dir=app_dir, profile="expect_prof", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="expect_prof",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -571,7 +576,11 @@ def test_expect_change_recheck_avoids_double_send_on_capture_lag(
     provider = _LaggyProvider(app_dir, black.copy())
     writer = _PendingWriter(provider, _block_frame())
     server = ControlServer(
-        provider, base_dir=app_dir, profile="expect_lag", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="expect_lag",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -603,7 +612,11 @@ def test_expect_change_reports_unchanged_after_retries(tmp_path: Path) -> None:
     provider = _FakeProvider(app_dir, frame=black.copy())
     writer = _FrameChangingWriter(provider, [black.copy(), black.copy()])
     server = ControlServer(
-        provider, base_dir=app_dir, profile="expect_ng", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="expect_ng",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -669,7 +682,11 @@ def test_input_actions_waits_beyond_short_client_timeout(tmp_path: Path) -> None
     provider = _FakeProvider(app_dir, frame=None)
     writer = _SlowWriter()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="slow_prof", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="slow_prof",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -691,7 +708,11 @@ def test_return_frame_diff_crop(tmp_path: Path) -> None:
     provider = _FakeProvider(app_dir, frame=black.copy())
     writer = _FrameChangingWriter(provider, [_block_frame(), _block_frame()])
     server = ControlServer(
-        provider, base_dir=app_dir, profile="diff_prof", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="diff_prof",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -731,6 +752,7 @@ def test_frame_source_meta_blank_and_camera_opened(tmp_path: Path) -> None:
         base_dir=app_dir,
         profile="srcmeta_prof",
         write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -789,7 +811,11 @@ def test_control_server_delegates_to_supports_step_verify_writer(
     provider = _FakeProvider(app_dir, frame=np.zeros((120, 160, 3), dtype=np.uint8))
     writer = _NativeVerifyWriter()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="native_verify", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="native_verify",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -826,7 +852,11 @@ def test_return_frame_diff_crop_copies_baseline_against_inplace_update(
     provider = _FakeProvider(app_dir, frame=np.zeros((120, 160, 3), dtype=np.uint8))
     writer = _InPlaceWriter(provider)
     server = ControlServer(
-        provider, base_dir=app_dir, profile="diff_copy", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="diff_copy",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -854,7 +884,11 @@ def test_control_server_hold_trajectory_and_timeout_estimates(tmp_path: Path) ->
     provider = _FakeProvider(app_dir, frame=_block_frame())
     writer = _FakeWriteProvider()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="hold_traj", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="hold_traj",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -921,7 +955,11 @@ def test_diff_crop_multi_region_tile_primary_and_ae_compensation(
         provider, [two_spots, two_spots, ae_plus_spot, ae_only]
     )
     server = ControlServer(
-        provider, base_dir=app_dir, profile="diff_adv", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="diff_adv",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -1028,7 +1066,11 @@ def test_timeout_s_short_override_and_may_have_executed(tmp_path: Path) -> None:
     provider = _FakeProvider(app_dir, frame=None)
     writer = _SlowAllWriter()
     server = ControlServer(
-        provider, base_dir=app_dir, profile="to_short", write_provider=writer
+        provider,
+        base_dir=app_dir,
+        profile="to_short",
+        write_provider=writer,
+        allow_direct_input=True,
     )
     rec = server.start()
     try:
@@ -1063,5 +1105,33 @@ def test_timeout_s_short_override_and_may_have_executed(tmp_path: Path) -> None:
                 [{"press": "A", "duration_ms": 10}], allow_input=True
             )
             assert ok_res["steps_executed"] == 1
+    finally:
+        server.stop()
+
+
+def test_level1_blocks_direct_input_but_allows_neutral(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _FakeProvider(app_dir, frame=None)
+    writer = _FakeWriteProvider()
+    server = ControlServer(
+        provider,
+        base_dir=app_dir,
+        profile="lvl1_prof",
+        write_provider=writer,
+        allow_direct_input=False,
+    )
+    rec = server.start()
+    try:
+        assert rec.mode == "readwrite"
+        with ControlClient.from_record(rec) as client:
+            with pytest.raises(ControlApiError) as exc_di:
+                client.input_actions([{"press": "A"}], allow_input=True)
+            assert exc_di.value.status == 403
+            assert exc_di.value.code == "mode_direct_input_disabled"
+            assert "--control-api-direct-input" in str(exc_di.value)
+
+            # 安全解除の neutral は Level 1 でも許可
+            neu = client.input_neutral()
+            assert neu["status"] == "neutral"
     finally:
         server.stop()
