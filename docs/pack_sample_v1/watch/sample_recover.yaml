@@ -1,0 +1,11 @@
+rules:
+  sample_pause_on_white:
+    action: pause
+    max_attempts: 1
+    cooldown_s: 2.0
+    when:
+      kind: hsv
+      lower: [0, 0, 240]
+      upper: [179, 15, 255]
+      ratio: 0.95
+    note: 全面白画面で安全停止するサンプルルール

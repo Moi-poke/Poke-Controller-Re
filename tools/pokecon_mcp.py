@@ -8,8 +8,8 @@
 
 使い方:
     uv run --frozen python tools/pokecon_mcp.py                         # Level 0: 読み取り専用（14 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・キュー・制御・資産登録・ログ書込・中立解放（22 本）
-    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（26 本、Level 1 を自動包含）
+    uv run --frozen python tools/pokecon_mcp.py --enable-write          # Level 1: +ジョブ実行・キュー・制御・資産登録・promote・ログ書込・中立解放（23 本）
+    uv run --frozen python tools/pokecon_mcp.py --enable-direct-input   # Level 2: +直接入力（27 本、Level 1 を自動包含）
 """
 
 from __future__ import annotations
@@ -579,6 +579,37 @@ def _write_tools() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "pokecon_promote",
+            "description": "[write] 実験中資産（既定 Packs/_draft/）と任意スクリプトを Packs/<pack_name>/（format: 1）へ昇格する。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "pack_name": {"type": "string", "description": "昇格先パック名"},
+                    "version": {"type": "string", "default": "0.1.0"},
+                    "author": {"type": "string", "default": "local"},
+                    "description": {"type": "string", "default": ""},
+                    "kind": {
+                        "type": "string",
+                        "enum": ["core", "task", "script"],
+                        "default": "task",
+                    },
+                    "entry_source": {
+                        "type": "string",
+                        "description": "Commands/PythonCommands/ 相対または絶対パス（core では省略可）",
+                    },
+                    "requires": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "source_pack": {"type": "string", "default": "_draft"},
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["pack_name"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "pokecon_control_command",
             "description": "[write] 実行中コマンドの停止・一時停止・再開・リロードを行う。",
             "inputSchema": {
@@ -873,6 +904,7 @@ class PokeConMcpServer:
             "pokecon_region_add",
             "pokecon_queue_add",
             "pokecon_queue_clear",
+            "pokecon_promote",
             "pokecon_run_command",
             "pokecon_control_command",
         }
@@ -1279,6 +1311,23 @@ class PokeConMcpServer:
                 "content": [_text_block(client.queue_clear(timeout_s=timeout_s))],
                 "isError": False,
             }
+        if name == "pokecon_promote":
+            res_pr = client.promote(
+                str(args["pack_name"]),
+                version=str(args.get("version", "0.1.0")),
+                author=str(args.get("author", "local")),
+                description=str(args.get("description", "")),
+                kind=str(args.get("kind", "task")),
+                entry_source=str(args["entry_source"]).strip()
+                if args.get("entry_source")
+                else None,
+                requires=list(args["requires"])
+                if isinstance(args.get("requires"), list)
+                else None,
+                source_pack=str(args.get("source_pack", "_draft")),
+                timeout_s=timeout_s,
+            )
+            return {"content": [_text_block(res_pr)], "isError": False}
         if name == "pokecon_run_command":
             res_r = client.run_command(
                 str(args["target"]),

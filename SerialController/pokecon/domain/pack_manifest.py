@@ -37,6 +37,21 @@ _REQUIRED_FIELDS = (
     "minAppVersion",
     "templates",
 )
+_REQUIRED_FIELDS_V1 = (
+    "name",
+    "version",
+    "author",
+    "description",
+    "minAppVersion",
+    "templates",
+)
+VALID_PACK_FORMATS: frozenset[int] = frozenset({0, 1})
+VALID_PACK_KINDS: frozenset[str] = frozenset({"core", "task", "script"})
+
+
+def pack_slug(name: str) -> str:
+    """パック名から Python 名前空間用の slug を作る（例: swsh-core -> swsh_core）。"""
+    return str(name).replace("-", "_")
 
 
 @dataclass(frozen=True)
@@ -50,6 +65,14 @@ class PackManifest:
     entry: str
     minAppVersion: str
     templates: list[str]
+    format: int = 0
+    kind: str = "script"
+    requires: tuple[str, ...] = ()
+    skill: str = ""
+    scenes: str = ""
+    regions: str = ""
+    watch: tuple[str, ...] = ()
+    lib: tuple[str, ...] = ()
 
 
 def _rel_parts(value: str) -> list[str]:
@@ -111,12 +134,76 @@ def _is_bad_rel(value: str, *, need_py: bool = False) -> str | None:
     return None
 
 
+def _validate_v1_extras(data: dict[str, object]) -> list[str]:
+    """format: 1 固有の任意項目（kind/requires/skill/scenes/regions/watch/lib）を検査する。"""
+    errors: list[str] = []
+    name = str(data.get("name", ""))
+    kind = str(data.get("kind", "script")).strip().lower()
+    if kind not in VALID_PACK_KINDS:
+        errors.append("`kind` は `core` / `task` / `script` のいずれかにしてください")
+    raw_req = data.get("requires", [])
+    if not isinstance(raw_req, list):
+        errors.append("`requires` は文字列配列にしてください")
+    else:
+        for req in raw_req:
+            if not isinstance(req, str) or not req.strip():
+                errors.append(f"`requires` の要素は空でない文字列です: {req!r}")
+    for key in ("skill", "scenes", "regions"):
+        val = data.get(key)
+        if val is None or val == "":
+            continue
+        if not isinstance(val, str):
+            errors.append(f"`{key}` は相対パス文字列にしてください")
+            continue
+        reason = _is_bad_rel(val)
+        if reason is not None:
+            errors.append(f"`{key}` が不正です（{reason}）: {val!r}")
+    raw_watch = data.get("watch", [])
+    if not isinstance(raw_watch, list):
+        errors.append("`watch` は相対パス配列にしてください")
+    else:
+        for item in raw_watch:
+            if not isinstance(item, str):
+                errors.append(f"`watch` の要素は文字にしてください: {item!r}")
+                continue
+            reason = _is_bad_rel(item)
+            if reason is not None:
+                errors.append(f"`watch` が不正です（{reason}）: {item!r}")
+    raw_lib = data.get("lib", [])
+    if not isinstance(raw_lib, list):
+        errors.append("`lib` は相対パス配列にしてください")
+    else:
+        expected_prefix = f"lib/{pack_slug(name)}/"
+        for item in raw_lib:
+            if not isinstance(item, str):
+                errors.append(f"`lib` の要素は文字にしてください: {item!r}")
+                continue
+            reason = _is_bad_rel(item, need_py=True)
+            if reason is not None:
+                errors.append(f"`lib` が不正です（{reason}）: {item!r}")
+                continue
+            norm = item.replace("\\", "/")
+            if not norm.startswith(expected_prefix):
+                errors.append(
+                    f"`lib` は名前空間衝突防止のため `{expected_prefix}...` 配下にしてください: {item!r}"
+                )
+    return errors
+
+
 def validate_manifest_data(data: object) -> list[str]:
     """未検証 dict を検査し、異常の一覧（日本語）を返す。空なら正常。"""
     if not isinstance(data, dict):
         return ["manifest は JSON オブジェクトで書いてください"]
     errors: list[str] = []
-    for field in _REQUIRED_FIELDS:
+    raw_fmt = data.get("format", 0)
+    if isinstance(raw_fmt, bool) or raw_fmt not in (0, 1):
+        return ["`format` は 0 または 1（省略時は 0）にしてください"]
+    fmt = int(raw_fmt)
+    kind = str(data.get("kind", "script")).strip().lower() if fmt == 1 else "script"
+    req_fields = (
+        _REQUIRED_FIELDS_V1 if (fmt == 1 and kind == "core") else _REQUIRED_FIELDS
+    )
+    for field in req_fields:
         if field not in data:
             errors.append(f"`{field}` がありません")
     if errors:
@@ -145,8 +232,10 @@ def validate_manifest_data(data: object) -> list[str]:
             errors.append(f"`{field}` を1文字以上書いてください")
         elif len(value) > limit:
             errors.append(f"`{field}` は{limit}文字以内にしてください")
-    entry = data["entry"]
-    if not isinstance(entry, str):
+    entry = data.get("entry", "")
+    if fmt == 1 and kind == "core" and (entry is None or entry == ""):
+        pass
+    elif not isinstance(entry, str):
         errors.append(
             "`entry` は `PythonCommands/` からの相対 `.py` パスで書いてください"
         )
@@ -184,6 +273,8 @@ def validate_manifest_data(data: object) -> list[str]:
                     f"（例: {example}）。"
                     "素の名前は既存配布との衝突のため新規では使えません"
                 )
+    if fmt == 1:
+        errors.extend(_validate_v1_extras(data))
     return errors
 
 
@@ -206,35 +297,67 @@ def load_manifest(path: str | Path) -> PackManifest:
     assert isinstance(data, dict)
     templates = data["templates"]
     assert isinstance(templates, list)
+    fmt = int(data.get("format", 0))
+    kind = str(data.get("kind", "script")).strip().lower() if fmt == 1 else "script"
+    raw_entry = data.get("entry")
+    entry = str(raw_entry) if isinstance(raw_entry, str) else ""
     return PackManifest(
         name=data["name"],
         version=data["version"],
         author=data["author"],
         description=data["description"],
-        entry=data["entry"],
+        entry=entry,
         minAppVersion=data["minAppVersion"],
         templates=[str(v) for v in templates],
+        format=fmt,
+        kind=kind,
+        requires=tuple(str(v) for v in (data.get("requires") or ()))
+        if fmt == 1
+        else (),
+        skill=str(data.get("skill") or "") if fmt == 1 else "",
+        scenes=str(data.get("scenes") or "") if fmt == 1 else "",
+        regions=str(data.get("regions") or "") if fmt == 1 else "",
+        watch=tuple(str(v) for v in (data.get("watch") or ())) if fmt == 1 else (),
+        lib=tuple(str(v) for v in (data.get("lib") or ())) if fmt == 1 else (),
     )
 
 
 def validate_package_layout(pkg_dir: str | Path) -> list[str]:
-    """展開済み配置（pokecon.json＋Commands/PythonCommands＋Template）を検査する。"""
+    """展開済み配置（pokecon.json＋Commands/PythonCommands＋Template＋v1資産）を検査する。"""
     base = Path(pkg_dir)
     try:
         manifest = load_manifest(base / MANIFEST_FILENAME)
     except ValueError as e:
         return [str(e)]
     errors: list[str] = []
-    entry = (
-        base / "Commands" / "PythonCommands" / PurePosixPath(manifest.entry).as_posix()
-    )
-    if not entry.is_file():
-        errors.append(
-            f"`entry` の実体がありません: Commands/PythonCommands/{manifest.entry}"
+    if manifest.entry:
+        entry = (
+            base
+            / "Commands"
+            / "PythonCommands"
+            / PurePosixPath(manifest.entry).as_posix()
         )
+        if not entry.is_file():
+            errors.append(
+                f"`entry` の実体がありません: Commands/PythonCommands/{manifest.entry}"
+            )
     for item in manifest.templates:
         if not (base / "Template" / PurePosixPath(item).as_posix()).is_file():
             errors.append(f"`templates` の実体がありません: Template/{item}")
+    if manifest.format == 1:
+        for label, rel in (
+            ("skill", manifest.skill),
+            ("scenes", manifest.scenes),
+            ("regions", manifest.regions),
+        ):
+            if rel and not (base / PurePosixPath(rel).as_posix()).is_file():
+                errors.append(f"`{label}` の実体がありません: {rel}")
+        for rel in manifest.watch:
+            if not (base / PurePosixPath(rel).as_posix()).is_file():
+                errors.append(f"`watch` の実体がありません: {rel}")
+        for rel in manifest.lib:
+            if not (base / PurePosixPath(rel).as_posix()).is_file():
+                errors.append(f"`lib` の実体がありません: {rel}")
     return errors
 
 

@@ -1,0 +1,9 @@
+scenes:
+  bright_screen:
+    priority: 1
+    when:
+      kind: hsv
+      lower: [0, 0, 220]
+      upper: [179, 30, 255]
+      ratio: 0.9
+    note: 明るい単色画面のサンプル判定

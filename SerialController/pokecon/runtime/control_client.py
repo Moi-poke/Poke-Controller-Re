@@ -659,6 +659,38 @@ class ControlClient:
             )
         )
 
+    def promote(
+        self,
+        pack_name: str,
+        *,
+        version: str = "0.1.0",
+        author: str = "local",
+        description: str = "",
+        kind: str = "task",
+        entry_source: str | None = None,
+        requires: list[str] | None = None,
+        source_pack: str = "_draft",
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "pack_name": pack_name,
+            "version": version,
+            "author": author,
+            "description": description,
+            "kind": kind,
+            "source_pack": source_pack,
+        }
+        if entry_source:
+            payload["entry_source"] = entry_source
+        if requires:
+            payload["requires"] = list(requires)
+        effective = self._resolve_timeout(timeout_s)
+        return dict(
+            self._request_json(
+                "POST", "/v1/promote", payload=payload, timeout=effective
+            )
+        )
+
     def control_command(
         self, action: str, *, timeout_s: float | None = None
     ) -> dict[str, Any]:

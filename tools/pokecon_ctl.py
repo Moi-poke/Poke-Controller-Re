@@ -460,6 +460,20 @@ def _build_parser() -> argparse.ArgumentParser:
     qadd.add_argument("--allow-input", action="store_true")
     qadd.add_argument("--resume-from", default=None)
 
+    prom_p = sub.add_parser(
+        "promote",
+        parents=[common],
+        help="_draft 資産と任意スクリプトを Packs/<pack_name>/（format: 1）へ昇格する",
+    )
+    prom_p.add_argument("pack_name", help="昇格先パック名")
+    prom_p.add_argument("--version", default="0.1.0")
+    prom_p.add_argument("--author", default="local")
+    prom_p.add_argument("--description", default="")
+    prom_p.add_argument("--kind", choices=["core", "task", "script"], default="task")
+    prom_p.add_argument("--entry-source", default=None)
+    prom_p.add_argument("--requires", nargs="*", default=None)
+    prom_p.add_argument("--source-pack", default="_draft")
+
     rep_play_p = sub.add_parser(
         "replay",
         help="静止画シーケンスを Switch なしで検証する（モード A: 認識/M7、モード B: --target-command 指定）",
@@ -760,6 +774,17 @@ def _dispatch_read_meta(
             max_seconds=args.max_seconds,
             allow_input=True,
             resume_from=args.resume_from,
+        )
+    if cmd == "promote":
+        return True, client.promote(
+            args.pack_name,
+            version=args.version,
+            author=args.author,
+            description=args.description,
+            kind=args.kind,
+            entry_source=args.entry_source,
+            requires=args.requires,
+            source_pack=args.source_pack,
         )
     return False, None
 

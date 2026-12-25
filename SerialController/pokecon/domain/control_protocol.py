@@ -486,6 +486,32 @@ def parse_queue_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def parse_promote_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """POST /v1/promote の本文を検証して辞書で返す。"""
+    pack_name = str(payload.get("pack_name", "") or "").strip()
+    if not pack_name:
+        raise ControlOperationError(
+            "invalid_request", "pack_name は必須です", status=400
+        )
+    raw_req = payload.get("requires", [])
+    requires = (
+        tuple(str(r).strip() for r in raw_req if str(r).strip())
+        if isinstance(raw_req, list)
+        else ()
+    )
+    entry_src = payload.get("entry_source")
+    return {
+        "pack_name": pack_name,
+        "version": str(payload.get("version", "0.1.0") or "0.1.0").strip(),
+        "author": str(payload.get("author", "local") or "local").strip(),
+        "description": str(payload.get("description", "") or "").strip(),
+        "kind": str(payload.get("kind", "task") or "task").strip().lower(),
+        "entry_source": str(entry_src).strip() if entry_src else None,
+        "requires": requires,
+        "source_pack": str(payload.get("source_pack", "_draft") or "_draft").strip(),
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ControlLogItem:
     """ControlLogRing 内の 1 行（単調増加 seq 付き）。"""

@@ -542,6 +542,21 @@ class CommandPanel:
         self.mcu_loader = CommandLoader(mcu_dir, McuCommandBase.McuCommand)
 
         self.py_classes = self.py_loader.load()
+        try:
+            from pokecon.runtime.pack_promote import load_pack_command_classes
+
+            existing_ids = {
+                (c.__name__, getattr(c, "NAME", "")) for c in self.py_classes
+            }
+            for cls in load_pack_command_classes(
+                WindowUtils.APP_DIR, PythonCommandBase.PythonCommand
+            ):
+                key = (cls.__name__, getattr(cls, "NAME", ""))
+                if key not in existing_ids:
+                    self.py_classes.append(cls)
+                    existing_ids.add(key)
+        except Exception:
+            logger.debug("Packs/ 配下のコマンド読込をスキップしました")
         self.mcu_classes = self.mcu_loader.load()
         if not self.py_classes and not self.mcu_classes:
             # 全滅は「壊れたコマンドが1つある」とは症状が違う。

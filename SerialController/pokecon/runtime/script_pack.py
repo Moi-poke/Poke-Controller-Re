@@ -81,6 +81,32 @@ def _confined_path(app: Path, rel: str) -> Path | None:
     return target
 
 
+def _prune_empty_dirs(app: Path, rels: list[str], *, roots: set[Path]) -> None:
+    """削除済みファイルの親フォルダが空であれば roots 未満まで畳む。"""
+    try:
+        base = app.resolve()
+        resolved_roots = {r.resolve() for r in roots}
+    except OSError:
+        base = app
+        resolved_roots = set(roots)
+    for rel in rels:
+        confined = _confined_path(app, rel)
+        if confined is None:
+            continue
+        folder = confined.parent
+        while folder != base and folder not in resolved_roots and folder.is_dir():
+            try:
+                next(folder.iterdir())
+                break
+            except StopIteration:
+                try:
+                    folder.rmdir()
+                except OSError as e:
+                    logger.warning(f"空フォルダを消せません: {folder}（{e}）")
+                    break
+                folder = folder.parent
+
+
 def _atomic_copy(src: Path, dst: Path) -> None:
     """一時ファイル経由で写す。書けたらのみ置き換える。"""
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -138,6 +164,10 @@ class InstalledRecord:
     installed_at: str
     zip_name: str
     dependencies: list[str] = field(default_factory=list)
+    format: int = 0
+    kind: str = "script"
+    requires: list[str] = field(default_factory=list)
+    pack_dir: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
@@ -147,18 +177,24 @@ class InstalledRecord:
         data = json.loads(text)
         raw_deps = data.get("dependencies", [])
         deps = [str(v) for v in raw_deps] if isinstance(raw_deps, list) else []
+        raw_req = data.get("requires", [])
+        reqs = [str(v) for v in raw_req] if isinstance(raw_req, list) else []
         return InstalledRecord(
             name=str(data["name"]),
             version=str(data["version"]),
             author=str(data["author"]),
             description=str(data["description"]),
-            entry=str(data["entry"]),
+            entry=str(data.get("entry", "")),
             minAppVersion=str(data["minAppVersion"]),
             templates=[str(v) for v in data["templates"]],
             files=[str(v) for v in data["files"]],
             installed_at=str(data["installed_at"]),
             zip_name=str(data["zip_name"]),
             dependencies=deps,
+            format=int(data.get("format", 0)),
+            kind=str(data.get("kind", "script")),
+            requires=reqs,
+            pack_dir=str(data.get("pack_dir", "")),
         )
 
 
@@ -290,6 +326,96 @@ def install_dependencies(
     )
 
 
+def _check_pack_requires(app: Path, manifest: pack_manifest.PackManifest) -> list[str]:
+    """format: 1 の requires 依存パック不足一覧を返す。"""
+    if manifest.format != 1 or not manifest.requires:
+        return []
+    unsatisfied: list[str] = []
+    for req in manifest.requires:
+        if ">=" in req:
+            r_name, r_ver = (p.strip() for p in req.split(">=", 1))
+        elif "==" in req:
+            r_name, r_ver = (p.strip() for p in req.split("==", 1))
+        else:
+            r_name, r_ver = req.strip(), ""
+        rec_dep = read_record(app, r_name)
+        if rec_dep is None:
+            unsatisfied.append(f"{req}（未導入）")
+        elif r_ver and not _is_app_compatible(r_ver, rec_dep.version):
+            unsatisfied.append(f"{req}（導入済み {rec_dep.version}）")
+    return unsatisfied
+
+
+def _collect_missing_deps(
+    staged: Path, manifest: pack_manifest.PackManifest
+) -> list[str]:
+    missing: list[str] = []
+    if manifest.entry:
+        staged_entry = (
+            staged
+            / "Commands"
+            / "PythonCommands"
+            / PurePosixPath(manifest.entry).as_posix()
+        )
+        missing.extend(pack_zip.missing_third_party(staged_entry))
+    if manifest.format == 1:
+        for lib_rel in manifest.lib:
+            lib_entry = staged / PurePosixPath(lib_rel).as_posix()
+            if lib_entry.is_file():
+                for m_pkg in pack_zip.missing_third_party(lib_entry):
+                    if m_pkg not in missing:
+                        missing.append(m_pkg)
+    return missing
+
+
+def _collect_install_pairs(
+    staged: Path, manifest: pack_manifest.PackManifest
+) -> tuple[list[str], list[tuple[str, str]]]:
+    src_rels: list[str] = []
+    if manifest.entry:
+        entry_rel = (
+            "Commands/PythonCommands/" + PurePosixPath(manifest.entry).as_posix()
+        )
+        src_rels.append(entry_rel)
+        json_rel = PurePosixPath(entry_rel).with_suffix(".blockly.json").as_posix()
+        if (staged / json_rel).is_file():
+            src_rels.append(json_rel)
+    src_rels.extend(
+        "Template/" + PurePosixPath(t).as_posix() for t in manifest.templates
+    )
+    if manifest.format == 1:
+        for opt_rel in (manifest.skill, manifest.scenes, manifest.regions):
+            if opt_rel:
+                src_rels.append(PurePosixPath(opt_rel).as_posix())
+        src_rels.extend(PurePosixPath(w).as_posix() for w in manifest.watch)
+        src_rels.extend(PurePosixPath(lb).as_posix() for lb in manifest.lib)
+        if (staged / pack_manifest.MANIFEST_FILENAME).is_file():
+            src_rels.append(pack_manifest.MANIFEST_FILENAME)
+        pack_prefix = f"Packs/{manifest.name}/"
+        rels = [f"{pack_prefix}{r}" for r in src_rels]
+    else:
+        rels = list(src_rels)
+    return rels, list(zip(src_rels, rels, strict=True))
+
+
+def _remove_migrated_v0_files(app: Path, old: InstalledRecord) -> None:
+    """v0 フラット配置ファイルを削除して二重ロードを防ぐ。"""
+    for old_rel in old.files:
+        old_path = _confined_path(app, old_rel)
+        if old_path is not None and old_path.is_file():
+            try:
+                old_path.unlink()
+            except OSError as e:
+                logger.warning(
+                    f"v0→v1 移行で旧ファイルを削除できません: {old_path}（{e}）"
+                )
+    _prune_empty_dirs(
+        app,
+        old.files,
+        roots={app / "Commands" / "PythonCommands", app / "Template"},
+    )
+
+
 def install_zip(
     app_dir: str | Path,
     zip_path: str | Path,
@@ -330,13 +456,17 @@ def install_zip(
                     f"（現在 {app_version}）。アプリを更新してください。"
                 ),
             )
-        staged_entry = (
-            staged
-            / "Commands"
-            / "PythonCommands"
-            / PurePosixPath(manifest.entry).as_posix()
-        )
-        missing = pack_zip.missing_third_party(staged_entry)
+        unsatisfied = _check_pack_requires(app, manifest)
+        if unsatisfied:
+            return InstallResult(
+                status="failed",
+                manifest=manifest,
+                message=(
+                    f"{manifest.name} の依存パックが不足しています: "
+                    + ", ".join(unsatisfied)
+                ),
+            )
+        missing = _collect_missing_deps(staged, manifest)
         if missing and not allow_install_deps:
             return InstallResult(
                 status="confirm-install-deps",
@@ -367,15 +497,8 @@ def install_zip(
                     f"版 {manifest.version} に更新します。上書きしてよいですか。"
                 ),
             )
-        entry_rel = (
-            "Commands/PythonCommands/" + PurePosixPath(manifest.entry).as_posix()
-        )
-        rels = [entry_rel] + [
-            "Template/" + PurePosixPath(t).as_posix() for t in manifest.templates
-        ]
-        json_rel = PurePosixPath(entry_rel).with_suffix(".blockly.json").as_posix()
-        if (staged / json_rel).is_file():
-            rels.append(json_rel)
+        is_v1 = manifest.format == 1
+        rels, file_pairs = _collect_install_pairs(staged, manifest)
         if old is None:
             collisions: list[str] = []
             for rel in rels:
@@ -413,6 +536,9 @@ def install_zip(
         backup_root = app / RECORD_DIRNAME / BACKUP_DIRNAME / f"{manifest.name}_{stamp}"
         backed = False
         backed_rels: set[str] = set()
+        migrating_v0_to_v1 = (
+            old is not None and old.format == 0 and manifest.format == 1
+        )
         try:
             for rel in rels:
                 confined = _confined_path(app, rel)
@@ -428,18 +554,26 @@ def install_zip(
                     shutil.copy2(existed, target)
                     backed = True
                     backed_rels.add(rel)
+            if migrating_v0_to_v1 and old is not None:
+                for old_rel in old.files:
+                    old_path = _confined_path(app, old_rel)
+                    if old_path is not None and old_path.is_file():
+                        target = backup_root / PurePosixPath(old_rel).as_posix()
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(old_path, target)
+                        backed = True
         except OSError as e:
             logger.warning(f"導入前の退避に失敗: {e}")
             return InstallResult(status="failed", message=f"導入できません: {e}")
         copied: list[str] = []
         try:
-            for rel in rels:
-                dst_confined = _confined_path(app, rel)
+            for src_rel, dst_rel in file_pairs:
+                dst_confined = _confined_path(app, dst_rel)
                 if dst_confined is None:
-                    raise OSError(f"不正な配置です: {rel!r}")
-                src = staged / PurePosixPath(rel).as_posix()
+                    raise OSError(f"不正な配置です: {dst_rel!r}")
+                src = staged / PurePosixPath(src_rel).as_posix()
                 _atomic_copy(src, dst_confined)
-                copied.append(rel)
+                copied.append(dst_rel)
         except OSError as e:
             for rel in copied:
                 try:
@@ -460,6 +594,8 @@ def install_zip(
             return InstallResult(
                 status="failed", message=f"導入に失敗しました（書き戻しました）: {e}"
             )
+        if migrating_v0_to_v1 and old is not None:
+            _remove_migrated_v0_files(app, old)
         record = InstalledRecord(
             name=manifest.name,
             version=manifest.version,
@@ -474,6 +610,10 @@ def install_zip(
             dependencies=(
                 list(deps_result.installed_deps) if deps_result is not None else []
             ),
+            format=manifest.format,
+            kind=manifest.kind,
+            requires=list(manifest.requires),
+            pack_dir=f"Packs/{manifest.name}" if is_v1 else "",
         )
         rec_path = _record_path(app, manifest.name)
         rec_path.parent.mkdir(parents=True, exist_ok=True)
@@ -534,10 +674,11 @@ def uninstall_package(app_dir: str | Path, name: str) -> UninstallResult:
         roots = {
             (app / "Commands" / "PythonCommands").resolve(),
             (app / "Template").resolve(),
+            (app / "Packs").resolve(),
         }
     except OSError:
         base = app
-        roots = {app / "Commands" / "PythonCommands", app / "Template"}
+        roots = {app / "Commands" / "PythonCommands", app / "Template", app / "Packs"}
     for rel in rec.files:
         confined = _confined_path(app, rel)
         if confined is None:

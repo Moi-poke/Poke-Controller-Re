@@ -361,9 +361,9 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         )
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5, 6]
 
-        # --enable-direct-input 単体指定時は累積階層で 26 ツール公開（Level 1 も自動包含）
+        # --enable-direct-input 単体指定時は累積階層で 27 ツール公開（Level 1 も自動包含）
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 26
+        assert len(tool_names) == 27
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
         assert "pokecon_hold" in tool_names
@@ -374,6 +374,7 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         assert "pokecon_region_add" in tool_names
         assert "pokecon_queue_add" in tool_names
         assert "pokecon_queue_clear" in tool_names
+        assert "pokecon_promote" in tool_names
         assert "pokecon_run_command" in tool_names
 
         # input_actions + return_frame -> MCP image ブロックが分離返却される

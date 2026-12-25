@@ -804,6 +804,24 @@ class AppControlAdapter:
             raise ControlOperationError("queue_full", str(exc), status=409) from None
         return {"action": "add", "job": job.to_dict(), **jq.snapshot()}
 
+    def promote(self, parsed: dict[str, Any]) -> dict[str, Any]:
+        from pokecon.runtime.pack_promote import promote_pack
+
+        try:
+            res = promote_pack(self._base_dir, **parsed)
+        except ValueError as exc:
+            raise ControlOperationError(
+                "invalid_request", str(exc), status=400
+            ) from None
+        if res.get("status") != "ok":
+            raise ControlOperationError(
+                "promote_failed",
+                "パック昇格後の検証に失敗しました",
+                status=400,
+                details={"errors": res.get("errors", [])},
+            )
+        return res
+
     def control_command(self, action: str) -> dict[str, Any]:
         if action == "stop":
             self.cancel_timers()

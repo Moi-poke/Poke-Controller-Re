@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "name": "sample-core",
+  "version": "0.1.0",
+  "author": "pokecon",
+  "description": "汎用 v1 基盤パック（kind=core、entry なし）のサンプル",
+  "minAppVersion": "0.1.0",
+  "kind": "core",
+  "requires": [],
+  "templates": [],
+  "skill": "SKILL.md",
+  "scenes": "scenes.yaml",
+  "regions": "regions.yaml",
+  "watch": ["watch/sample_recover.yaml"]
+}

@@ -54,6 +54,7 @@ from pokecon.domain.control_protocol import (
     parse_input_posture_payload,
     parse_input_trajectory_payload,
     parse_logs_query,
+    parse_promote_payload,
     parse_queue_payload,
     parse_region_add_payload,
     parse_reports_query,
@@ -406,6 +407,7 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             "/v1/templates",
             "/v1/regions",
             "/v1/queue",
+            "/v1/promote",
         )
         if route != "/v1/vision/eval" and route not in write_routes:
             self._send_error_json(
@@ -577,6 +579,18 @@ def _dispatch_write_route(
     if route == "/v1/input/trajectory":
         req_t = parse_input_trajectory_payload(payload)
         return wp.input_trajectory(req_t), req_t.return_frame
+    if route == "/v1/promote":
+        prom_args = parse_promote_payload(payload)
+        prom_fn = getattr(wp, "promote", None)
+        if callable(prom_fn):
+            return dict(prom_fn(prom_args)), None
+        if reader is None:
+            raise ControlOperationError(
+                "not_supported", "パック昇格に対応していません", status=501
+            )
+        from pokecon.runtime.pack_promote import promote_pack
+
+        return dict(promote_pack(reader.get_app_dir(), **prom_args)), None
     if route == "/v1/queue":
         q_op = getattr(wp, "queue_op", None)
         if not callable(q_op):

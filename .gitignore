@@ -20,6 +20,8 @@ LUFA/
 .idea/
 SerialController/Captures/
 SerialController/AudioClips/
+SerialController/Packs/
+SerialController/runs/
 SerialController/settings.poke
 SerialController/settings.ini
 

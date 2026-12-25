@@ -44,7 +44,7 @@ uv sync --frozen
 
 ### 1.3 MCP サーバ単体の動作チェック（本体未起動でも可）
 
-次のワンライナーで `initialize` と `tools/list` が返ることを確認する（既定 14 ツール、`--enable-write` 指定時 22 ツール、`--enable-direct-input` 指定時 26 ツールが返る）。
+次のワンライナーで `initialize` と `tools/list` が返ることを確認する（既定 14 ツール、`--enable-write` 指定時 23 ツール、`--enable-direct-input` 指定時 27 ツールが返る）。
 
 ```powershell
 $payload = @(
@@ -61,8 +61,8 @@ $payload | .\.venv\Scripts\python.exe .\tools\pokecon_mcp.py --enable-write
 利用中のクライアントに合わせて以下を設定する。
 
 - **Level 0 読み取り専用（既定）**: 引数なし（14 ツール公開：`describe` / `wait` / `report` / `queue_list` / `vision_*` 含む）。
-- **Level 1 実験ループ（推奨）**: `"--enable-write"` を含める（22 ツール公開：`run_command` / `control_command` / `queue_add` / `queue_clear` / `template_add` / `region_add` / `log_write` / 安全解除用 `input_neutral` を追加）。
-- **Level 2 直接入力（偵察・分類 D）**: `"--enable-direct-input"` を含める（26 ツール公開：Level 1 を自動包含し、`input_actions` / `input_posture` / `hold` / `input_trajectory` を追加）。
+- **Level 1 実験ループ（推奨）**: `"--enable-write"` を含める（23 ツール公開：`run_command` / `control_command` / `queue_add` / `queue_clear` / `template_add` / `region_add` / `promote` / `log_write` / 安全解除用 `input_neutral` を追加）。
+- **Level 2 直接入力（偵察・分類 D）**: `"--enable-direct-input"` を含める（27 ツール公開：Level 1 を自動包含し、`input_actions` / `input_posture` / `hold` / `input_trajectory` を追加）。
 - **複数プロファイル運用時**: `"--profile", "switch1"` を追加する（1 台のみ起動している場合は省略可）。
 - **MCP 呼び出しトレース記録**: `"--log-file", "<LOG_PATH>"`（または環境変数 `POKECON_MCP_LOG`、`stderr` 指定可）でツール呼び出しごとの所要時間・エラー・`request_id` を JSONL 記録する。
 
@@ -200,7 +200,7 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_vision_hsv` | HSV 色範囲の画素割合判定 | `profile?`, `lower` (`[h,s,v]`), `upper` (`[h,s,v]`), `ratio?`, `crop?` |
 | `pokecon_vision_gemini` | Gemini Decision 2（`gemini-decision-2`）による較正確率判定 | `profile?`, `mode?` (`yes_no`/`choice`/`score`), `question`, `threshold?`, `choices?`, `min_confidence?`, `legend?`, `resolution?` (`low`) |
 
-#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +8 本、`[write]`）
+#### Level 1: 実験ループ・コマンド制御ツール（`--enable-write` 時 +9 本、`[write]`）
 
 | ツール名 | 用途 | 主な引数 |
 |---|---|---|
@@ -210,6 +210,7 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 | `pokecon_region_add` | 名前付き領域（1280×720 基準 `rect` と任意 OCR 前処理）を `Packs/<pack or _draft>/regions.yaml` へ登録 | `name`, `rect`, `pack?`, `ocr?`, `ocr_opts?`, `note?`, `timeout_s?` |
 | `pokecon_queue_add` | メモリ上ジョブキューへコマンドを追加（異常・手動停止時は自動で一時停止） | `target`, `max_seconds`, `allow_input: true`, `answers?`, `input_policy?`, `resume_from?`, `timeout_s?` |
 | `pokecon_queue_clear` | メモリ上ジョブキューの未実行ジョブを消去 | `timeout_s?` |
+| `pokecon_promote` | `_draft` 資産と任意スクリプトを `Packs/<pack_name>/`（`format: 1`、`SKILL.md` 雛形つき）へ昇格 | `pack_name`, `version?`, `kind?`, `entry_source?`, `requires?`, `source_pack?` |
 | `pokecon_run_command` | 既存スクリプトを上限秒数つきで実行（応答に `job_id` と初期 `cursor` を返す） | `target`, `max_seconds` (`0.5..3600`), `allow_input: true`, `answers?`, `input_policy?` (`fail`/`default`), `resume_from?`, `timeout_s?` |
 | `pokecon_control_command` | 実行中コマンドの制御 | `action` (`stop`/`pause`/`resume`/`reload`), `timeout_s?` |
 
@@ -298,6 +299,8 @@ uv run --frozen python tools/pokecon_ctl.py neutral --json
 ## 関連ドキュメント
 
 - 設計・API 詳細仕様: [docs/design-ai-control.md](design-ai-control.md)
+- AI 自動化運用プレイブック: [docs/AI_AGENT_PLAYBOOK.md](AI_AGENT_PLAYBOOK.md)
+- 汎用 v1 パックサンプル: [docs/pack_sample_v1/pokecon.json](pack_sample_v1/pokecon.json)
 - Blockly 作品の自動生成・編集: [docs/AI_AUTOMATION.md](AI_AUTOMATION.md)
 - MCP サーバ実装: [tools/pokecon_mcp.py](../tools/pokecon_mcp.py)
 - CLI クライアント実装: [tools/pokecon_ctl.py](../tools/pokecon_ctl.py)

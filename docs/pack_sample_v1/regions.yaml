@@ -1,0 +1,12 @@
+regions:
+  status_text:
+    rect: [40, 560, 1240, 700]
+    ocr: true
+    ocr_opts:
+      scale: 2.0
+      pad: 16
+      binarize: false
+      invert: false
+      strip_spaces: true
+      lang: ja
+    note: 画面下部メッセージ領域のサンプル（1280x720 基準）

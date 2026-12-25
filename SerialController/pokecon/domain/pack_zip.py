@@ -220,15 +220,26 @@ def validate_staged(staged_dir: str | Path) -> StagedReport:
     except ValueError as e:
         return StagedReport(manifest=None, errors=[str(e)])
     errors = pack_manifest.validate_package_layout(base)
-    errors.extend(pack_manifest.validate_entry_segments(manifest.entry))
     warnings: list[str] = []
-    entry_file = (
-        base / "Commands" / "PythonCommands" / PurePosixPath(manifest.entry).as_posix()
-    )
-    if entry_file.is_file():
-        import_errors, import_warnings = scan_entry_imports(entry_file)
-        errors.extend(import_errors)
-        warnings.extend(import_warnings)
+    if manifest.entry:
+        errors.extend(pack_manifest.validate_entry_segments(manifest.entry))
+        entry_file = (
+            base
+            / "Commands"
+            / "PythonCommands"
+            / PurePosixPath(manifest.entry).as_posix()
+        )
+        if entry_file.is_file():
+            import_errors, import_warnings = scan_entry_imports(entry_file)
+            errors.extend(import_errors)
+            warnings.extend(import_warnings)
+    if manifest.format == 1:
+        for rel in manifest.lib:
+            lib_file = base / PurePosixPath(rel).as_posix()
+            if lib_file.is_file():
+                lib_errors, lib_warnings = scan_entry_imports(lib_file)
+                errors.extend(lib_errors)
+                warnings.extend(lib_warnings)
     return StagedReport(manifest=manifest, errors=errors, warnings=warnings)
 
 
@@ -239,18 +250,29 @@ def create_pack(src_dir: str | Path, out_zip: str | Path) -> list[str]:
         raise PackError("梱包できません:\n- " + "\n- ".join(report.errors))
     manifest = report.manifest
     base = Path(src_dir)
-    targets = [PurePosixPath("Commands/PythonCommands") / manifest.entry] + [
-        PurePosixPath("Template") / t for t in manifest.templates
-    ]
-    entry_rel = PurePosixPath("Commands/PythonCommands") / manifest.entry
-    json_rel = entry_rel.with_suffix(".blockly.json")
-    if (base / json_rel.as_posix()).is_file():
-        targets.append(json_rel)
+    targets: list[PurePosixPath] = []
+    if manifest.entry:
+        entry_rel = PurePosixPath("Commands/PythonCommands") / manifest.entry
+        targets.append(entry_rel)
+        json_rel = entry_rel.with_suffix(".blockly.json")
+        if (base / json_rel.as_posix()).is_file():
+            targets.append(json_rel)
+    targets.extend(PurePosixPath("Template") / t for t in manifest.templates)
+    if manifest.format == 1:
+        for rel in (manifest.skill, manifest.scenes, manifest.regions):
+            if rel:
+                targets.append(PurePosixPath(rel))
+        targets.extend(PurePosixPath(r) for r in manifest.watch)
+        targets.extend(PurePosixPath(r) for r in manifest.lib)
+    seen: set[str] = {ZIP_MANIFEST}
     names: list[str] = [ZIP_MANIFEST]
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.write(base / ZIP_MANIFEST, ZIP_MANIFEST)
         for target in targets:
             arc = target.as_posix()
+            if arc in seen:
+                continue
+            seen.add(arc)
             zf.write(base / arc, arc)
             names.append(arc)
     return names
