@@ -1036,3 +1036,102 @@ def test_launcher_prints_url_and_copies_clipboard_when_browser_open_returns_fals
     finally:
         launcher.stop_blockly()
         reset_shared_blockly_stack(tmp_path)
+
+
+def test_trial_bidirectional_host_pause_and_resume_no_deadlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: isPaused() を持つ偽コマンド基底クラス
+    class _PausableCmd(_FakeCommandBase):
+        def isPaused(self) -> bool:
+            return bool(self._paused)
+
+    _install_fake_commands_module(monkeypatch)
+    import sys
+
+    base_mod = sys.modules["Commands.PythonCommandBase"]
+    monkeypatch.setattr(base_mod, "ImageProcPythonCommand", _PausableCmd)
+    monkeypatch.setattr(base_mod, "ImageProcAudioPythonCommand", _PausableCmd)
+
+    svc = BlocklyService(tmp_path)
+    holder: list[tuple[Any, threading.Thread]] = []
+
+    def _start_cmd(cls: type, _inputs: dict[str, Any]) -> str | None:
+        inst = cls(None)
+        t = threading.Thread(target=inst.do, daemon=True)
+        holder.append((inst, t))
+        t.start()
+        return None
+
+    mgr = TrialManager(svc, runner_bridge=TrialRunnerBridge(start_command=_start_cmd))
+    doc = _make_trial_doc()
+
+    # 1. ブレークポイント停止 -> 本体側 cmd.resume() でデッドロックせず完了する
+    started = mgr.start(doc, breakpoints=["b_wait"])
+    rid = started["runId"]
+    dl = time.monotonic() + 2.0
+    while not mgr.status(run_id=rid)["paused"] and time.monotonic() < dl:
+        time.sleep(0.01)
+    assert mgr.status(run_id=rid)["paused"] is True
+    holder[-1][0].resume()
+    holder[-1][1].join(timeout=2.0)
+    assert mgr.status(run_id=rid)["status"] == "finished"
+
+    # 2. 実行中に本体側 cmd.pause() -> sync_host_pause -> Blockly resume で完了する
+    started2 = mgr.start(doc)
+    rid2 = started2["runId"]
+    while not holder[-1:] or len(holder) < 2:
+        time.sleep(0.01)
+    holder[-1][0].pause()
+    mgr.sync_host_pause()
+    st2 = mgr.status(run_id=rid2)
+    assert st2["paused"] is True
+    assert st2["status"] == "paused"
+    res2 = mgr.control(action="resume", run_id=rid2)
+    assert res2["status"] == "running"
+    holder[-1][1].join(timeout=2.0)
+    assert mgr.status(run_id=rid2)["status"] == "finished"
+
+
+def test_control_adapter_call_on_gui_same_thread_no_deadlock(
+    tmp_path: Path,
+) -> None:
+    from pokecon.app.control_adapter import AppControlAdapter
+
+    class _DummyInbox:
+        def post(self, _fn: Any, on_drop: Any = None) -> None:
+            raise AssertionError("同一スレッドから inbox.post してはいけません")
+
+    class _DummyApp:
+        inbox = _DummyInbox()
+
+    adapter = AppControlAdapter(_DummyApp(), base_dir=tmp_path)
+    assert adapter._call_on_gui(lambda: "ok") == "ok"
+
+
+def test_inputs_domain_accepts_input_modal_payload_shapes() -> None:
+    from pokecon.domain import inputs as inputs_domain
+
+    raw = [
+        {
+            "key": "loops",
+            "title": "周回数",
+            "kind": "int",
+            "default": 2,
+            "min": 1,
+            "max": 10,
+        },
+        {
+            "key": "rate",
+            "title": "倍率",
+            "kind": "float",
+            "default": 1.5,
+            "min": 0.5,
+            "max": 3.0,
+        },
+        {"key": "verbose", "title": "詳細ログ", "kind": "bool", "default": True},
+        {"key": "memo", "title": "メモ", "kind": "str", "default": "abc"},
+    ]
+    specs, errors = inputs_domain.parse_spec(raw)
+    assert errors == []
+    assert [s.key for s in specs] == ["loops", "rate", "verbose", "memo"]

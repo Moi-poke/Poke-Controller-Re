@@ -372,18 +372,20 @@ export function createInspector({
     const hostRect = badgesEl.getBoundingClientRect();
     const seen = new Set();
 
+    const warnedIds = new Set();
     for (const d of lastDiagnostics) {
       if (!d.blockId || seen.has(`d:${d.blockId}`)) continue;
       const blk = ws.getBlockById(d.blockId);
       const svg = blk?.getSvgRoot?.();
       if (!svg) continue;
       seen.add(`d:${d.blockId}`);
+      warnedIds.add(d.blockId);
       const r = svg.getBoundingClientRect();
       const badge = el("div", { class: "cbadge cbadge-warn" });
       badge.appendChild(el("img", { class: "px-ico-sm", src: "./icons/warning.png", alt: "" }));
       badge.appendChild(document.createTextNode(d.code === "unknown_extension_block" ? "未導入の拡張" : "要確認"));
-      badge.style.left = `${Math.max(8, r.left - hostRect.left)}px`;
-      badge.style.top = `${Math.max(8, r.top - hostRect.top - 22)}px`;
+      badge.style.left = `${Math.min(Math.max(8, hostRect.width - 96), r.right - hostRect.left + 8)}px`;
+      badge.style.top = `${Math.max(8, r.top - hostRect.top + 4)}px`;
       badgesEl.appendChild(badge);
     }
 
@@ -408,8 +410,9 @@ export function createInspector({
         const badge = el("div", { class: "cbadge cbadge-ai" });
         badge.appendChild(el("img", { class: "px-ico-sm", src: "./icons/aisparkle.png", alt: "" }));
         badge.appendChild(document.createTextNode("AI変更"));
-        badge.style.left = `${Math.min(hostRect.width - 90, r.right - hostRect.left + 8)}px`;
-        badge.style.top = `${Math.max(8, r.top - hostRect.top + 4)}px`;
+        const yOff = warnedIds.has(bid) ? 28 : 4;
+        badge.style.left = `${Math.min(Math.max(8, hostRect.width - 90), r.right - hostRect.left + 8)}px`;
+        badge.style.top = `${Math.max(8, r.top - hostRect.top + yOff)}px`;
         badgesEl.appendChild(badge);
       }
     }

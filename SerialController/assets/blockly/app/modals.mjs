@@ -206,14 +206,28 @@ export function createInputModal({ onAdd }) {
   const keyEl = document.getElementById("inp-key");
   const kindEl = document.getElementById("inp-kind");
   const defEl = document.getElementById("inp-default");
+  const rangeRow = document.getElementById("inp-range-row");
+  const minEl = document.getElementById("inp-min");
+  const maxEl = document.getElementById("inp-max");
   const errEl = document.getElementById("inp-error");
   const submitBtn = document.getElementById("btn-inp-submit");
+
+  function syncRangeVisibility() {
+    if (!rangeRow) return;
+    const numeric = kindEl.value === "int" || kindEl.value === "float";
+    rangeRow.style.display = numeric ? "flex" : "none";
+  }
+
+  kindEl.addEventListener("change", syncRangeVisibility);
 
   function open() {
     titleEl.value = "";
     keyEl.value = "";
     kindEl.value = "int";
     defEl.value = "10";
+    if (minEl) minEl.value = "0";
+    if (maxEl) maxEl.value = "999";
+    syncRangeVisibility();
     errEl.hidden = true;
     modal.hidden = false;
     titleEl.focus();
@@ -223,15 +237,75 @@ export function createInputModal({ onAdd }) {
     const title = titleEl.value.trim();
     const key = keyEl.value.trim();
     const kind = kindEl.value;
-    if (!title || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      errEl.textContent = "表示名と、英数字・_ のキー名を入力してください。";
+    if (!title || !/^[a-z][a-z0-9_]{0,31}$/.test(key)) {
+      errEl.textContent =
+        "表示名と、英小文字で始まる半角英数字・_（32文字まで）のキー名を入力してください。";
       errEl.hidden = false;
       return;
     }
-    let defVal = defEl.value.trim();
-    if (kind === "int") defVal = Number.parseInt(defVal || "0", 10) || 0;
-    else if (kind === "float") defVal = Number.parseFloat(defVal || "0") || 0;
-    else if (kind === "bool") defVal = defVal.toLowerCase() === "true" || defVal === "1";
+    const rawDef = defEl.value.trim();
+    if (kind === "int") {
+      const defVal = Number.parseInt(rawDef || "0", 10);
+      if (!Number.isFinite(defVal) || String(defVal) !== (rawDef || "0")) {
+        errEl.textContent = "整数の初期値を入力してください。";
+        errEl.hidden = false;
+        return;
+      }
+      const rawMin = minEl?.value.trim() ?? "";
+      const rawMax = maxEl?.value.trim() ?? "";
+      const minVal = rawMin === "" ? Math.min(0, defVal) : Number.parseInt(rawMin, 10);
+      const maxVal = rawMax === "" ? Math.max(999, defVal) : Number.parseInt(rawMax, 10);
+      if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || minVal > maxVal) {
+        errEl.textContent = "最小値・最大値は最小 <= 最大の整数で入力してください。";
+        errEl.hidden = false;
+        return;
+      }
+      if (defVal < minVal || defVal > maxVal) {
+        errEl.textContent = `初期値は ${minVal}〜${maxVal} の範囲内にしてください。`;
+        errEl.hidden = false;
+        return;
+      }
+      modal.hidden = true;
+      onAdd?.({ key, title, kind, default: defVal, min: minVal, max: maxVal });
+      return;
+    }
+    if (kind === "float") {
+      const defVal = Number.parseFloat(rawDef || "0");
+      if (!Number.isFinite(defVal)) {
+        errEl.textContent = "数値の初期値を入力してください。";
+        errEl.hidden = false;
+        return;
+      }
+      const spec = { key, title, kind, default: defVal };
+      const rawMin = minEl?.value.trim() ?? "";
+      const rawMax = maxEl?.value.trim() ?? "";
+      const hasMin = rawMin !== "";
+      const hasMax = rawMax !== "";
+      const minVal = hasMin ? Number.parseFloat(rawMin) : null;
+      const maxVal = hasMax ? Number.parseFloat(rawMax) : null;
+      if ((hasMin && !Number.isFinite(minVal)) || (hasMax && !Number.isFinite(maxVal))) {
+        errEl.textContent = "最小値・最大値は数値で入力してください。";
+        errEl.hidden = false;
+        return;
+      }
+      if (hasMin && hasMax && minVal > maxVal) {
+        errEl.textContent = "最小値が最大値を超えています。";
+        errEl.hidden = false;
+        return;
+      }
+      if ((hasMin && defVal < minVal) || (hasMax && defVal > maxVal)) {
+        errEl.textContent = "初期値が最小値〜最大値の範囲外です。";
+        errEl.hidden = false;
+        return;
+      }
+      if (hasMin) spec.min = minVal;
+      if (hasMax) spec.max = maxVal;
+      modal.hidden = true;
+      onAdd?.(spec);
+      return;
+    }
+    let defVal = rawDef;
+    if (kind === "bool") defVal = defVal.toLowerCase() === "true" || defVal === "1";
     modal.hidden = true;
     onAdd?.({ key, title, kind, default: defVal });
   });

@@ -441,9 +441,17 @@ class TrialManager:
         self._safe_release_neutral(cmd)
         self._emit_state(session, force=True)
 
+        is_paused_fn = getattr(cmd, "isPaused", None)
         while True:
             if session.stop_requested or not getattr(cmd, "alive", True):
                 break
+            if callable(is_paused_fn):
+                try:
+                    # 本体 GUI（F7 / 一時停止ボタン / Control API）からの再開も取りこぼさない
+                    if not is_paused_fn():
+                        break
+                except Exception:
+                    pass
             if session._wake.wait(timeout=0.05):
                 session._wake.clear()
                 if not session.paused or session.stop_requested:
@@ -787,7 +795,24 @@ class TrialManager:
                 session.step_mode = False
                 session.pause_requested = False
                 session.paused = False
+                if session._paused_since is not None:
+                    session._paused_accum += max(
+                        0.0, time.monotonic() - session._paused_since
+                    )
+                    session._paused_since = None
+                if not session.stop_requested and session.running:
+                    session.status = "running"
                 session._wake.set()
+            cmd = session._cmd_ref
+            if cmd is not None:
+                is_paused_fn = getattr(cmd, "isPaused", None)
+                resume_fn = getattr(cmd, "resume", None)
+                if callable(resume_fn):
+                    try:
+                        if not callable(is_paused_fn) or bool(is_paused_fn()):
+                            resume_fn()
+                    except Exception as exc:
+                        logger.debug(f"resume時の cmd.resume() 失敗: {exc}")
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
@@ -811,6 +836,43 @@ class TrialManager:
             return session.snapshot(0)
 
         return session.snapshot(0)
+
+    def sync_host_pause(self) -> None:
+        """本体 GUI 側の一時停止／再開状態を試し実行セッションへ双方向同期する。"""
+        with self._lock:
+            session = self._current
+        if session is None or not session.running:
+            return
+        cmd = session._cmd_ref
+        is_paused_fn = getattr(cmd, "isPaused", None)
+        if cmd is None or not callable(is_paused_fn):
+            return
+        try:
+            host_paused = bool(is_paused_fn())
+        except Exception:
+            return
+        changed = False
+        with session._lock:
+            if host_paused and not session.paused and not session.stop_requested:
+                session.paused = True
+                session.pause_requested = False
+                session.status = "paused"
+                if session._paused_since is None:
+                    session._paused_since = time.monotonic()
+                changed = True
+            elif not host_paused and session.paused:
+                if session._paused_since is not None:
+                    session._paused_accum += max(
+                        0.0, time.monotonic() - session._paused_since
+                    )
+                    session._paused_since = None
+                session.paused = False
+                if not session.stop_requested and session.running:
+                    session.status = "running"
+                session._wake.set()
+                changed = True
+        if changed:
+            self._emit_state(session, force=True)
 
     def enforce_deadline(self) -> None:
         """定期監視（`root.after` 等）から呼ばれ、期限超過の試し実行を強制停止する。"""

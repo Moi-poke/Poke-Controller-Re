@@ -128,6 +128,7 @@ class AppControlAdapter:
         self._base_dir = Path(base_dir)
         self._log_ring = log_ring
         self._gui_timeout = float(gui_timeout)
+        self._gui_thread_id: int = threading.get_ident()
         self._timer_lock = threading.Lock()
         self._deadline_timer: threading.Timer | None = None
         self._input_lock = threading.Lock()
@@ -146,7 +147,9 @@ class AppControlAdapter:
         return str(self._base_dir)
 
     def _call_on_gui(self, fn: Callable[[], _T]) -> _T:
-        """GUI スレッド上で fn を実行し結果を待つ。inbox 不在のテスト環境では直接呼ぶ。"""
+        """GUI スレッド上で fn を実行し結果を待つ。inbox 不在・同一スレッドでは直接呼ぶ。"""
+        if threading.get_ident() == self._gui_thread_id:
+            return fn()
         inbox = getattr(self._app, "inbox", None)
         if inbox is None:
             return fn()
@@ -572,6 +575,14 @@ class AppControlAdapter:
                     "別のコマンドが実行中または停止処理中です（先に control stop を実行してください）",
                     status=409,
                 )
+            from pokecon.ui.blockly import launcher as blockly_launcher
+
+            if blockly_launcher.is_blockly_recording():
+                raise ControlOperationError(
+                    "recording_busy",
+                    "Blockly で操作を記録中のためコマンドを実行できません（先に記録を終了してください）",
+                    status=409,
+                )
             set_resume = getattr(runner, "set_next_resume_from", None)
             if callable(set_resume):
                 set_resume(request.resume_from)
@@ -958,16 +969,21 @@ class AppControlAdapter:
             )
 
         def _release_neutral() -> None:
-            def _neutral() -> None:
-                sender = self._get_sender_optional()
-                fn = getattr(sender, "sendNeutralAll", None)
-                if callable(fn):
-                    fn(source=AI_CONTROL_SOURCE)
-
+            sender = self._get_sender_optional()
+            fn = getattr(sender, "sendNeutralAll", None)
+            if not callable(fn):
+                return
             try:
-                self._call_on_gui(_neutral)
+                self._call_on_gui(fn)
+                return
             except Exception as exc:
-                logger.debug(f"Blockly sendNeutralAll 呼び出し失敗: {exc}")
+                logger.debug(
+                    f"Blockly sendNeutralAll GUI 呼び出し失敗（直接実行へ）: {exc}"
+                )
+            try:
+                fn()
+            except Exception as exc:
+                logger.debug(f"Blockly sendNeutralAll 直接実行失敗: {exc}")
 
         return TrialRunnerBridge(
             is_busy=_is_busy,

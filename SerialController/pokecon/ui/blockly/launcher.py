@@ -154,6 +154,14 @@ def _tick_host_integration(srv: BlocklyServer, host: Any) -> None:
             owners if isinstance(owners, dict) else None,
             arb if isinstance(arb, dict) else None,
         )
+    srv.trial_manager.sync_host_pause()
+    panel = getattr(host, "command_panel", None) or host
+    sync_ui = getattr(panel, "syncPauseState", None)
+    if callable(sync_ui):
+        try:
+            sync_ui()
+        except Exception as exc:
+            logger.debug(f"syncPauseState 失敗: {exc}")
     srv.trial_manager.enforce_deadline()
 
 
