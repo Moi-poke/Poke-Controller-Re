@@ -21,4 +21,9 @@ from pokecon.domain.serial.encoding import (
     pico_field as pico_field,
     verify_pico_encoder as verify_pico_encoder,
 )
+from pokecon.domain.serial.input_facade import (
+    InputFacade as InputFacade,
+    OwnerSession as OwnerSession,
+    supports_posture_api as supports_posture_api,
+)
 from pokecon.domain.serial.sender import Sender as Sender

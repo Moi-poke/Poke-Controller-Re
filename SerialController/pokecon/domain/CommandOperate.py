@@ -724,6 +724,7 @@ class OperateMixin:
         from pokecon.domain import input_track
         from pokecon.domain.input_log import models as il_models
         from pokecon.domain.serial import encoding
+        from pokecon.domain.serial.input_facade import InputFacade, supports_posture_api
 
         path = self._resolve_gyro_path(str(name))
         if path is None:
@@ -740,14 +741,14 @@ class OperateMixin:
             track = input_track.trim_input_track(
                 track, start_ms=start_ms, end_ms=end_ms
             )
-        rows = input_track.track_to_wire_rows(track)
-        if not rows:
+        if not track.frames:
             return True
 
         keys = getattr(self, "keys", None)
         ser = getattr(keys, "ser", None)
+        use_facade = supports_posture_api(ser)
         write_row = getattr(ser, "writeRow", None)
-        if not callable(write_row):
+        if not use_facade and not callable(write_row):
             print("送信線が無いため入力記録を再生できません")
             return False
 
@@ -773,13 +774,48 @@ class OperateMixin:
             gyro_started = self.gyro_play(track.gyro_path)
 
         base_t = time.perf_counter()
+        if use_facade:
+            facade = InputFacade(ser)
+            try:
+                with facade.owner("script") as session:
+                    for fr in track.frames:
+                        target_s = float(fr.t_ms) / 1000.0 / rate
+                        while True:
+                            self.checkIfAlive()
+                            if callable(is_paused) and bool(is_paused()):
+                                session.drop()
+                                pause_t0 = time.perf_counter()
+                                while callable(is_paused) and bool(is_paused()):
+                                    self.checkIfAlive()
+                                    time.sleep(0.01)
+                                base_t += time.perf_counter() - pause_t0
+                                continue
+                            rem = (base_t + target_s) - time.perf_counter()
+                            if rem <= 0.0:
+                                break
+                            time.sleep(min(0.01, rem))
+                        session.apply_frame(
+                            btn=input_track.button_names_to_mask(fr.buttons),
+                            hat=input_track.hat_name_to_code(fr.hat),
+                            lx=int(fr.lx),
+                            ly=int(fr.ly),
+                            rx=int(fr.rx),
+                            ry=int(fr.ry),
+                        )
+            finally:
+                if gyro_started:
+                    self._stop_gyro_playback()
+            return True
+
+        rows = input_track.track_to_wire_rows(track)
         try:
             for t_ms, row in rows:
                 target_s = float(t_ms) / 1000.0 / rate
                 while True:
                     self.checkIfAlive()
                     if callable(is_paused) and bool(is_paused()):
-                        write_row(neutral_row)
+                        if callable(write_row):
+                            write_row(neutral_row)
                         pause_t0 = time.perf_counter()
                         while callable(is_paused) and bool(is_paused()):
                             self.checkIfAlive()
@@ -790,10 +826,12 @@ class OperateMixin:
                     if rem <= 0.0:
                         break
                     time.sleep(min(0.01, rem))
-                write_row(row)
+                if callable(write_row):
+                    write_row(row)
         finally:
             try:
-                write_row(neutral_row)
+                if callable(write_row):
+                    write_row(neutral_row)
             except Exception:
                 pass
             if gyro_started:

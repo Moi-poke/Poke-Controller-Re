@@ -112,24 +112,9 @@ class PreviewStickControllerMixin:
             if set_stick(side, x, y, source="mouse"):
                 send_posture(source="mouse")
             return
-
-        # 退避1・退避2: いずれも古い送信側用であり、現行の送信側では
-        # 通らない。優先付けが無い版なので迂回のしようが無く、挙動は従来どおり。
-        # 特に退避2の生の行（ボタン固定）は、現行では絶対に送らないこと。
-        # ボタン落ちと片側スティックの上書きが再発するため。退避が必要な相手にだけ
-        # 残してある。
-        # 退避1: 姿勢は持つが送り主付きの操作口が無い旧版向け
-        apply_stick = getattr(ser, "applyStick", None)
-        build_row = getattr(ser, "_buildRow", None)
-        if callable(apply_stick) and callable(build_row):
-            apply_stick(side, x, y)
-            ser.writeRow(build_row(), is_show=False)
-            return
-
-        # 退避2: 旧 Sender。従来どおり生の行で送る（挙動は変わらない）
-        xy = self._stickHex(angle, mag)
-        row = f"3 8 {xy} 80 80" if side == "L" else f"3 8 80 80 {xy}"
-        ser.writeRow(row, is_show=False)
+        # 姿勢 API 非対応の送信側へボタン固定の生行 "3 8 ..." は絶対に送らない
+        # （他所有者のボタン落ち・片側スティック上書き事故を防ぐため）。
+        logger.debug("姿勢 API 非対応のためマウススティック入力をスキップしました")
 
     def _stickXY(self, angle: float, mag: float) -> tuple[int, int]:
         """角度と倒し量を 0〜255 の座標へ直す。
@@ -179,14 +164,7 @@ class PreviewStickControllerMixin:
             if set_stick(side, 128, 128, source="mouse"):
                 send_posture(source="mouse")
             return
-
-        apply_stick = getattr(ser, "applyStick", None)
-        build_row = getattr(ser, "_buildRow", None)
-        if callable(apply_stick) and callable(build_row):
-            apply_stick(side, 128, 128)
-            ser.writeRow(build_row(), is_show=False)
-            return
-        ser.writeRow("3 8 80 80 80 80", is_show=False)
+        logger.debug("姿勢 API 非対応のためマウススティック中立復帰をスキップしました")
 
     def _armStick(self, side: str, x: int, y: int) -> None:
         """押下。外周円の中心は操作点に留め、ノブも同じ位置に置く。
@@ -359,6 +337,7 @@ class PreviewStickControllerMixin:
         self._armStick("L", self.lx_init, self.ly_init)
         self._langle = None
         self._lmag = None
+        self._bindSafetyRelease()
         if self._lrec is not None:
             self._lrec.start()
 
@@ -385,6 +364,7 @@ class PreviewStickControllerMixin:
         if callable(flush):
             flush()
         self._releaseStick("L")
+        self._unbindSafetyRelease()
         if self.master.is_use_right_stick_mouse.get():
             self.BindRightClick()
         if self._lrec is not None:
@@ -406,6 +386,7 @@ class PreviewStickControllerMixin:
         self._armStick("R", self.rx_init, self.ry_init)
         self._rangle = None
         self._rmag = None
+        self._bindSafetyRelease()
         if self._rrec is not None:
             self._rrec.start()
 
@@ -432,6 +413,7 @@ class PreviewStickControllerMixin:
         if callable(flush):
             flush()
         self._releaseStick("R")
+        self._unbindSafetyRelease()
         if self.master.is_use_left_stick_mouse.get():
             self.BindLeftClick()
         if self._rrec is not None:
@@ -450,6 +432,33 @@ class PreviewStickControllerMixin:
             self.BindRightClick()
         else:
             self.UnbindRightClick()
+
+    def _releaseAllActiveSticks(self, _event: Any = None) -> None:
+        """フォーカス喪失や最小化時にアクティブなマウススティックを安全に解放する。"""
+        released = False
+        if self._langle is not None or self._lmag is not None:
+            self._sendNeutralStick("L")
+            self._releaseStick("L")
+            released = True
+        if self._rangle is not None or self._rmag is not None:
+            self._sendNeutralStick("R")
+            self._releaseStick("R")
+            released = True
+        if released:
+            flush = getattr(self.ser, "flushPending", None)
+            if callable(flush):
+                flush()
+            self.config(cursor="tcross")
+        self._unbindSafetyRelease()
+
+    def _bindSafetyRelease(self) -> None:
+        """ドラッグ中のフォーカス喪失・最小化でスティック倒れっぱなしを防ぐ。"""
+        self.bind("<FocusOut>", self._releaseAllActiveSticks)
+        self.bind("<Unmap>", self._releaseAllActiveSticks)
+
+    def _unbindSafetyRelease(self) -> None:
+        for seq in ("<FocusOut>", "<Unmap>"):
+            self.unbind(seq)
 
     def BindLeftClick(self) -> None:
         """左ドラッグを左スティックに割り当てる。"""
