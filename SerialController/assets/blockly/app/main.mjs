@@ -223,6 +223,7 @@ async function boot() {
   let toastTimer = null;
   let currentRunId = 0;
   let trialPaused = false;
+  let recordContaminatedNotified = false;
   let lastTrialCursor = 0;
   const breakpoints = new Set();
 
@@ -235,8 +236,9 @@ async function boot() {
 
   function confirmDiscardIfDirty(actionQuestion = "切り替えますか？") {
     if (!currentDirty) return true;
+    const q = /[？?]$/.test(actionQuestion) ? actionQuestion : `${actionQuestion}しますか？`;
     return globalThis.confirm(
-      `未保存の変更があります。保存せずに${actionQuestion}`
+      `未保存の変更があります。保存せずに${q}`
     );
   }
 
@@ -1115,15 +1117,35 @@ async function boot() {
   function applyRecordState(state) {
     if (!state) return;
     const recording = Boolean(state.recording);
+    const recBadgeEl = recActiveEl.querySelector(".rec-badge");
     if (recording) {
       runIdleEl.hidden = true;
       runActiveEl.hidden = true;
       recActiveEl.hidden = false;
-      inspector.setDebugState("記録中", true);
-    } else if (currentRunId === 0) {
-      runIdleEl.hidden = false;
+      if (state.contaminated) {
+        if (recBadgeEl) recBadgeEl.textContent = "● 記録中（外部混入）";
+        inspector.setDebugState("記録中（外部混入）", true);
+        if (!recordContaminatedNotified) {
+          recordContaminatedNotified = true;
+          inspector.appendLog(
+            "記録中に手動以外の入力が混入した可能性があります（終了後に Ctrl+Z で取り消せます）。",
+            "warn"
+          );
+          showToast("⚠ 記録中に外部入力の混入を検知しました");
+        }
+      } else {
+        recordContaminatedNotified = false;
+        if (recBadgeEl) recBadgeEl.textContent = "● 記録中";
+        inspector.setDebugState("記録中", true);
+      }
+    } else {
+      recordContaminatedNotified = false;
+      if (recBadgeEl) recBadgeEl.textContent = "● 記録中";
       recActiveEl.hidden = true;
-      inspector.setDebugState("待機中", false);
+      if (currentRunId === 0) {
+        runIdleEl.hidden = false;
+        inspector.setDebugState("待機中", false);
+      }
     }
   }
 

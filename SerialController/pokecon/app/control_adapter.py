@@ -137,11 +137,36 @@ class AppControlAdapter:
         self._active_op_gen: int = 0
         self._active_abort: threading.Event | None = None
         self._ai_holding: bool = False
+        self._blockly_stack: Any = None
         self._run_store = RunStore(self._base_dir)
         runner = getattr(self._app, "runner", None)
         set_store = getattr(runner, "set_run_store", None)
         if callable(set_store):
             set_store(self._run_store)
+
+    def set_blockly_stack(self, stack: Any) -> None:
+        """共有 Blockly スタックを注入し、ui 層へ依存せず録画中状態を判定する。"""
+        self._blockly_stack = stack
+
+    def _is_blockly_recording(self) -> bool:
+        stack = self._blockly_stack
+        if stack is not None:
+            rec_mgr = getattr(stack, "record_manager", None)
+            if rec_mgr is not None:
+                return bool(getattr(rec_mgr, "recording", False))
+        from pokecon.ui.blockly import launcher as blockly_launcher
+
+        return bool(blockly_launcher.is_blockly_recording())
+
+    def is_direct_input_active(self) -> bool:
+        """Control API の直接入力（保持・タイマー・連続操作）が稼働中かを返す。"""
+        with self._input_lock:
+            with self._timer_lock:
+                return bool(
+                    self._ai_holding
+                    or self._active_abort is not None
+                    or self._deadman_timer is not None
+                )
 
     def get_app_dir(self) -> str:
         return str(self._base_dir)
@@ -575,9 +600,7 @@ class AppControlAdapter:
                     "別のコマンドが実行中または停止処理中です（先に control stop を実行してください）",
                     status=409,
                 )
-            from pokecon.ui.blockly import launcher as blockly_launcher
-
-            if blockly_launcher.is_blockly_recording():
+            if self._is_blockly_recording():
                 raise ControlOperationError(
                     "recording_busy",
                     "Blockly で操作を記録中のためコマンドを実行できません（先に記録を終了してください）",
@@ -1037,6 +1060,12 @@ class AppControlAdapter:
             raise ControlOperationError(
                 "busy",
                 "コマンド実行中は直接入力できません（先に control stop を実行してください）",
+                status=409,
+            )
+        if self._is_blockly_recording():
+            raise ControlOperationError(
+                "recording_busy",
+                "Blockly で操作を記録中のため直接入力できません（先に記録を終了してください）",
                 status=409,
             )
 

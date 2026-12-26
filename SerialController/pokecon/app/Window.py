@@ -586,6 +586,7 @@ class PokeControllerApp:
 
             adapter = AppControlAdapter(self, base_dir=BASE_DIR)
             stack = get_shared_blockly_stack(BASE_DIR)
+            adapter.set_blockly_stack(stack)
             stack.trial_manager.set_bridge(adapter.make_blockly_trial_bridge())
             server = ControlServer(
                 adapter,

@@ -887,3 +887,116 @@ def test_adapter_input_actions_expect_change_neutral_interrupts(tmp_path: Path) 
         assert sender.snapshot()["btn"] == 0
     finally:
         adapter.cancel_timers()
+
+
+def test_direct_input_rejected_with_recording_busy_while_blockly_recording(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: 接続済み・idle だが Blockly で操作記録中
+    from pokecon.ui.blockly import launcher as blockly_launcher
+
+    tr = _FakeTransport(opened=True)
+    sender = Sender(False, if_print=False, transport=tr)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    monkeypatch.setattr(blockly_launcher, "is_blockly_recording", lambda: True)
+
+    try:
+        # When/Then: 直接入力 4 種はすべて 409 recording_busy で拒否される
+        for call in (
+            lambda: adapter.input_actions(
+                InputActionsRequest(
+                    steps=(InputActionStep(buttons=(Button.A,), duration_ms=50),)
+                )
+            ),
+            lambda: adapter.set_input_posture(
+                InputPostureRequest(
+                    buttons=(Button.A,),
+                    hat=None,
+                    left_stick=(STICK_CENTER, STICK_CENTER),
+                    right_stick=(STICK_CENTER, STICK_CENTER),
+                    ttl_ms=500,
+                )
+            ),
+            lambda: adapter.input_hold(
+                InputHoldRequest(
+                    buttons=(Button.A,),
+                    hat=None,
+                    left_stick=(STICK_CENTER, STICK_CENTER),
+                    right_stick=(STICK_CENTER, STICK_CENTER),
+                    duration_ms=100,
+                )
+            ),
+            lambda: adapter.input_trajectory(
+                InputTrajectoryRequest(
+                    waypoints=(
+                        TrajectoryWaypoint(left_stick=(128, 255), duration_ms=50),
+                    )
+                )
+            ),
+        ):
+            with pytest.raises(ControlOperationError) as exc_info:
+                call()
+            assert exc_info.value.status == 409
+            assert exc_info.value.code == "recording_busy"
+
+        # And: input_neutral は安全停止のため記録中でも拒否されない
+        neu = adapter.input_neutral(InputNeutralRequest(clear_all=True))
+        assert neu["status"] == "neutral"
+    finally:
+        adapter.cancel_timers()
+
+
+def test_direct_input_active_and_injected_blockly_stack_guard(
+    tmp_path: Path,
+) -> None:
+    # Given: 共有 Blockly スタックを注入し、ui.blockly.launcher へ依存しない adapter
+    class _FakeRecordMgr:
+        def __init__(self) -> None:
+            self.recording = False
+
+    class _FakeStack:
+        def __init__(self) -> None:
+            self.record_manager = _FakeRecordMgr()
+
+    tr = _FakeTransport(opened=True)
+    sender = Sender(False, if_print=False, transport=tr)
+    app = _FakeApp()
+    app.serial = _FakeSerial(sender, opened=True)
+    adapter = AppControlAdapter(app, base_dir=tmp_path, log_ring=ControlLogRing(20))
+    stack = _FakeStack()
+    adapter.set_blockly_stack(stack)
+
+    try:
+        assert adapter.is_direct_input_active() is False
+        adapter.set_input_posture(
+            InputPostureRequest(
+                buttons=(Button.A,),
+                hat=None,
+                left_stick=(STICK_CENTER, STICK_CENTER),
+                right_stick=(STICK_CENTER, STICK_CENTER),
+                ttl_ms=500,
+            )
+        )
+        assert adapter.is_direct_input_active() is True
+        adapter.input_neutral(InputNeutralRequest(clear_all=True))
+        assert adapter.is_direct_input_active() is False
+
+        # And: 注入スタックの recording=True でも直接入力は 409 recording_busy で拒否される
+        stack.record_manager.recording = True
+        with pytest.raises(ControlOperationError) as exc_info:
+            adapter.set_input_posture(
+                InputPostureRequest(
+                    buttons=(Button.A,),
+                    hat=None,
+                    left_stick=(STICK_CENTER, STICK_CENTER),
+                    right_stick=(STICK_CENTER, STICK_CENTER),
+                    ttl_ms=500,
+                )
+            )
+        assert exc_info.value.status == 409
+        assert exc_info.value.code == "recording_busy"
+    finally:
+        adapter.cancel_timers()

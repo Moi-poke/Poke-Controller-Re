@@ -1227,3 +1227,110 @@ def test_inputs_domain_accepts_input_modal_payload_shapes() -> None:
     specs, errors = inputs_domain.parse_spec(raw)
     assert errors == []
     assert [s.key for s in specs] == ["loops", "rate", "verbose", "memo"]
+
+
+def test_record_observe_owners_allows_human_sources_and_flags_non_human_with_sse(
+    tmp_path: Path,
+) -> None:
+    # Given: LiveHub を購読した RecordManager と記録中トランスポート
+    from pokecon.runtime.blockly.live_hub import LiveHub
+
+    hub = LiveHub()
+    sub_id, q = hub.subscribe()
+    mgr = RecordManager(live_hub=hub)
+    tr = _FakeTransport()
+    mgr.start(tr)
+    # start 時の record_state を読み捨てておく
+    while not q.empty():
+        q.get_nowait()
+
+    try:
+        # When: 手動入力元（keyboard / gui / mouse / gamepad）と空白文字列が現れる
+        for src in ("keyboard", "gui", "mouse", "gamepad", "", "   "):
+            assert mgr.observe_owners({"buttons": {src: True}}) is False
+            assert mgr.observe_owners({"left": src}) is False
+            assert mgr.observe_owners({"left": [src]}) is False
+
+        # Then: 混入扱いにせず、SSE 通知も飛ばない
+        assert mgr.status()["contaminated"] is False
+        assert q.empty()
+
+        # When: 非手動入力元（ai_control / script）が list/set で現れる
+        assert mgr.observe_owners({"buttons": {"ai_control": True}}) is True
+
+        # Then: contaminated=True になり SSE record_state が即配信される
+        assert mgr.status()["contaminated"] is True
+        msg = q.get_nowait()
+        assert msg["event"] == "record_state"
+        assert msg["data"]["recording"] is True
+        assert msg["data"]["contaminated"] is True
+    finally:
+        hub.unsubscribe(sub_id)
+        mgr.stop(tmp_path)
+
+
+def test_record_observe_owners_detects_non_human_in_sequence(tmp_path: Path) -> None:
+    mgr = RecordManager()
+    tr = _FakeTransport()
+    mgr.start(tr)
+    try:
+        assert mgr.observe_owners({"left": ["gamepad", "   "]}) is False
+        assert mgr.observe_owners({"left": {"script"}}) is True
+    finally:
+        mgr.stop(tmp_path)
+
+
+def test_trial_blockly_pause_falls_back_when_cmd_ignores_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: pause() を呼んでも isPaused() が False のままの非対応偽コマンド
+    entered_wait = threading.Event()
+    release_wait = threading.Event()
+
+    class _NonPausableCmd(_FakeCommandBase):
+        def isPaused(self) -> bool:
+            return False
+
+        def pause(self) -> None:
+            return None
+
+        def wait(self, _duration: float) -> None:
+            entered_wait.set()
+            release_wait.wait(timeout=2.0)
+
+    _install_fake_commands_module(monkeypatch)
+    import sys
+
+    base_mod = sys.modules["Commands.PythonCommandBase"]
+    monkeypatch.setattr(base_mod, "ImageProcPythonCommand", _NonPausableCmd)
+    monkeypatch.setattr(base_mod, "ImageProcAudioPythonCommand", _NonPausableCmd)
+
+    svc = BlocklyService(tmp_path)
+    holder: list[tuple[Any, threading.Thread]] = []
+
+    def _start_cmd(cls: type, _inputs: dict[str, Any]) -> str | None:
+        inst = cls(None)
+        t = threading.Thread(target=inst.do, daemon=True)
+        holder.append((inst, t))
+        t.start()
+        return None
+
+    mgr = TrialManager(svc, runner_bridge=TrialRunnerBridge(start_command=_start_cmd))
+    doc = _make_trial_doc()
+    started = mgr.start(doc)
+    rid = started["runId"]
+    assert entered_wait.wait(timeout=2.0)
+
+    # When: pause() を呼んでも isPaused() が False のままなので pause_requested にフォールバックする
+    snap = mgr.control(action="pause", run_id=rid)
+    assert snap["paused"] is False
+    release_wait.set()
+    dl_p = time.monotonic() + 2.0
+    while not mgr.status(run_id=rid)["paused"] and time.monotonic() < dl_p:
+        time.sleep(0.01)
+
+    # Then: ブロック境界の _wait_while_paused で確実に一時停止し、stop で安全に終了する
+    assert mgr.status(run_id=rid)["paused"] is True
+    mgr.control(action="stop", run_id=rid)
+    holder[0][1].join(timeout=2.0)
+    assert not holder[0][1].is_alive()

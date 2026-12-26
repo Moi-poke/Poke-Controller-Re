@@ -124,6 +124,7 @@ class TrialSession:
     vars_state: list[dict[str, Any]] = field(default_factory=list)
     _prev_vars: dict[str, str] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
+    _cmd_lock: threading.Lock = field(default_factory=threading.Lock)
     _wake: threading.Event = field(default_factory=threading.Event)
     _done_event: threading.Event = field(default_factory=threading.Event)
     _paused_accum: float = 0.0
@@ -457,10 +458,16 @@ class TrialManager:
         self._emit_state(session, force=True)
 
         is_paused_fn = getattr(cmd, "isPaused", None)
+        cmd_paused_on_entry = False
+        if callable(is_paused_fn):
+            try:
+                cmd_paused_on_entry = bool(is_paused_fn())
+            except Exception:
+                cmd_paused_on_entry = False
         while True:
             if session.stop_requested or not getattr(cmd, "alive", True):
                 break
-            if callable(is_paused_fn):
+            if cmd_paused_on_entry and callable(is_paused_fn):
                 try:
                     # 本体 GUI（F7 / 一時停止ボタン / Control API）からの再開も取りこぼさない
                     if not is_paused_fn():
@@ -785,88 +792,69 @@ class TrialManager:
                 raise FileNotFoundError("対象の試し実行が見つかりません。")
 
         if act == "stop":
-            session.stop_requested = True
-            session.paused = False
-            session._wake.set()
-            try:
-                self._bridge.stop_command()
-            except Exception as exc:
-                logger.debug(f"stop_command 例外: {exc}")
-            self._safe_release_neutral(session._cmd_ref)
-            if session.running:
-                session.finish("stopped", "停止")
+            with session._cmd_lock:
+                with session._lock:
+                    session.stop_requested = True
+                    session.paused = False
+                    cmd = session._cmd_ref
+                    session._wake.set()
+                try:
+                    self._bridge.stop_command()
+                except Exception as exc:
+                    logger.debug(f"stop_command 例外: {exc}")
+                self._safe_release_neutral(cmd)
+                if session.running:
+                    session.finish("stopped", "停止")
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
         if act == "pause":
-            with session._lock:
-                should_pause = session.running and not session.paused
-                cmd = session._cmd_ref
-            paused_now = False
-            if should_pause and cmd is not None:
-                is_paused_fn = getattr(cmd, "isPaused", None)
-                pause_fn = getattr(cmd, "pause", None)
-                if callable(pause_fn):
-                    try:
-                        if callable(is_paused_fn) and bool(is_paused_fn()):
-                            paused_now = True
+            with session._cmd_lock:
+                with session._lock:
+                    should_pause = (
+                        session.running
+                        and not session.paused
+                        and not session.stop_requested
+                    )
+                    cmd = session._cmd_ref
+                paused_now = False
+                if should_pause and cmd is not None:
+                    is_paused_fn = getattr(cmd, "isPaused", None)
+                    pause_fn = getattr(cmd, "pause", None)
+                    if callable(pause_fn):
+                        try:
+                            if callable(is_paused_fn) and bool(is_paused_fn()):
+                                paused_now = True
+                            else:
+                                pause_fn()
+                                paused_now = (
+                                    bool(is_paused_fn())
+                                    if callable(is_paused_fn)
+                                    else True
+                                )
+                        except Exception as exc:
+                            logger.debug(f"pause時の cmd.pause() 失敗: {exc}")
+                with session._lock:
+                    if (
+                        session.running
+                        and not session.paused
+                        and not session.stop_requested
+                    ):
+                        if paused_now:
+                            session.paused = True
+                            session.pause_requested = False
+                            session.status = "paused"
+                            if session._paused_since is None:
+                                session._paused_since = time.monotonic()
                         else:
-                            pause_fn()
-                            paused_now = True
-                    except Exception as exc:
-                        logger.debug(f"pause時の cmd.pause() 失敗: {exc}")
-            with session._lock:
-                if session.running and not session.paused:
-                    if paused_now:
-                        session.paused = True
-                        session.pause_requested = False
-                        session.status = "paused"
-                        if session._paused_since is None:
-                            session._paused_since = time.monotonic()
-                    else:
-                        session.pause_requested = True
+                            session.pause_requested = True
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
         if act == "resume":
-            with session._lock:
-                session.step_mode = False
-                session.pause_requested = False
-                session.paused = False
-                if session._paused_since is not None:
-                    session._paused_accum += max(
-                        0.0, time.monotonic() - session._paused_since
-                    )
-                    session._paused_since = None
-                if not session.stop_requested and session.running:
-                    session.status = "running"
-                session._wake.set()
-            _resume_cmd_if_paused(session._cmd_ref)
-            self._emit_state(session, force=True)
-            return session.snapshot(0)
-
-        if act == "step":
-            with session._lock:
-                session.step_mode = True
-                session.pause_requested = False
-                session.paused = False
-                if session._paused_since is not None:
-                    session._paused_accum += max(
-                        0.0, time.monotonic() - session._paused_since
-                    )
-                    session._paused_since = None
-                if not session.stop_requested and session.running:
-                    session.status = "running"
-                session._wake.set()
-            _resume_cmd_if_paused(session._cmd_ref)
-            self._emit_state(session, force=True)
-            return session.snapshot(0)
-
-        if act == "run_to":
-            resumed = False
-            with session._lock:
-                session.run_to = str(run_to or "").strip()
-                if session.paused:
+            with session._cmd_lock:
+                with session._lock:
+                    session.step_mode = False
                     session.pause_requested = False
                     session.paused = False
                     if session._paused_since is not None:
@@ -876,10 +864,51 @@ class TrialManager:
                         session._paused_since = None
                     if not session.stop_requested and session.running:
                         session.status = "running"
+                    cmd = session._cmd_ref
                     session._wake.set()
-                    resumed = True
-            if resumed:
-                _resume_cmd_if_paused(session._cmd_ref)
+                _resume_cmd_if_paused(cmd)
+            self._emit_state(session, force=True)
+            return session.snapshot(0)
+
+        if act == "step":
+            with session._cmd_lock:
+                with session._lock:
+                    session.step_mode = True
+                    session.pause_requested = False
+                    session.paused = False
+                    if session._paused_since is not None:
+                        session._paused_accum += max(
+                            0.0, time.monotonic() - session._paused_since
+                        )
+                        session._paused_since = None
+                    if not session.stop_requested and session.running:
+                        session.status = "running"
+                    cmd = session._cmd_ref
+                    session._wake.set()
+                _resume_cmd_if_paused(cmd)
+            self._emit_state(session, force=True)
+            return session.snapshot(0)
+
+        if act == "run_to":
+            with session._cmd_lock:
+                resumed = False
+                with session._lock:
+                    session.run_to = str(run_to or "").strip()
+                    cmd = session._cmd_ref
+                    if session.paused:
+                        session.pause_requested = False
+                        session.paused = False
+                        if session._paused_since is not None:
+                            session._paused_accum += max(
+                                0.0, time.monotonic() - session._paused_since
+                            )
+                            session._paused_since = None
+                        if not session.stop_requested and session.running:
+                            session.status = "running"
+                        session._wake.set()
+                        resumed = True
+                if resumed:
+                    _resume_cmd_if_paused(cmd)
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
@@ -891,34 +920,40 @@ class TrialManager:
             session = self._current
         if session is None or not session.running:
             return
-        cmd = session._cmd_ref
-        is_paused_fn = getattr(cmd, "isPaused", None)
-        if cmd is None or not callable(is_paused_fn):
-            return
-        try:
-            host_paused = bool(is_paused_fn())
-        except Exception:
+        if not session._cmd_lock.acquire(blocking=False):
             return
         changed = False
-        with session._lock:
-            if host_paused and not session.paused and not session.stop_requested:
-                session.paused = True
-                session.pause_requested = False
-                session.status = "paused"
-                if session._paused_since is None:
-                    session._paused_since = time.monotonic()
-                changed = True
-            elif not host_paused and session.paused:
-                if session._paused_since is not None:
-                    session._paused_accum += max(
-                        0.0, time.monotonic() - session._paused_since
-                    )
-                    session._paused_since = None
-                session.paused = False
-                if not session.stop_requested and session.running:
-                    session.status = "running"
-                session._wake.set()
-                changed = True
+        try:
+            with session._lock:
+                cmd = session._cmd_ref
+            is_paused_fn = getattr(cmd, "isPaused", None)
+            if cmd is None or not callable(is_paused_fn):
+                return
+            try:
+                host_paused = bool(is_paused_fn())
+            except Exception:
+                return
+            with session._lock:
+                if host_paused and not session.paused and not session.stop_requested:
+                    session.paused = True
+                    session.pause_requested = False
+                    session.status = "paused"
+                    if session._paused_since is None:
+                        session._paused_since = time.monotonic()
+                    changed = True
+                elif not host_paused and session.paused:
+                    if session._paused_since is not None:
+                        session._paused_accum += max(
+                            0.0, time.monotonic() - session._paused_since
+                        )
+                        session._paused_since = None
+                    session.paused = False
+                    if not session.stop_requested and session.running:
+                        session.status = "running"
+                    session._wake.set()
+                    changed = True
+        finally:
+            session._cmd_lock.release()
         if changed:
             self._emit_state(session, force=True)
 

@@ -59,7 +59,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
     return;
   }
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const W = 164;
+  const W = 168;
   const H = 26;
 
   class FieldStickPad extends Blockly.Field {
@@ -208,7 +208,8 @@ export function bindStickPopover(wsPaneEl) {
     pop.hidden = false;
     const popW = pop.offsetWidth || 236;
     const popH = pop.offsetHeight || 286;
-    const anchorEl = field.fieldGroup_ || field.getSourceBlock()?.getSvgRoot();
+    const anchorEl =
+      field.getSvgRoot?.() || field.fieldGroup_ || field.getSourceBlock()?.getSvgRoot();
     const paneRect = wsPaneEl.getBoundingClientRect();
     let left = 240;
     let top = 120;

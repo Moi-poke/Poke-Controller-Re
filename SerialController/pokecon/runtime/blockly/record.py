@@ -35,6 +35,7 @@ from pokecon.domain.motion_track import (
     resample_to_grid,
 )
 from pokecon.domain.scene_spec import PACKS_DIRNAME, sanitize_pack_name
+from pokecon.domain.serial.arbitration import HUMAN_SOURCES
 from pokecon.runtime.blockly.live_hub import LiveHub
 
 STEP_ROUND = 0.05
@@ -828,7 +829,8 @@ class RecordManager:
         owners: dict[str, Any] | None,
         arbitration: dict[str, Any] | None = None,
     ) -> bool:
-        """記録中に外部操作が混入していないか監視する。"""
+        """記録中に手動操作以外（自動／AI 等）が混入していないか監視する。"""
+        newly_contaminated = False
         with self._lock:
             if self._contaminated or self._transport is None:
                 return self._contaminated
@@ -836,17 +838,29 @@ class RecordManager:
                 for channel_val in owners.values():
                     if isinstance(channel_val, dict):
                         for owner, val in channel_val.items():
-                            if str(owner) != "gamepad" and val:
+                            norm = str(owner).strip().lower()
+                            if norm and norm not in HUMAN_SOURCES and val:
                                 self._contaminated = True
-                                return True
-                    elif (
-                        isinstance(channel_val, str)
-                        and channel_val
-                        and channel_val != "gamepad"
-                    ):
-                        self._contaminated = True
-                        return True
-            if isinstance(arbitration, dict):
+                                newly_contaminated = True
+                                break
+                        if newly_contaminated:
+                            break
+                    elif isinstance(channel_val, str):
+                        norm = channel_val.strip().lower()
+                        if norm and norm not in HUMAN_SOURCES:
+                            self._contaminated = True
+                            newly_contaminated = True
+                            break
+                    elif isinstance(channel_val, (list, tuple, set)):
+                        for owner in channel_val:
+                            norm = str(owner).strip().lower()
+                            if norm and norm not in HUMAN_SOURCES:
+                                self._contaminated = True
+                                newly_contaminated = True
+                                break
+                        if newly_contaminated:
+                            break
+            if not newly_contaminated and isinstance(arbitration, dict):
                 try:
                     cur = (
                         int(arbitration.get("rejected_human", 0)),
@@ -856,10 +870,13 @@ class RecordManager:
                         self._arb_base = cur
                     elif cur[0] > self._arb_base[0] or cur[1] > self._arb_base[1]:
                         self._contaminated = True
-                        return True
+                        newly_contaminated = True
                 except (TypeError, ValueError):
                     pass
-            return self._contaminated
+            contaminated = self._contaminated
+        if newly_contaminated:
+            self._publish_state()
+        return contaminated
 
     def _detach_listeners_locked(self) -> None:
         tr, self._transport = self._transport, None

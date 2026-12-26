@@ -520,7 +520,18 @@ class PokeController_Menubar(tk.Menu):
             is_record_blocked=lambda: (
                 "実行中は記録できません（止めてから始めてください）"
                 if self.app.runner.is_busy()
-                else None
+                else (
+                    "Control API の直接入力中は記録できません（先に停止してください）"
+                    if callable(
+                        getattr(
+                            getattr(self.app, "_control_adapter", None),
+                            "is_direct_input_active",
+                            None,
+                        )
+                    )
+                    and self.app._control_adapter.is_direct_input_active()
+                    else None
+                )
             ),
         )
 

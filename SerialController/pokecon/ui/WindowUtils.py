@@ -174,7 +174,7 @@ _SECURITY_MANDATORY_MEDIUM_RID = 0x2000
 
 
 def is_windows_low_integrity() -> bool:
-    """現在のプロセスが Windows の Low Integrity Level 未満で動作しているかを返す。
+    """現在のプロセスが Windows の Medium 未満（Low 整合性レベル以下）で動作しているかを返す。
 
     Low IL のプロセスから ``explorer.exe`` やブラウザを起動すると、
     OS 側で ``0xC0000142`` やプロファイル書込拒否で無言失敗するため事前検知する。
