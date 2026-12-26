@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 import tkinter.messagebox as tkmsg
 import tkinter.simpledialog as tksimple
 import tkinter.ttk as ttk
@@ -33,6 +34,13 @@ from typing import Any
 
 from loguru import logger
 from pokecon import paths
+from pokecon.domain.control_protocol import (
+    CONTROL_MODE_DIRECT_INPUT,
+    CONTROL_MODE_READONLY,
+    CONTROL_MODE_READWRITE,
+    normalize_profile_key,
+)
+from pokecon.runtime.control_discovery import discovery_path, read_discovery
 
 APP_DIR = paths.BASE_DIR
 WINDOW_SCRIPT = os.path.join(APP_DIR, "Window.py")
@@ -47,6 +55,44 @@ LOCK_SUFFIX = ".lock"
 # 起動直後の見張り時間。これを過ぎても生きていれば GUI が出たとみなす。
 # 短すぎると重い環境で誤検知し、長すぎるとランチャーが閉じるまで待たされる。
 STARTUP_GRACE_SEC = 2.5
+
+# Control API 起動モード（既定 off。settings*.ini には保存せず .runtime/ に分離する）
+CONTROL_MODE_OFF = "off"
+CONTROL_API_MODES: tuple[str, ...] = (
+    CONTROL_MODE_OFF,
+    CONTROL_MODE_READONLY,
+    CONTROL_MODE_READWRITE,
+    CONTROL_MODE_DIRECT_INPUT,
+)
+CONTROL_API_RADIO_LABELS: dict[str, str] = {
+    CONTROL_MODE_OFF: "無効 (OFF)",
+    CONTROL_MODE_READONLY: "読み取り (L0)",
+    CONTROL_MODE_READWRITE: "書込・実行 (L1)",
+    CONTROL_MODE_DIRECT_INPUT: "直接入力 (L2)",
+}
+CONTROL_API_SHORT_LABELS: dict[str, str] = {
+    CONTROL_MODE_OFF: "OFF",
+    CONTROL_MODE_READONLY: "読み取り (L0)",
+    CONTROL_MODE_READWRITE: "書込・実行 (L1)",
+    CONTROL_MODE_DIRECT_INPUT: "直接入力 (L2)",
+}
+CONTROL_API_LIVE_TAGS: dict[str, str] = {
+    CONTROL_MODE_READONLY: "読取",
+    CONTROL_MODE_READWRITE: "書込",
+    CONTROL_MODE_DIRECT_INPUT: "直接入力",
+}
+CONTROL_API_DESCRIPTIONS: dict[str, str] = {
+    CONTROL_MODE_OFF: "外部からの制御 API を開きません（従来どおりの通常起動）。",
+    CONTROL_MODE_READONLY: "状態確認・画面取得・ログ読取のみ許可します（--control-api）。",
+    CONTROL_MODE_READWRITE: "コマンド実行・停止・ログ書込・中立解放を許可します（--control-api-write）。",
+    CONTROL_MODE_DIRECT_INPUT: (
+        "⚠ 注意: リアルタイムの直接ボタン／スティック入力を外部から許可します"
+        "（--control-api-direct-input・L1 を包含）。このプロファイルに記憶されます。"
+    ),
+}
+LAUNCHER_PREFS_FILENAME = "launcher_prefs.json"
+LAUNCHER_WARN_STYLE = "LauncherWarn.TLabel"
+LAUNCHER_WARN_FG = "#B42318"
 
 
 class LaunchError(RuntimeError):
@@ -145,6 +191,139 @@ def sanitize_profile(name: Any) -> str:
     from pokecon.domain.config import sanitize_profile as _domain_sanitize_profile
 
     return _domain_sanitize_profile(name)
+
+
+# ---------------------------------------------------------------------------
+# Control API 起動オプション（プロファイル別・.runtime/launcher_prefs.json）
+# ---------------------------------------------------------------------------
+
+
+def normalize_control_api_mode(value: Any) -> str:
+    """Control API モード文字列を正規化する。不正値・空値は off に倒す。"""
+    if not isinstance(value, str):
+        return CONTROL_MODE_OFF
+    cleaned = value.strip().lower()
+    if cleaned in CONTROL_API_MODES:
+        return cleaned
+    return CONTROL_MODE_OFF
+
+
+def control_api_cli_args(mode: str) -> list[str]:
+    """正規化済み Control API モードを Window.py の CLI 引数へ変換する。"""
+    normalized = normalize_control_api_mode(mode)
+    if normalized == CONTROL_MODE_READONLY:
+        return ["--control-api"]
+    if normalized == CONTROL_MODE_READWRITE:
+        return ["--control-api-write"]
+    if normalized == CONTROL_MODE_DIRECT_INPUT:
+        return ["--control-api-direct-input"]
+    return []
+
+
+def prefs_path() -> str:
+    """ランチャー設定（Control API モード記憶）の JSON パスを返す。"""
+    return os.path.join(APP_DIR, ".runtime", LAUNCHER_PREFS_FILENAME)
+
+
+def _pref_profile_key(profile: str) -> str:
+    """プロファイル名をプリファレンス保存キーへ正規化する（既定は 'default'）。"""
+    return normalize_profile_key(profile)
+
+
+def load_launcher_prefs() -> dict[str, str]:
+    """プロファイルごとの Control API モードを読み込む。破損・欠損時は空辞書。"""
+    path = prefs_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as file:
+            raw = json.load(file)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    raw_profiles = raw.get("profiles")
+    if not isinstance(raw_profiles, dict):
+        return {}
+    result: dict[str, str] = {}
+    for key, val in raw_profiles.items():
+        if not isinstance(key, str):
+            continue
+        mode = normalize_control_api_mode(val)
+        if mode != CONTROL_MODE_OFF:
+            result[key] = mode
+    return result
+
+
+def save_launcher_prefs(profiles: dict[str, str]) -> bool:
+    """プロファイルごとの Control API モードを原子的に保存する。"""
+    normalized: dict[str, str] = {}
+    for key, val in profiles.items():
+        mode = normalize_control_api_mode(val)
+        if mode != CONTROL_MODE_OFF:
+            normalized[str(key)] = mode
+
+    target = prefs_path()
+    folder = os.path.dirname(target) or "."
+    payload = json.dumps(
+        {"version": 1, "profiles": normalized},
+        ensure_ascii=False,
+        indent=2,
+    )
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".launcher_prefs_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                file.write(payload + "\n")
+            os.replace(tmp, target)
+        except OSError:
+            _remove_quietly(tmp)
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def get_profile_control_api_mode(profile: str) -> str:
+    """指定プロファイルに記憶されている Control API モードを返す。"""
+    key = _pref_profile_key(profile)
+    return load_launcher_prefs().get(key, CONTROL_MODE_OFF)
+
+
+def set_profile_control_api_mode(profile: str, mode: str) -> bool:
+    """指定プロファイルの Control API モードを保存する（off はキーを削除して整理）。"""
+    prefs = load_launcher_prefs()
+    key = _pref_profile_key(profile)
+    normalized = normalize_control_api_mode(mode)
+    if normalized == CONTROL_MODE_OFF:
+        prefs.pop(key, None)
+    else:
+        prefs[key] = normalized
+    return save_launcher_prefs(prefs)
+
+
+def delete_profile_prefs(profile: str) -> None:
+    """指定プロファイルの記憶値を削除する（ファイル未存在なら何もしない）。"""
+    if not os.path.isfile(prefs_path()):
+        return
+    prefs = load_launcher_prefs()
+    key = _pref_profile_key(profile)
+    if key in prefs:
+        prefs.pop(key, None)
+        save_launcher_prefs(prefs)
+
+
+def running_control_api_mode(profile: str, pid: int | None = None) -> str | None:
+    """起動中プロセスのディスカバリ JSON を読み取り専用で照会し、PID 一致時のモードを返す。"""
+    target_pid = running_pid(profile) if pid is None else pid
+    if target_pid <= 0:
+        return None
+    record = read_discovery(discovery_path(APP_DIR, profile))
+    if record is None or int(record.pid) != int(target_pid):
+        return None
+    mode = normalize_control_api_mode(record.mode)
+    return None if mode == CONTROL_MODE_OFF else mode
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +506,12 @@ def _close_and_remove(handle: Any) -> None:
     _remove_quietly(handle.name)
 
 
-def _save_boot_log(profile: str, output: str, returncode: int) -> str:
+def _save_boot_log(
+    profile: str,
+    output: str,
+    returncode: int,
+    command: list[str] | None = None,
+) -> str:
     """起動に失敗したときの出力をファイルへ残し、その場所を返す。
 
     一時フォルダは場所が分かりにくく、掃除で消えることもあるため、
@@ -341,10 +525,15 @@ def _save_boot_log(profile: str, output: str, returncode: int) -> str:
         name = f"launch_error_{profile}.log" if profile else "launch_error.log"
         path = os.path.join(log_dir, name)
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        cmd_text = (
+            " ".join(command)
+            if command is not None
+            else f"{python_executable()} {WINDOW_SCRIPT}"
+        )
         header = (
             f"[{stamp}] profile={profile or '(既定)'} "
             f"returncode={returncode}\n"
-            f"command={python_executable()} {WINDOW_SCRIPT}\n"
+            f"command={cmd_text}\n"
             "-" * 60 + "\n"
         )
         with open(path, "w", encoding="utf-8") as file:
@@ -355,7 +544,11 @@ def _save_boot_log(profile: str, output: str, returncode: int) -> str:
         return ""  # 保存できなくても起動処理は続ける
 
 
-def launch(profile: str, force: bool = False) -> int:
+def launch(
+    profile: str,
+    force: bool = False,
+    control_api_mode: str = CONTROL_MODE_OFF,
+) -> int:
     """Window.py を別プロセスで起動し、その PID を返す。
 
     起動直後だけ見張り、すぐ落ちたらその出力を LaunchError にして返す。
@@ -392,6 +585,7 @@ def launch(profile: str, force: bool = False) -> int:
     command = [python_executable(), WINDOW_SCRIPT]
     if profile:
         command += ["--profile", profile]
+    command += control_api_cli_args(control_api_mode)
 
     log_file = tempfile.NamedTemporaryFile(  # noqa: SIM115  # 起動後 finally で閉じる
         mode="w+",
@@ -445,7 +639,7 @@ def launch(profile: str, force: bool = False) -> int:
     # 失敗したログは消さずに残す。ダイアログは末尾数行しか出せないため、
     # 全文を見たいときに参照できる場所が要る。一時フォルダは分かりにくい
     # ので、アプリ隣の logs/ へ固定名で置き、場所も併せて知らせる。
-    saved = _save_boot_log(profile, output, process.returncode)
+    saved = _save_boot_log(profile, output, process.returncode, command=command)
     _remove_quietly(log_file.name)
 
     detail = output or f"終了コード {process.returncode} で終了しました。"
@@ -469,27 +663,46 @@ def launch(profile: str, force: bool = False) -> int:
 class LauncherWindow(ttk.Frame):
     """プロファイルを選んで起動する画面."""
 
-    COLUMNS = ("profile", "com", "camera", "fps", "state")
+    COLUMNS = ("profile", "com", "camera", "fps", "control_api", "state")
     HEADINGS = {
         "profile": "プロファイル",
         "com": "COM ポート",
         "camera": "カメラ",
         "fps": "FPS",
+        "control_api": "Control API",
         "state": "状態",
     }
-    WIDTHS = {"profile": 170, "com": 140, "camera": 110, "fps": 60, "state": 110}
+    WIDTHS = {
+        "profile": 170,
+        "com": 130,
+        "camera": 100,
+        "fps": 55,
+        "control_api": 120,
+        "state": 175,
+    }
 
     def __init__(self, master: tk.Tk) -> None:
         super().__init__(master, padding=12)
         self.master = master
         self.master.title("Poke-Controller Re: ランチャー")
-        self.master.minsize(720, 340)
+        self.master.minsize(780, 420)
         self.master.bind("<Escape>", lambda _event: self.master.destroy())
         self.grid(sticky=tk.NSEW)
         self.master.columnconfigure(0, weight=1)
         self.master.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+
+        self.control_api_var = tk.StringVar(master=self.master, value=CONTROL_MODE_OFF)
+        self._prefs_cache: dict[str, str] = {}
+        self._warn_font = tkfont.nametofont("TkDefaultFont").copy()
+        self._warn_font.configure(weight="bold")
+        self._style = ttk.Style(self.master)
+        self._style.configure(
+            LAUNCHER_WARN_STYLE,
+            foreground=LAUNCHER_WARN_FG,
+            font=self._warn_font,
+        )
 
         self._build_widgets()
         self.refresh()
@@ -508,13 +721,44 @@ class LauncherWindow(ttk.Frame):
         self.tree.grid(row=0, column=0, sticky=tk.NSEW)
         self.tree.bind("<Double-1>", self.on_start)
         self.tree.bind("<Return>", self.on_start)
+        self.tree.bind("<<TreeviewSelect>>", self.on_select_profile)
 
         bar = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=bar.set)
         bar.grid(row=0, column=1, sticky=tk.NS)
 
+        api_frame = ttk.LabelFrame(
+            self,
+            text="Control API 起動オプション（選択中プロファイルに保存）",
+            padding=(8, 6),
+        )
+        api_frame.grid(row=1, column=0, columnspan=2, sticky=tk.EW, pady=(8, 0))
+        api_frame.columnconfigure(0, weight=1)
+
+        radio_row = ttk.Frame(api_frame)
+        radio_row.grid(row=0, column=0, sticky=tk.W)
+        self.control_api_radios: dict[str, ttk.Radiobutton] = {}
+        for mode in CONTROL_API_MODES:
+            radio = ttk.Radiobutton(
+                radio_row,
+                text=CONTROL_API_RADIO_LABELS[mode],
+                value=mode,
+                variable=self.control_api_var,
+                command=self.on_control_api_change,
+            )
+            radio.pack(side=tk.LEFT, padx=(0, 12))
+            self.control_api_radios[mode] = radio
+
+        self.control_api_desc = ttk.Label(
+            api_frame,
+            text=CONTROL_API_DESCRIPTIONS[CONTROL_MODE_OFF],
+            wraplength=720,
+            justify=tk.LEFT,
+        )
+        self.control_api_desc.grid(row=1, column=0, sticky=tk.W, pady=(4, 0))
+
         buttons = ttk.Frame(self)
-        buttons.grid(row=1, column=0, columnspan=2, sticky=tk.EW, pady=(8, 0))
+        buttons.grid(row=2, column=0, columnspan=2, sticky=tk.EW, pady=(8, 0))
 
         self.start_button = ttk.Button(buttons, text="起動", command=self.on_start)
         self.start_button.pack(side=tk.LEFT)
@@ -535,14 +779,34 @@ class LauncherWindow(ttk.Frame):
         )
 
         self.status = ttk.Label(self, text="")
-        self.status.grid(row=2, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
+        self.status.grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
 
     # -- 一覧 ---------------------------------------------------------------
+
+    def _format_state(self, profile: str, pid: int) -> str:
+        if not pid:
+            return "停止"
+        live_mode = running_control_api_mode(profile, pid=pid)
+        if live_mode is not None:
+            tag = CONTROL_API_LIVE_TAGS.get(live_mode, live_mode)
+            return f"起動中 ({pid}・API:{tag})"
+        return f"起動中 ({pid})"
+
+    def _update_control_api_desc(self, mode: str) -> None:
+        normalized = normalize_control_api_mode(mode)
+        style_name = (
+            LAUNCHER_WARN_STYLE if normalized == CONTROL_MODE_DIRECT_INPUT else "TLabel"
+        )
+        self.control_api_desc.configure(
+            text=CONTROL_API_DESCRIPTIONS[normalized],
+            style=style_name,
+        )
 
     def refresh(self) -> None:
         """settings ファイルを読み直して一覧を作り直す。"""
         selected = self.selected_profile()
         self.tree.delete(*self.tree.get_children())
+        self._prefs_cache = load_launcher_prefs()
 
         profiles = list_profiles()
         if not profiles:
@@ -552,6 +816,9 @@ class LauncherWindow(ttk.Frame):
         for profile in profiles:
             info = read_summary(profile)
             pid = running_pid(profile)
+            api_mode = self._prefs_cache.get(
+                _pref_profile_key(profile), CONTROL_MODE_OFF
+            )
             camera = info["camera"]
             if info["key"]:
                 camera = f"{camera} [{info['key']}]"
@@ -564,7 +831,8 @@ class LauncherWindow(ttk.Frame):
                     info["com"] or "-",
                     camera or "-",
                     info["fps"] or "-",
-                    f"起動中 ({pid})" if pid else "停止",
+                    CONTROL_API_SHORT_LABELS[api_mode],
+                    self._format_state(profile, pid),
                 ),
             )
 
@@ -575,6 +843,7 @@ class LauncherWindow(ttk.Frame):
         if target:
             self.tree.selection_set(target)
             self.tree.focus(target)
+        self.on_select_profile()
         self.status.config(text=f"{len(children)} 件の設定が見つかりました。")
 
     def selected_profile(self) -> str | None:
@@ -583,6 +852,49 @@ class LauncherWindow(ttk.Frame):
         if not selection:
             return None
         return "" if selection[0] == "\x00default" else selection[0]
+
+    def on_select_profile(self, event: Any = None) -> None:
+        """一覧の選択変更に合わせて Control API オプション欄を同期する。"""
+        profile = self.selected_profile()
+        if profile is None:
+            self.control_api_var.set(CONTROL_MODE_OFF)
+            self._update_control_api_desc(CONTROL_MODE_OFF)
+            for radio in self.control_api_radios.values():
+                radio.configure(state="disabled")
+            return
+        for radio in self.control_api_radios.values():
+            radio.configure(state="normal")
+        mode = self._prefs_cache.get(_pref_profile_key(profile), CONTROL_MODE_OFF)
+        self.control_api_var.set(mode)
+        self._update_control_api_desc(mode)
+
+    def on_control_api_change(self) -> None:
+        """ラジオボタン切替時に選択プロファイルのモードを保存し一覧へ反映する。"""
+        profile = self.selected_profile()
+        if profile is None:
+            return
+        mode = normalize_control_api_mode(self.control_api_var.get())
+        self.control_api_var.set(mode)
+        self._update_control_api_desc(mode)
+        if not set_profile_control_api_mode(profile, mode):
+            self.status.config(text="Control API 設定の保存に失敗しました。")
+            return
+        key = _pref_profile_key(profile)
+        if mode == CONTROL_MODE_OFF:
+            self._prefs_cache.pop(key, None)
+        else:
+            self._prefs_cache[key] = mode
+        iid = profile or "\x00default"
+        if self.tree.exists(iid):
+            self.tree.set(iid, "control_api", CONTROL_API_SHORT_LABELS[mode])
+        label = profile or "既定"
+        msg = (
+            f"{label} の Control API を "
+            f"{CONTROL_API_SHORT_LABELS[mode]} に設定しました。"
+        )
+        if running_pid(profile):
+            msg += "（次回起動時から反映されます）"
+        self.status.config(text=msg)
 
     # -- 操作 ---------------------------------------------------------------
 
@@ -602,12 +914,22 @@ class LauncherWindow(ttk.Frame):
             if not tkmsg.askokcancel("既に起動しています", message):
                 return
 
+        var = getattr(self, "control_api_var", None)
+        mode = (
+            normalize_control_api_mode(var.get())
+            if var is not None
+            else CONTROL_MODE_OFF
+        )
         label = profile or "既定"
         self.start_button.configure(state="disabled")
         self.status.config(text=f"{label} を起動しています...")
         self.master.update_idletasks()
         try:
-            new_pid = launch(profile, force=bool(pid))
+            # OFF 時は既存テストの 2 引数モック互換を維持する。
+            if mode == CONTROL_MODE_OFF:
+                new_pid = launch(profile, force=bool(pid))
+            else:
+                new_pid = launch(profile, force=bool(pid), control_api_mode=mode)
         except LaunchError as error:
             self.start_button.configure(state="normal")
             self.status.config(text=f"{label} の起動に失敗しました。")
@@ -685,6 +1007,8 @@ class LauncherWindow(ttk.Frame):
             tkmsg.showerror("複製できませんでした", str(error))
             return
 
+        # 複製先は安全側既定（OFF）に揃え、強い権限を意図せず引き継がない。
+        delete_profile_prefs(profile)
         self.refresh()
         self.status.config(
             text=f"{profile} を作成しました。カメラと COM ポートは選び直してください。"
@@ -705,6 +1029,7 @@ class LauncherWindow(ttk.Frame):
             return
         _remove_quietly(settings_path(profile))
         _remove_quietly(lock_path(profile))
+        delete_profile_prefs(profile)
         self.refresh()
         self.status.config(text=f"{profile} を削除しました。")
 
@@ -712,6 +1037,24 @@ class LauncherWindow(ttk.Frame):
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
+
+
+def resolve_cli_control_api_mode(args: argparse.Namespace) -> str | None:
+    """CLI 引数から 1 回限りの Control API モードを決める（未指定なら None）。"""
+    any_enable = bool(
+        args.control_api or args.control_api_write or args.control_api_direct_input
+    )
+    if args.no_control_api and any_enable:
+        raise ValueError("--no-control-api と --control-api* は同時に指定できません。")
+    if args.no_control_api:
+        return CONTROL_MODE_OFF
+    if args.control_api_direct_input:
+        return CONTROL_MODE_DIRECT_INPUT
+    if args.control_api_write:
+        return CONTROL_MODE_READWRITE
+    if args.control_api:
+        return CONTROL_MODE_READONLY
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -729,19 +1072,50 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="既に起動していても構わず起動する",
     )
+    parser.add_argument(
+        "--control-api",
+        action="store_true",
+        help="今回のみ Control API（読み取り専用 / L0）で起動する（記憶値は変更しない）",
+    )
+    parser.add_argument(
+        "--control-api-write",
+        action="store_true",
+        help="今回のみ Control API（書込・実行 / L1）で起動する（記憶値は変更しない）",
+    )
+    parser.add_argument(
+        "--control-api-direct-input",
+        action="store_true",
+        help="今回のみ Control API（直接入力 / L2）で起動する（記憶値は変更しない）",
+    )
+    parser.add_argument(
+        "--no-control-api",
+        action="store_true",
+        help="今回のみ Control API を無効（OFF）にして起動する（記憶値は変更しない）",
+    )
     args = parser.parse_args(argv)
+
+    try:
+        cli_api_mode = resolve_cli_control_api_mode(args)
+    except ValueError as error:
+        parser.error(str(error))
 
     cleanup_boot_logs()  # 前回までの起動ログの残骸を片付ける
 
     if args.list:
+        prefs = load_launcher_prefs()
         for profile in list_profiles():
             info = read_summary(profile)
             pid = running_pid(profile)
+            saved_api = prefs.get(_pref_profile_key(profile), CONTROL_MODE_OFF)
             state = f"起動中({pid})" if pid else "停止"
+            if pid:
+                live_api = running_control_api_mode(profile, pid=pid)
+                if live_api is not None:
+                    state = f"起動中({pid}:api={live_api})"
             name = profile or "(既定)"
             print(
                 f"{name:<20} COM={info['com'] or '-':<14} "
-                f"camera={info['camera'] or '-':<4} {state}"
+                f"camera={info['camera'] or '-':<4} api={saved_api:<12} {state}"
             )
         return 0
 
@@ -753,9 +1127,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"既に起動しています (PID {pid}): {profile or '既定'}")
             print("二重に起動する場合は --force を付けてください。")
             return 1
-        print(f"起動します: {profile or '既定'}")
+        effective_mode = (
+            cli_api_mode
+            if cli_api_mode is not None
+            else get_profile_control_api_mode(profile)
+        )
+        print(f"起動します: {profile or '既定'} (control_api={effective_mode})")
         try:
-            launch(profile, force=args.force)
+            launch(profile, force=args.force, control_api_mode=effective_mode)
         except LaunchError as error:
             print(f"起動に失敗しました:\n{error}", file=sys.stderr)
             return 1

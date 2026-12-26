@@ -143,6 +143,8 @@ uv run --frozen python SerialController/Window.py --control-api-write
 # uv run --frozen python SerialController/Window.py --profile switch1 --control-api-write
 ```
 
+GUI ランチャー（`task launcher` または `uv run --frozen python SerialController/launcher.py`）からも、プロファイル単位で Control API モード（`無効 / 読み取り (L0) / 書込・実行 (L1) / 直接入力 (L2)`）を切り替えて起動できます。選択内容は `SerialController/.runtime/launcher_prefs.json` に保存され（`settings*.ini` は変更しない）、`--profile` 起動時も同じ記憶値を使います（`--control-api*` / `--no-control-api` で 1 回限りの上書きが可能）。
+
 起動したら GUI 上で次を準備する。
 
 1. **`⚙ 機器` タブ**: キャプチャカメラを選択して映像を表示する。
