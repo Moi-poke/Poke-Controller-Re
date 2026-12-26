@@ -80,6 +80,7 @@
 
 - プラグインは `SerialController/plugins/recognizers/<name>.py` に `def register(register_fn): register_fn("<id>", fn)` を置くだけで起動時に隔離ロードされます（1 本の失敗は他に波及しません）。
 - `fn(frame, params)` は `(matched, score)` または `{"matched": bool, "score": float, ...}` を返します。`scenes.yaml` では `kind: plugin` と `recognizer: <id>` を指定し、スクリプト内からは `self.screen.recognize("<id>", region=..., ...)` で呼び出せます。
+- 同梱サンプル（`sample_blackout` / `sample_dominant_bgr`）と ONNX/YOLO 後付けひな形・手順は [SerialController/plugins/recognizers/README.md](../SerialController/plugins/recognizers/README.md) を参照してください。
 
 ---
 

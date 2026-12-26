@@ -147,3 +147,47 @@ def test_load_recognizer_plugins_isolates_failures(tmp_path: Path) -> None:
         assert res["matched"] is True
     finally:
         unregister_recognizer("_t_loaded_good")
+
+
+def test_bundled_recognizer_samples_load_and_evaluate() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    plugins_dir = repo_root / "SerialController" / "plugins" / "recognizers"
+    assert (plugins_dir / "sample_brightness_color.py").is_file()
+    assert (plugins_dir / "_onnx_yolo_template.py").is_file()
+    assert (plugins_dir / "README.md").is_file()
+
+    try:
+        loaded, errors = load_recognizer_plugins(plugins_dir)
+        assert errors == []
+        assert "sample_blackout" in loaded
+        assert "sample_dominant_bgr" in loaded
+        # _ 始まりの ONNX/YOLO ひな形は自動読込されない
+        assert "my_onnx_classifier" not in loaded
+
+        black = np.zeros((32, 32, 3), dtype=np.uint8)
+        white = np.full((32, 32, 3), 255, dtype=np.uint8)
+        red = np.zeros((32, 32, 3), dtype=np.uint8)
+        red[:, :, 2] = 240  # BGR の R
+
+        r_dark = run_recognizer("sample_blackout", black, {"max_luma": 20.0})
+        assert r_dark["status"] == "ok" and r_dark["matched"] is True
+        r_not_dark = run_recognizer("sample_blackout", white, {"max_luma": 20.0})
+        assert r_not_dark["status"] == "ok" and r_not_dark["matched"] is False
+        r_bright = run_recognizer("sample_blackout", white, {"min_luma": 240.0})
+        assert r_bright["status"] == "ok" and r_bright["matched"] is True
+
+        r_red_hit = run_recognizer(
+            "sample_dominant_bgr",
+            red,
+            {"target_bgr": [0, 0, 240], "tolerance": 20, "min_ratio": 0.9},
+        )
+        assert r_red_hit["status"] == "ok" and r_red_hit["matched"] is True
+        r_red_miss = run_recognizer(
+            "sample_dominant_bgr",
+            red,
+            {"target_bgr": [240, 0, 0], "tolerance": 20, "min_ratio": 0.5},
+        )
+        assert r_red_miss["status"] == "ok" and r_red_miss["matched"] is False
+    finally:
+        unregister_recognizer("sample_blackout")
+        unregister_recognizer("sample_dominant_bgr")
