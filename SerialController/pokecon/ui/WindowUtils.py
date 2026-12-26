@@ -168,22 +168,151 @@ def acceptsAudioArg(cmd_class: type) -> bool:
     return len(positional) >= 1
 
 
+_TOKEN_QUERY = 0x0008
+_TOKEN_INTEGRITY_LEVEL = 25
+_SECURITY_MANDATORY_MEDIUM_RID = 0x2000
+
+
+def is_windows_low_integrity() -> bool:
+    """現在のプロセスが Windows の Low Integrity Level 未満で動作しているかを返す。
+
+    Low IL のプロセスから ``explorer.exe`` やブラウザを起動すると、
+    OS 側で ``0xC0000142`` やプロファイル書込拒否で無言失敗するため事前検知する。
+    非 Windows 環境や取得失敗時は例外を出さず ``False`` を返す。
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _SidAndAttributes(ctypes.Structure):
+            _fields_ = [
+                ("sid", ctypes.c_void_p),
+                ("attributes", wintypes.DWORD),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+        advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(),
+            _TOKEN_QUERY,
+            ctypes.byref(token),
+        ):
+            return False
+        try:
+            needed = wintypes.DWORD(0)
+            advapi32.GetTokenInformation(
+                token,
+                _TOKEN_INTEGRITY_LEVEL,
+                None,
+                0,
+                ctypes.byref(needed),
+            )
+            if needed.value == 0:
+                return False
+            buf = (ctypes.c_ubyte * needed.value)()
+            if not advapi32.GetTokenInformation(
+                token,
+                _TOKEN_INTEGRITY_LEVEL,
+                buf,
+                needed.value,
+                ctypes.byref(needed),
+            ):
+                return False
+            label = ctypes.cast(buf, ctypes.POINTER(_SidAndAttributes)).contents
+            if not label.sid:
+                return False
+            count_ptr = advapi32.GetSidSubAuthorityCount(label.sid)
+            if not count_ptr or count_ptr.contents.value == 0:
+                return False
+            rid_ptr = advapi32.GetSidSubAuthority(
+                label.sid, count_ptr.contents.value - 1
+            )
+            if not rid_ptr:
+                return False
+            return int(rid_ptr.contents.value) < _SECURITY_MANDATORY_MEDIUM_RID
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:
+        return False
+
+
 def openDirectory(directory: str, os_name: str) -> None:
     """OS のファイラでフォルダを開く。
 
     os_name は platform.system() の値。self を見ないよう引数で受け取る。
     無い場所を開こうとしても落とさず、警告だけ出して何もしない。
     """
-    logger.debug(f"Open folder: '{directory}'")
-    if not os.path.isdir(directory):
-        logger.warning(f"Directory not found: '{directory}'")
+    norm_dir = os.path.normpath(directory)
+    logger.debug(f"Open folder: '{norm_dir}'")
+    if not os.path.isdir(norm_dir):
+        logger.warning(f"Directory not found: '{norm_dir}'")
         return
     if os_name == "Windows":
-        subprocess.call(["explorer", directory])
+        if is_windows_low_integrity():
+            msg = (
+                "Windows の整合性レベルが Low のためフォルダを開けません。"
+                f"パス: {norm_dir}（フォルダの整合性レベル設定を確認してください）"
+            )
+            logger.warning(msg)
+            print(msg)
+            return
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            try:
+                startfile(norm_dir)
+                return
+            except OSError as exc:
+                logger.warning(f"os.startfile failed for '{norm_dir}': {exc}")
+        try:
+            rc = subprocess.call(["explorer", norm_dir])
+        except OSError as exc:
+            msg = f"フォルダを開けませんでした: {norm_dir} ({exc})"
+            logger.warning(msg)
+            print(msg)
+            return
+        if rc not in (0, 1):
+            msg = (
+                f"フォルダを開けませんでした（explorer 終了コード "
+                f"0x{rc & 0xFFFFFFFF:08X}）。パス: {norm_dir}"
+            )
+            logger.warning(msg)
+            print(msg)
     elif os_name == "Darwin":
-        subprocess.run(["open", directory])
+        try:
+            subprocess.run(["open", norm_dir])
+        except OSError as exc:
+            logger.warning(f"フォルダを開けませんでした: {norm_dir} ({exc})")
     else:
-        subprocess.run(["xdg-open", directory])
+        try:
+            subprocess.run(["xdg-open", norm_dir])
+        except OSError as exc:
+            logger.warning(f"フォルダを開けませんでした: {norm_dir} ({exc})")
 
 
 class MyScrolledText(ScrolledText):

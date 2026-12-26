@@ -65,7 +65,7 @@ _IID_ICREATE_DEV_ENUM = _GUID.parse("29840822-5B84-11D0-BD3B-00A0C911CE86")
 _IID_IPROPERTY_BAG = _GUID.parse("55272A00-42CB-11CE-8135-00AA004BB851")
 
 _CLSCTX_INPROC_SERVER = 0x1
-_COINIT_MULTITHREADED = 0x0
+_COINIT_APARTMENTTHREADED = 0x2
 _RPC_E_CHANGED_MODE = 0x80010106
 
 _S_OK = 0
@@ -211,10 +211,13 @@ def _ensure_com() -> None:
     列挙のたびに ``CoUninitialize`` すると devenum.dll が解放され、次の
     列挙で再読み込みに数 ms かかる。GUI スレッドは終了まで生きるため、
     初期化したままにする（Python の COM ラッパーも同じ扱い）。
+    GUI メインスレッドを MTA にすると Windows の ``ShellExecuteW``
+    （``os.startfile`` / ``webbrowser.open``）や後続の ``SDL_Init`` と
+    競合するため STA を使う。
     """
     if getattr(_COM_READY, "ok", False):
         return
-    hr = _ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+    hr = _ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
     # 既に別のモデルで初期化済み（RPC_E_CHANGED_MODE）でも COM は使える。
     if hr < 0 and (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
         raise OSError(f"CoInitializeEx failed: {_hresult(hr)}")

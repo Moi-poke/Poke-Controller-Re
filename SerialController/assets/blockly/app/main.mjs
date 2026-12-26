@@ -233,10 +233,10 @@ async function boot() {
     dirtyBadge.hidden = !currentDirty;
   }
 
-  function confirmDiscardIfDirty(actionLabel = "切り替え") {
+  function confirmDiscardIfDirty(actionQuestion = "切り替えますか？") {
     if (!currentDirty) return true;
     return globalThis.confirm(
-      `未保存の変更があります。保存せずに${actionLabel}しますか？`
+      `未保存の変更があります。保存せずに${actionQuestion}`
     );
   }
 
@@ -528,7 +528,7 @@ async function boot() {
   }
 
   async function openWorkspaceItem(item, preferSession = true, { skipDirtyConfirm = false } = {}) {
-    if (!skipDirtyConfirm && !confirmDiscardIfDirty("別のコマンドへ切り替え")) return;
+    if (!skipDirtyConfirm && !confirmDiscardIfDirty("別のコマンドへ切り替えますか？")) return;
     if (item.legacyV1) {
       inspector.appendLog(`「${item.name || item.stem}」は旧形式（v1）のため開けません。`, "warn");
       showToast("旧形式（v1）のファイルです。このエディタでは開けません。");
@@ -596,7 +596,7 @@ async function boot() {
     },
     onSelectWorkspace: (item) => openWorkspaceItem(item),
     onNewEmpty: () => {
-      if (!confirmDiscardIfDirty("新規作成")) return;
+      if (!confirmDiscardIfDirty("新規作成しますか？")) return;
       docMetaModal.open({
         nextMode: "new",
         name: "新しいコマンド",
@@ -606,7 +606,7 @@ async function boot() {
       });
     },
     onOpenGallery: async () => {
-      if (!confirmDiscardIfDirty("お手本へ切り替え")) return;
+      if (!confirmDiscardIfDirty("お手本へ切り替えますか？")) return;
       try {
         const res = await apiGet("/api/templates");
         galleryModal.open(res.templates || []);

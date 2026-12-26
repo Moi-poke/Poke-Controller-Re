@@ -1093,6 +1093,98 @@ def test_trial_bidirectional_host_pause_and_resume_no_deadlock(
     assert mgr.status(run_id=rid2)["status"] == "finished"
 
 
+def test_trial_blockly_pause_pauses_cmd_immediately_and_step_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: pause()/resume()/isPaused() を備え、長い待機中に pause を尊重する偽コマンド
+    entered_wait = threading.Event()
+
+    class _PausableWaitCmd(_FakeCommandBase):
+        def isPaused(self) -> bool:
+            return bool(self._paused)
+
+        def wait(self, duration: float) -> None:
+            entered_wait.set()
+            end = time.monotonic() + min(duration, 2.0)
+            while time.monotonic() < end:
+                if not self.alive:
+                    return
+                if self._paused:
+                    time.sleep(0.01)
+                    continue
+                time.sleep(0.01)
+
+    _install_fake_commands_module(monkeypatch)
+    import sys
+
+    base_mod = sys.modules["Commands.PythonCommandBase"]
+    monkeypatch.setattr(base_mod, "ImageProcPythonCommand", _PausableWaitCmd)
+    monkeypatch.setattr(base_mod, "ImageProcAudioPythonCommand", _PausableWaitCmd)
+
+    svc = BlocklyService(tmp_path)
+    holder: list[tuple[Any, threading.Thread]] = []
+
+    def _start_cmd(cls: type, _inputs: dict[str, Any]) -> str | None:
+        inst = cls(None)
+        t = threading.Thread(target=inst.do, daemon=True)
+        holder.append((inst, t))
+        t.start()
+        return None
+
+    mgr = TrialManager(svc, runner_bridge=TrialRunnerBridge(start_command=_start_cmd))
+    long_doc = BlocklyDocument(
+        meta=BlocklyMeta(stem="PauseNow", name="即時停止テスト"),
+        inputs=(),
+        workspace={
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "pokecon_program",
+                        "id": "root",
+                        "fields": {"NAME": "即時停止テスト"},
+                        "inputs": {
+                            "DO": {
+                                "block": {
+                                    "type": "pokecon_wait",
+                                    "id": "w_long",
+                                    "fields": {"SEC": 0.1},
+                                }
+                            }
+                        },
+                    }
+                ],
+            }
+        },
+    )
+
+    # When: 待機実行中に Blockly 側から control("pause") を呼ぶ
+    started = mgr.start(long_doc)
+    rid = started["runId"]
+    dl = time.monotonic() + 2.0
+    while len(holder) < 1 and time.monotonic() < dl:
+        time.sleep(0.01)
+    assert len(holder) == 1
+    assert entered_wait.wait(timeout=2.0)
+    cmd = holder[0][0]
+    paused_snap = mgr.control(action="pause", run_id=rid)
+
+    # Then: ブロック境界を待たずに cmd.isPaused() と Trial 状態が即座に paused になる
+    assert cmd.isPaused() is True
+    assert paused_snap["paused"] is True
+    assert paused_snap["status"] == "paused"
+
+    # When: step で再開要求する
+    stepped_snap = mgr.control(action="step", run_id=rid)
+
+    # Then: cmd.resume() が呼ばれてデッドロックせず完走する
+    assert cmd.isPaused() is False
+    assert stepped_snap["status"] in {"running", "finished"}
+    holder[0][1].join(timeout=2.0)
+    assert not holder[0][1].is_alive()
+    assert mgr.status(run_id=rid)["status"] == "finished"
+
+
 def test_control_adapter_call_on_gui_same_thread_no_deadlock(
     tmp_path: Path,
 ) -> None:

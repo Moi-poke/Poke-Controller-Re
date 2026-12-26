@@ -258,43 +258,58 @@ def test_adapter_control_actions_pause_resume_stop_reload(tmp_path: Path) -> Non
 
 
 def test_adapter_gui_inbox_dispatch_close_and_timeout(tmp_path: Path) -> None:
-    # 1) 別スレッドから呼び出し、GUI 側スレッドの inbox.drain() で完了する
+    # Given: GUI スレッド上で作成した adapter と inbox
     app = _FakeApp(with_inbox=True)
     assert app.inbox is not None
     adapter = AppControlAdapter(
         app, base_dir=tmp_path, log_ring=ControlLogRing(20), gui_timeout=1.0
     )
-    stop_pump = threading.Event()
 
-    def _pump_loop() -> None:
-        assert app.inbox is not None
-        while not stop_pump.is_set():
-            app.inbox.drain()
-            time.sleep(0.01)
+    def _call_in_worker(target: AppControlAdapter, *, pump: bool) -> dict[str, Any]:
+        # 同一スレッドの高速経路を避け、別スレッドからの inbox 委譲を検証する。
+        result: list[dict[str, Any]] = []
+        error: list[BaseException] = []
+        done = threading.Event()
 
-    pump_thread = threading.Thread(target=_pump_loop, daemon=True)
-    pump_thread.start()
-    try:
-        res = adapter.control_command("reload")
-        assert res["action"] == "reload"
-        assert app.command_panel.reload_calls == 1
-    finally:
-        stop_pump.set()
-        pump_thread.join(timeout=1.0)
+        def _worker() -> None:
+            try:
+                result.append(target.control_command("reload"))
+            except BaseException as exc:
+                error.append(exc)
+            finally:
+                done.set()
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        if pump:
+            while not done.is_set():
+                assert app.inbox is not None
+                app.inbox.drain()
+                time.sleep(0.01)
+        thread.join(timeout=1.0)
+        assert not thread.is_alive()
+        if error:
+            raise error[0]
+        return result[0]
+
+    # 1) 別スレッドから呼び出し、GUI 側スレッドの inbox.drain() で完了する
+    res = _call_in_worker(adapter, pump=True)
+    assert res["action"] == "reload"
+    assert app.command_panel.reload_calls == 1
 
     # 2) drain が回っていない場合は 504 gui_timeout
     slow_adapter = AppControlAdapter(
         app, base_dir=tmp_path, log_ring=ControlLogRing(20), gui_timeout=0.05
     )
     with pytest.raises(ControlOperationError) as exc_to:
-        slow_adapter.control_command("reload")
+        _call_in_worker(slow_adapter, pump=False)
     assert exc_to.value.status == 504
     assert exc_to.value.code == "gui_timeout"
 
     # 3) inbox.close() 後は 503 app_closing
     app.inbox.close()
     with pytest.raises(ControlOperationError) as exc_close:
-        adapter.control_command("reload")
+        _call_in_worker(adapter, pump=False)
     assert exc_close.value.status == 503
     assert exc_close.value.code == "app_closing"
 

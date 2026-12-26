@@ -26,3 +26,25 @@ def test_enumeration_failure_returns_empty_instead_of_raising(
     monkeypatch.setattr(dshow_devices, "_enumerate_windows", boom)
 
     assert dshow_devices.list_video_input_devices() == []
+
+
+def test_ensure_com_uses_apartment_threaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Given: CoInitializeEx の呼び出し引数を記録する偽の ole32
+    calls: list[tuple[object, int]] = []
+
+    class _FakeOle32:
+        def CoInitializeEx(self, reserved: object, coinit: int) -> int:
+            calls.append((reserved, coinit))
+            return 0
+
+    prev_ready = getattr(dshow_devices._COM_READY, "ok", False)
+    dshow_devices._COM_READY.ok = False
+    monkeypatch.setattr(dshow_devices, "_ole32", _FakeOle32())
+    try:
+        # When: COM 初期化を実行する
+        dshow_devices._ensure_com()
+    finally:
+        dshow_devices._COM_READY.ok = prev_ready
+
+    # Then: MTA (0x0) ではなく STA (0x2) が渡される
+    assert calls == [(None, 0x2)]

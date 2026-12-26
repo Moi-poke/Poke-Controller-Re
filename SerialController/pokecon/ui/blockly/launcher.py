@@ -23,6 +23,7 @@ from pokecon.runtime.blockly import (
     TrialRunnerBridge,
     get_shared_blockly_stack,
 )
+from pokecon.ui import WindowUtils
 from pokecon.ui.blockly.server import BlocklyServer
 
 _LOCK = threading.RLock()
@@ -218,8 +219,41 @@ def _schedule_poll(
         _POLL_ACTIVE = False
 
 
+def _copy_url_to_clipboard(url: str, root: Any) -> bool:
+    if root is None:
+        return False
+    clip_clear = getattr(root, "clipboard_clear", None)
+    clip_append = getattr(root, "clipboard_append", None)
+    if not (callable(clip_clear) and callable(clip_append)):
+        return False
+    try:
+        clip_clear()
+        clip_append(url)
+        return True
+    except Exception as exc:
+        logger.debug(f"URL のクリップボードコピーに失敗: {exc}")
+        return False
+
+
 def _open_browser_url(url: str, root: Any) -> bool:
     """ブラウザを開き、開けない環境では URL をクリップボードとログへ案内する。"""
+    if WindowUtils.is_windows_low_integrity():
+        # Low IL では os.startfile が例外を出さずブラウザ側が 0x80000003 で落ちるため事前検知する。
+        logger.warning(
+            f"Windows の整合性レベルが Low のためブラウザを自動起動できません: {url}"
+        )
+        if _copy_url_to_clipboard(url, root):
+            print(
+                f"整合性レベル Low のためブラウザを自動起動できません。"
+                f"URL をコピーしました: {url}"
+                "（手動で開くかフォルダの整合性レベルを確認してください）"
+            )
+        else:
+            print(
+                "整合性レベル Low のためブラウザを自動起動できません。"
+                f"手動で開くかフォルダの整合性レベルを確認してください: {url}"
+            )
+        return False
     err: Exception | None = None
     try:
         opened = bool(webbrowser.open(url))
@@ -231,18 +265,7 @@ def _open_browser_url(url: str, root: Any) -> bool:
     logger.warning(
         f"ブラウザ自動起動に失敗しました: {url}" + (f" ({err})" if err else "")
     )
-    copied = False
-    if root is not None:
-        clip_clear = getattr(root, "clipboard_clear", None)
-        clip_append = getattr(root, "clipboard_append", None)
-        if callable(clip_clear) and callable(clip_append):
-            try:
-                clip_clear()
-                clip_append(url)
-                copied = True
-            except Exception as exc:
-                logger.debug(f"URL のクリップボードコピーに失敗: {exc}")
-    if copied:
+    if _copy_url_to_clipboard(url, root):
         print(
             f"Blockly エディタを起動しました: {url}"
             "（ブラウザが自動で開かないため URL をクリップボードへコピーしました）"

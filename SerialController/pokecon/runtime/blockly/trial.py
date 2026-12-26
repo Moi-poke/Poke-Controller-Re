@@ -332,6 +332,21 @@ def _collect_pack_lib_dirs(
     return dirs
 
 
+def _resume_cmd_if_paused(cmd: Any | None) -> None:
+    """本体コマンドが一時停止中であれば即座に resume() してデッドロックを防ぐ。"""
+    if cmd is None:
+        return
+    is_paused_fn = getattr(cmd, "isPaused", None)
+    resume_fn = getattr(cmd, "resume", None)
+    if not callable(resume_fn):
+        return
+    try:
+        if not callable(is_paused_fn) or bool(is_paused_fn()):
+            resume_fn()
+    except Exception as exc:
+        logger.debug(f"resume時の cmd.resume() 失敗: {exc}")
+
+
 class TrialManager:
     """Blockly v2 の試し実行＆デバッガを統括するクラス。"""
 
@@ -785,8 +800,31 @@ class TrialManager:
 
         if act == "pause":
             with session._lock:
+                should_pause = session.running and not session.paused
+                cmd = session._cmd_ref
+            paused_now = False
+            if should_pause and cmd is not None:
+                is_paused_fn = getattr(cmd, "isPaused", None)
+                pause_fn = getattr(cmd, "pause", None)
+                if callable(pause_fn):
+                    try:
+                        if callable(is_paused_fn) and bool(is_paused_fn()):
+                            paused_now = True
+                        else:
+                            pause_fn()
+                            paused_now = True
+                    except Exception as exc:
+                        logger.debug(f"pause時の cmd.pause() 失敗: {exc}")
+            with session._lock:
                 if session.running and not session.paused:
-                    session.pause_requested = True
+                    if paused_now:
+                        session.paused = True
+                        session.pause_requested = False
+                        session.status = "paused"
+                        if session._paused_since is None:
+                            session._paused_since = time.monotonic()
+                    else:
+                        session.pause_requested = True
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
@@ -803,16 +841,7 @@ class TrialManager:
                 if not session.stop_requested and session.running:
                     session.status = "running"
                 session._wake.set()
-            cmd = session._cmd_ref
-            if cmd is not None:
-                is_paused_fn = getattr(cmd, "isPaused", None)
-                resume_fn = getattr(cmd, "resume", None)
-                if callable(resume_fn):
-                    try:
-                        if not callable(is_paused_fn) or bool(is_paused_fn()):
-                            resume_fn()
-                    except Exception as exc:
-                        logger.debug(f"resume時の cmd.resume() 失敗: {exc}")
+            _resume_cmd_if_paused(session._cmd_ref)
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
@@ -821,17 +850,36 @@ class TrialManager:
                 session.step_mode = True
                 session.pause_requested = False
                 session.paused = False
+                if session._paused_since is not None:
+                    session._paused_accum += max(
+                        0.0, time.monotonic() - session._paused_since
+                    )
+                    session._paused_since = None
+                if not session.stop_requested and session.running:
+                    session.status = "running"
                 session._wake.set()
+            _resume_cmd_if_paused(session._cmd_ref)
             self._emit_state(session, force=True)
             return session.snapshot(0)
 
         if act == "run_to":
+            resumed = False
             with session._lock:
                 session.run_to = str(run_to or "").strip()
                 if session.paused:
                     session.pause_requested = False
                     session.paused = False
+                    if session._paused_since is not None:
+                        session._paused_accum += max(
+                            0.0, time.monotonic() - session._paused_since
+                        )
+                        session._paused_since = None
+                    if not session.stop_requested and session.running:
+                        session.status = "running"
                     session._wake.set()
+                    resumed = True
+            if resumed:
+                _resume_cmd_if_paused(session._cmd_ref)
             self._emit_state(session, force=True)
             return session.snapshot(0)
 

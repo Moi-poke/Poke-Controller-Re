@@ -59,7 +59,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
     return;
   }
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const W = 156;
+  const W = 164;
   const H = 26;
 
   class FieldStickPad extends Blockly.Field {
@@ -107,6 +107,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
       this.fieldGroup_.appendChild(ring);
 
       this.vecEl_ = document.createElementNS(SVG_NS, "line");
+      this.vecEl_.setAttribute("class", "stick-pad-pill-vec");
       this.vecEl_.setAttribute("x1", String(cx));
       this.vecEl_.setAttribute("y1", String(cy));
       this.vecEl_.setAttribute("stroke", "#2563EB");
@@ -115,6 +116,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
       this.fieldGroup_.appendChild(this.vecEl_);
 
       this.knobEl_ = document.createElementNS(SVG_NS, "circle");
+      this.knobEl_.setAttribute("class", "stick-pad-pill-knob");
       this.knobEl_.setAttribute("r", "3.2");
       this.knobEl_.setAttribute("fill", "#2563EB");
       this.fieldGroup_.appendChild(this.knobEl_);
@@ -122,9 +124,9 @@ export function registerStickPadField(Blockly, onOpenPopover) {
       this.labelEl_ = document.createElementNS(SVG_NS, "text");
       this.labelEl_.setAttribute("class", "stick-pad-pill-label");
       this.labelEl_.setAttribute("x", "33");
-      this.labelEl_.setAttribute("y", "17.5");
+      this.labelEl_.setAttribute("y", "18");
       this.labelEl_.setAttribute("fill", "#1B2330");
-      this.labelEl_.setAttribute("font-size", "12");
+      this.labelEl_.setAttribute("font-size", "13");
       this.labelEl_.setAttribute("font-weight", "700");
       this.labelEl_.setAttribute("font-family", '"Yu Gothic UI", "Segoe UI", sans-serif');
       this.fieldGroup_.appendChild(this.labelEl_);
@@ -203,18 +205,28 @@ export function bindStickPopover(wsPaneEl) {
     activeField = field;
     state = parseStickValue(field.getValue());
     render();
-    const blockSvg = field.getSourceBlock()?.getSvgRoot();
+    pop.hidden = false;
+    const popW = pop.offsetWidth || 236;
+    const popH = pop.offsetHeight || 286;
+    const anchorEl = field.fieldGroup_ || field.getSourceBlock()?.getSvgRoot();
     const paneRect = wsPaneEl.getBoundingClientRect();
     let left = 240;
     let top = 120;
-    if (blockSvg) {
-      const r = blockSvg.getBoundingClientRect();
-      left = Math.min(paneRect.width - 240, Math.max(12, r.left - paneRect.left + 20));
-      top = Math.min(paneRect.height - 290, Math.max(12, r.bottom - paneRect.top + 8));
+    if (anchorEl) {
+      const r = anchorEl.getBoundingClientRect();
+      left = Math.min(
+        Math.max(12, paneRect.width - popW - 12),
+        Math.max(12, r.left - paneRect.left)
+      );
+      const belowTop = r.bottom - paneRect.top + 8;
+      const aboveTop = r.top - paneRect.top - popH - 8;
+      top =
+        belowTop + popH + 12 <= paneRect.height || aboveTop < 12
+          ? Math.min(Math.max(12, paneRect.height - popH - 12), Math.max(12, belowTop))
+          : aboveTop;
     }
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
-    pop.hidden = false;
   }
 
   function close() {

@@ -377,7 +377,7 @@ html[data-theme="dark"] .px-cat-img {
 .ai-toast {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: 28px;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -961,7 +961,13 @@ html[data-theme="dark"] .stick-pad-pill-bg {
 }
 html[data-theme="dark"] .stick-pad-pill-ring {
   fill: #151921 !important;
-  stroke: #64748B !important;
+  stroke: #94A3B8 !important;
+}
+html[data-theme="dark"] .stick-pad-pill-vec {
+  stroke: #60A5FA !important;
+}
+html[data-theme="dark"] .stick-pad-pill-knob {
+  fill: #60A5FA !important;
 }
 html[data-theme="dark"] .blocklyEditableField > text.blocklyText,
 html[data-theme="dark"] .blocklyEditableText > text.blocklyText,
