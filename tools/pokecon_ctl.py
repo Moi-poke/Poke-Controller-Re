@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib
 import json
+import platform
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -233,6 +236,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "instances", parents=[common], help="稼働中の Control API インスタンス一覧"
+    )
+    sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="環境・発見ファイル・Control API 応答速度・カメラ/シリアル接続を一括診断する",
     )
     sub.add_parser("health", parents=[common], help="疎通・稼働時間確認")
     sub.add_parser(
@@ -1258,6 +1266,160 @@ def _dispatch_blockly(client: ControlClient, args: argparse.Namespace) -> Any:
     raise LookupError(f"未対応 blockly サブコマンド: {sub}")
 
 
+def _probe_dependency(mod_name: str) -> dict[str, Any]:
+    try:
+        mod = importlib.import_module(mod_name)
+        ver = str(getattr(mod, "__version__", "") or "installed")
+        return {"name": mod_name, "ok": True, "version": ver}
+    except Exception as exc:
+        return {"name": mod_name, "ok": False, "error": str(exc)}
+
+
+def _run_doctor(
+    app_dir: Path,
+    *,
+    profile: str | None = None,
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """環境・発見ファイル・Local Control API・カメラ/シリアル状態を一括診断する。"""
+    checks: list[dict[str, str]] = []
+
+    py_ver = sys.version.split()[0]
+    os_info = platform.platform()
+    app_exists = app_dir.is_dir()
+    checks.append(
+        {
+            "name": "environment",
+            "status": "ok" if app_exists else "fail",
+            "detail": (
+                f"Python {py_ver} / {os_info} / app_dir={app_dir}"
+                if app_exists
+                else f"app_dir が見つかりません: {app_dir}"
+            ),
+        }
+    )
+
+    deps = [_probe_dependency(m) for m in ("cv2", "numpy", "PIL", "serial")]
+    missing_deps = [d["name"] for d in deps if not d["ok"]]
+    dep_summary = ", ".join(
+        f"{d['name']}={d['version']}" if d["ok"] else f"{d['name']}=MISSING"
+        for d in deps
+    )
+    checks.append(
+        {
+            "name": "dependencies",
+            "status": "ok" if not missing_deps else "fail",
+            "detail": dep_summary,
+        }
+    )
+
+    records = list_discoveries(app_dir, prune_stale=True) if app_exists else []
+    inst_list = [r.to_public_dict() for r in records]
+    api_info: dict[str, Any] | None = None
+
+    if not records:
+        checks.append(
+            {
+                "name": "instances",
+                "status": "warn",
+                "detail": "稼働中の Control API インスタンスがありません（--control-api 付きで本体を起動すると接続診断できます）",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "name": "instances",
+                "status": "ok",
+                "detail": f"{len(records)} 件稼働中 ("
+                + ", ".join(str(r.profile) for r in records)
+                + ")",
+            }
+        )
+        try:
+            client, rec = ControlClient.from_discovery(
+                app_dir, profile=profile, timeout=timeout
+            )
+            with client:
+                t0 = time.monotonic()
+                health = client.health()
+                latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                state = client.state()
+            mode = str(health.get("mode") or state.get("mode") or "unknown")
+            api_info = {
+                "profile": rec.profile,
+                "origin": rec.origin,
+                "latency_ms": latency_ms,
+                "mode": mode,
+                "health": health,
+                "state": state,
+            }
+            checks.append(
+                {
+                    "name": "control_api",
+                    "status": "ok",
+                    "detail": f"profile={rec.profile} mode={mode} latency={latency_ms}ms",
+                }
+            )
+
+            cam = state.get("camera") if isinstance(state, dict) else None
+            if isinstance(cam, dict):
+                cam_ok = bool(cam.get("opened", cam.get("connected", False)))
+                cam_w = cam.get("width")
+                cam_h = cam.get("height")
+                cam_res = f"{cam_w}x{cam_h}" if cam_w and cam_h else "サイズ不明"
+                checks.append(
+                    {
+                        "name": "camera",
+                        "status": "ok" if cam_ok else "warn",
+                        "detail": f"{'接続中' if cam_ok else '未接続'} ({cam_res})",
+                    }
+                )
+
+            ser = state.get("serial") if isinstance(state, dict) else None
+            if isinstance(ser, dict):
+                ser_ok = bool(ser.get("opened", ser.get("connected", False)))
+                port = ser.get("port") or ser.get("com_port") or "-"
+                checks.append(
+                    {
+                        "name": "serial",
+                        "status": "ok" if ser_ok else "warn",
+                        "detail": f"{'接続中' if ser_ok else '未接続'} (port={port})",
+                    }
+                )
+        except Exception as exc:
+            checks.append(
+                {
+                    "name": "control_api",
+                    "status": "fail",
+                    "detail": f"接続・診断に失敗: {exc}",
+                }
+            )
+
+    statuses = {c["status"] for c in checks}
+    overall = "fail" if "fail" in statuses else ("warn" if "warn" in statuses else "ok")
+    return {
+        "overall": overall,
+        "python": py_ver,
+        "platform": os_info,
+        "app_dir": str(app_dir),
+        "dependencies": deps,
+        "instances": inst_list,
+        "control_api": api_info,
+        "checks": checks,
+    }
+
+
+def _format_doctor_report(report: dict[str, Any]) -> str:
+    tag_map = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}
+    lines = [
+        f"Poke-Controller Re: doctor (overall: {str(report.get('overall', '')).upper()})"
+    ]
+    for chk in report.get("checks") or ():
+        tag = tag_map.get(str(chk.get("status", "")), "INFO")
+        lines.append(f"  [{tag}] {chk.get('name', '')}: {chk.get('detail', '')}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = _build_parser()
@@ -1320,6 +1482,15 @@ def main(argv: list[str] | None = None) -> int:
                 as_json=as_json,
             )
             return 1
+
+    if args.command == "doctor":
+        timeout_s = 5.0 if args.timeout is None else float(args.timeout)
+        report = _run_doctor(app_dir, profile=args.profile, timeout=timeout_s)
+        if as_json:
+            _emit({"ok": True, "data": report}, as_json=True)
+        else:
+            sys.stdout.write(_format_doctor_report(report) + "\n")
+        return EXIT_ERROR if report.get("overall") == "fail" else EXIT_OK
 
     if args.command == "instances":
         records = list_discoveries(app_dir, prune_stale=True)
