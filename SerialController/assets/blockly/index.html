@@ -60,7 +60,8 @@
           <button type="button" class="rec-mode-btn" data-rec-mode="subroutine">部品にまとめる</button>
         </div>
         <div class="rec-mode-toggle" role="group" aria-label="記録の細かさ">
-          <button type="button" class="rec-prec-btn is-active" data-rec-prec="simple" title="ボタン・スティック・待機のみで記録（.pgyro なし）">シンプル</button>
+          <button type="button" class="rec-prec-btn is-active" data-rec-prec="replay" title="生入力をそのまま無劣化記録（.pinput・自動トリム）">リプレイ</button>
+          <button type="button" class="rec-prec-btn" data-rec-prec="simple" title="ボタン・スティック・待機のみでブロック化">シンプル</button>
           <button type="button" class="rec-prec-btn" data-rec-prec="precision" title="軌跡とジャイロを含めて精密記録">精密・ジャイロ</button>
         </div>
         <button id="btn-record-stop" class="btn btn-stop" type="button">■ 記録終了</button>
@@ -407,6 +408,30 @@
         <button class="btn" data-close="external-confirm-modal" type="button">キャンセル</button>
         <button id="btn-ext-save-as" class="btn" type="button">別名で保存</button>
         <button id="btn-ext-overwrite" class="btn btn-danger" type="button">上書き保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 入力記録トリム / 分割モーダル -->
+  <div id="input-track-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="input-track-title">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h2 id="input-track-title">入力記録のトリム / 分割</h2>
+        <button class="btn btn-icon modal-close" data-close="input-track-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="it-summary" style="font-size:12px; opacity:0.85; margin-bottom:8px;">-</div>
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <label style="flex:1; display:flex; gap:6px; align-items:center;">開始(ms) <input id="it-start-ms" type="number" min="0" value="0" style="width:100%;"></label>
+          <label style="flex:1; display:flex; gap:6px; align-items:center;">終了(ms) <input id="it-end-ms" type="number" min="0" value="0" style="width:100%;"></label>
+        </div>
+        <label class="field-row">分割位置(ms) <input id="it-split-ms" type="number" min="1" value="0"></label>
+        <div id="it-error" class="form-error" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-close="input-track-modal" type="button">閉じる</button>
+        <button id="btn-it-split" class="btn" type="button">2つに分割</button>
+        <button id="btn-it-trim" class="btn btn-primary" type="button">トリム適用</button>
       </div>
     </div>
   </div>

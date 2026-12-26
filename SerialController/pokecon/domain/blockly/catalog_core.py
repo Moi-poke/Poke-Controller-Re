@@ -835,6 +835,26 @@ def _build_pokecon_blocks() -> list[BlockDef]:
                 FieldSpec("PATH", "text", label="ファイル", default="", required=True),
             ),
         ),
+        BlockDef(
+            type="pokecon_input_play",
+            category="cat_operate",
+            kind="statement",
+            label="操作を再生",
+            colour=CLR_OPERATE,
+            icon="pad",
+            tooltip="記録した生入力トラック（.pinput）を忠実に再生します。",
+            fields=(
+                FieldSpec("PATH", "text", label="ファイル", default="", required=True),
+                FieldSpec(
+                    "SPEED",
+                    "number",
+                    label="速度",
+                    default=1.0,
+                    minimum=0.1,
+                    maximum=4.0,
+                ),
+            ),
+        ),
         # --- 見る・待つ ---
         BlockDef(
             type="pokecon_vision_contains",

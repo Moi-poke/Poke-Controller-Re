@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from pokecon.domain import InputLog
+from pokecon.domain import InputLog, input_track
 from pokecon.domain.blockly.schema import ScopeSpec
 from pokecon.domain.motion_track import (
     PGYRO_PERIOD_US,
@@ -67,13 +67,13 @@ def _round_chord(value: float) -> float:
         return 0.0
 
 
-def _split_wait(total: float) -> list[float]:
-    rem = round(float(total), 2)
+def _split_wait(total: float, *, min_step: float = STEP_MIN) -> list[float]:
+    rem = round(max(0.0, float(total)), 2)
     chunks: list[float] = []
     while rem > STEP_MAX:
         chunks.append(STEP_MAX)
         rem = round(rem - STEP_MAX, 2)
-    if rem >= STEP_MIN:
+    if rem >= min_step:
         chunks.append(rem)
     return chunks
 
@@ -336,7 +336,9 @@ def _stick_samples_to_intervals(
             cur[4],
         )
         if l_active and r_active:
-            end = "RELEASE" if (l_end_neutral and r_end_neutral) else "CONT"
+            end = (
+                "RELEASE" if ((l_end_neutral and r_end_neutral) or is_last) else "CONT"
+            )
             blk = _make_motion2(
                 _xy_to_polar_str(prev[1], prev[2]),
                 _xy_to_polar_str(cur[1], cur[2]),
@@ -346,7 +348,7 @@ def _stick_samples_to_intervals(
                 end=end,
             )
         elif l_active:
-            end = "RELEASE" if l_end_neutral else "CONT"
+            end = "RELEASE" if (l_end_neutral or is_last) else "CONT"
             blk = _make_motion(
                 "LEFT",
                 _xy_to_polar_str(prev[1], prev[2]),
@@ -355,7 +357,7 @@ def _stick_samples_to_intervals(
                 end=end,
             )
         else:
-            end = "RELEASE" if r_end_neutral else "CONT"
+            end = "RELEASE" if (r_end_neutral or is_last) else "CONT"
             blk = _make_motion(
                 "RIGHT",
                 _xy_to_polar_str(prev[3], prev[4]),
@@ -434,8 +436,9 @@ def _interleave_precision_timeline(
     btn_events: list[tuple[float, int, str, dict[str, Any]]] = []
     cut_times: list[float] = []
     for sp in spans:
-        btn_events.append((sp["start"], 0, "hold", {"target": sp["name"]}))
-        btn_events.append((sp["end"], 2, "end", {"target": sp["name"]}))
+        # 同時刻は end -> hold -> motion の順にし、Hat 切替の解放先行を保証する
+        btn_events.append((sp["start"], 1, "hold", {"target": sp["name"]}))
+        btn_events.append((sp["end"], 0, "end", {"target": sp["name"]}))
         cut_times.append(sp["start"])
         cut_times.append(sp["end"])
     cut_times.sort()
@@ -445,31 +448,31 @@ def _interleave_precision_timeline(
         if blk["type"] == "pokecon_wait":
             continue
         for ps, pe, piece in _split_motion_block(ms, me, blk, cut_times, raw_pair):
-            motion_items.append((ps, 1, "motion", {"end": pe, "block": piece}))
+            motion_items.append((ps, 2, "motion", {"end": pe, "block": piece}))
 
     timeline = sorted([*btn_events, *motion_items], key=lambda a: (a[0], a[1]))
     if not timeline:
         if start_at is not None and stop_at is not None:
             gap = float(stop_at) - float(start_at)
-            if gap >= STEP_MIN:
-                return [_make_wait(c) for c in _split_wait(gap)]
+            if gap >= CHORD_ROUND:
+                return [_make_wait(c) for c in _split_wait(gap, min_step=CHORD_ROUND)]
         return []
 
     cur_t = float(start_at) if start_at is not None else float(timeline[0][0])
     blocks: list[dict[str, Any]] = []
 
     def _emit_gap(gap: float) -> None:
-        if gap < STEP_MIN:
+        if gap < CHORD_ROUND:
             return
-        rem = round(gap, 2)
+        rem = _round_chord(gap)
         if blocks and blocks[-1]["type"] == "pokecon_hold":
             cur_wait = float(blocks[-1]["fields"].get("WAIT", 0.0) or 0.0)
             avail = max(0.0, STEP_MAX - cur_wait)
             take = min(rem, avail)
-            if take >= STEP_MIN:
+            if take >= CHORD_ROUND:
                 blocks[-1]["fields"]["WAIT"] = round(cur_wait + take, 2)
                 rem = round(rem - take, 2)
-        for chunk in _split_wait(rem):
+        for chunk in _split_wait(rem, min_step=CHORD_ROUND):
             blocks.append(_make_wait(chunk))
 
     for at, _prio, kind, data in timeline:
@@ -500,8 +503,10 @@ def events_to_v2_blocks(
 ) -> list[dict[str, Any]]:
     """記録イベント列を Blockly v2 ブロック dict 配列へ変換する純粋関数。"""
     spans = _extract_spans(events, stop_at)
-    # 精密モードで軌跡サンプルがある場合は、stick の単独区間を motion ブロックへ譲る
-    use_motion = bool(precision_gyro and len(stick_samples) >= 2)
+    # 精密モード、またはスティックサンプルがありボタン/スティックが重なる場合は
+    # ブロッキング stick を避け、motion タイムラインへ織り込む
+    has_stick_span = any(sp["kind"] == "stick" for sp in spans)
+    use_motion = bool(len(stick_samples) >= 2 and (precision_gyro or has_stick_span))
     filtered = [sp for sp in spans if not (use_motion and sp["kind"] == "stick")]
 
     blocks: list[dict[str, Any]] = []
@@ -562,7 +567,7 @@ def events_to_v2_blocks(
                     actions.append(
                         (
                             sp["start"],
-                            1,
+                            2,
                             "stick",
                             {
                                 "side": sp["name"],
@@ -573,8 +578,9 @@ def events_to_v2_blocks(
                         )
                     )
                 else:
-                    actions.append((sp["start"], 0, "hold", {"target": sp["name"]}))
-                    actions.append((sp["end"], 2, "end", {"target": sp["name"]}))
+                    # 同時刻は end -> hold -> stick の順にし、Hat 切替時の解放先行を保証
+                    actions.append((sp["start"], 1, "hold", {"target": sp["name"]}))
+                    actions.append((sp["end"], 0, "end", {"target": sp["name"]}))
             actions.sort(key=lambda a: (a[0], a[1]))
             for ai, (at, _prio, kind, data) in enumerate(actions):
                 if ai + 1 < len(actions):
@@ -617,6 +623,173 @@ def events_to_v2_blocks(
                             blocks.append(_make_wait(chunk))
 
     return blocks
+
+
+def _make_input_play(rel_path: str, speed: float = 1.0) -> dict[str, Any]:
+    return {
+        "type": "pokecon_input_play",
+        "id": _new_block_id("rip"),
+        "fields": {"PATH": rel_path, "SPEED": float(speed)},
+    }
+
+
+def _scope_commands_dir(app_dir: Path, scope: ScopeSpec) -> Path:
+    if scope.kind == "pack":
+        safe = sanitize_pack_name(scope.pack)
+        return app_dir / PACKS_DIRNAME / safe / "commands"
+    return app_dir / "Commands" / "PythonCommands"
+
+
+def _save_pinput_for_scope(
+    app_dir: Path,
+    scope: ScopeSpec,
+    track: input_track.InputTrack,
+    *,
+    stem_override: str | None = None,
+) -> str:
+    """`.pinput` を保存し `app_dir` 相対 POSIX パスを返す。"""
+    target_dir = _scope_commands_dir(app_dir, scope)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if stem_override:
+        filename = (
+            stem_override
+            if stem_override.endswith(input_track.INPUT_TRACK_EXT)
+            else f"{stem_override}{input_track.INPUT_TRACK_EXT}"
+        )
+    else:
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S_%f")[:19]
+        filename = f"blockly_{stamp}{input_track.INPUT_TRACK_EXT}"
+    out_path = target_dir / filename
+    input_track.save_input_track(out_path, track)
+    return out_path.relative_to(app_dir).as_posix()
+
+
+def resolve_input_track_path(app_dir: str | Path, rel_path: str) -> Path:
+    """相対パスを `app_dir` 配下の `.pinput` に閉じ込めて解決する。"""
+    raw = str(rel_path or "").strip()
+    if not raw:
+        raise ValueError("入力記録のパスが空です。")
+    base = Path(app_dir).resolve()
+    cand = Path(raw)
+    if cand.is_absolute():
+        target = cand.resolve()
+    else:
+        target = (base / raw).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise ValueError("アプリ外のファイルにはアクセスできません。") from exc
+    if target.suffix.lower() != input_track.INPUT_TRACK_EXT:
+        raise ValueError(".pinput ファイルのみ操作できます。")
+    return target
+
+
+def inspect_input_track(app_dir: str | Path, rel_path: str) -> dict[str, Any]:
+    """`.pinput` のメタ情報（長さ・フレーム数・ジャイロ連動）を返す。"""
+    base = Path(app_dir).resolve()
+    target = resolve_input_track_path(base, rel_path)
+    if not target.is_file():
+        raise ValueError(f"入力記録が見つかりません: {rel_path}")
+    track = input_track.load_input_track(target)
+    return {
+        "path": target.relative_to(base).as_posix(),
+        "durationMs": int(track.duration_ms),
+        "frameCount": len(track.frames),
+        "gyroPath": track.gyro_path,
+    }
+
+
+def trim_input_track_file(
+    app_dir: str | Path,
+    rel_path: str,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+) -> dict[str, Any]:
+    """`.pinput` ファイルを指定範囲でトリムして原子的上書きする。"""
+    base = Path(app_dir).resolve()
+    target = resolve_input_track_path(base, rel_path)
+    if not target.is_file():
+        raise ValueError(f"入力記録が見つかりません: {rel_path}")
+    track = input_track.load_input_track(target)
+    trimmed = input_track.trim_input_track(track, start_ms=start_ms, end_ms=end_ms)
+    input_track.save_input_track(target, trimmed)
+    return {
+        "path": target.relative_to(base).as_posix(),
+        "durationMs": int(trimmed.duration_ms),
+        "frameCount": len(trimmed.frames),
+    }
+
+
+def split_input_track_file(
+    app_dir: str | Path,
+    rel_path: str,
+    split_ms: int,
+) -> dict[str, Any]:
+    """`.pinput` ファイルを指定時刻で `_part1` / `_part2` に分割保存する。"""
+    base = Path(app_dir).resolve()
+    target = resolve_input_track_path(base, rel_path)
+    if not target.is_file():
+        raise ValueError(f"入力記録が見つかりません: {rel_path}")
+    track = input_track.load_input_track(target)
+    p1, p2 = input_track.split_input_track(track, int(split_ms))
+    stem = target.stem
+    out1 = target.with_name(f"{stem}_part1{input_track.INPUT_TRACK_EXT}")
+    out2 = target.with_name(f"{stem}_part2{input_track.INPUT_TRACK_EXT}")
+    input_track.save_input_track(out1, p1)
+    input_track.save_input_track(out2, p2)
+    return {
+        "part1Path": out1.relative_to(base).as_posix(),
+        "part2Path": out2.relative_to(base).as_posix(),
+        "part1DurationMs": int(p1.duration_ms),
+        "part2DurationMs": int(p2.duration_ms),
+        "blocks": [
+            _make_input_play(out1.relative_to(base).as_posix()),
+            _make_input_play(out2.relative_to(base).as_posix()),
+        ],
+    }
+
+
+def expand_input_track_to_blocks(app_dir: str | Path, rel_path: str) -> dict[str, Any]:
+    """`.pinput` から編集可能な Blockly v2 ブロック列を展開して返す。"""
+    base = Path(app_dir).resolve()
+    target = resolve_input_track_path(base, rel_path)
+    if not target.is_file():
+        raise ValueError(f"入力記録が見つかりません: {rel_path}")
+    track = input_track.load_input_track(target)
+    logger_conv = _CollectingInputLogger()
+    stick_samples: list[tuple[float, int, int, int, int]] = []
+    from pokecon.domain.serial import encoding as wire_encoding
+
+    for fr in track.frames:
+        t_s = float(fr.t_ms) / 1000.0
+        btn = input_track.button_names_to_mask(fr.buttons)
+        hat = input_track.hat_name_to_code(fr.hat)
+        row = wire_encoding.format_legacy_row(
+            btn, hat, int(fr.lx), int(fr.ly), int(fr.rx), int(fr.ry), True, True
+        )
+        with logger_conv._lock:
+            evs = logger_conv._diff(row)
+            for ev in evs:
+                ev.at = t_s
+        logger_conv._output(evs)
+        stick_samples.append((t_s, int(fr.lx), int(fr.ly), int(fr.rx), int(fr.ry)))
+
+    events = logger_conv.snapshot()
+    blocks = events_to_v2_blocks(
+        events,
+        precision_gyro=bool(track.gyro_path),
+        stick_samples=stick_samples,
+        gyro_rel_path=track.gyro_path or None,
+        start_at=0.0,
+        stop_at=float(track.duration_ms) / 1000.0,
+    )
+    return {
+        "path": target.relative_to(base).as_posix(),
+        "blockCount": len(blocks),
+        "blocks": blocks,
+        "chain": _chain_blocks(blocks),
+    }
 
 
 def _save_pgyro_for_scope(
@@ -708,11 +881,14 @@ class RecordManager:
         self._transport: Any = None
         self._imu_transport: Any = None
         self._precision_gyro = False
+        self._record_mode = "blocks"
+        self._auto_trim = True
         self._started_perf = 0.0
         self._started_wall = 0.0
         self._contaminated = False
         self._arb_base: tuple[int, int] | None = None
         self._stick_samples: list[tuple[float, int, int, int, int]] = []
+        self._raw_samples: list[tuple[float, int, int, int, int, int, int]] = []
         self._last_sticks: dict[str, tuple[int, int]] = {
             "Stick.LEFT": (InputLog.NEUTRAL, InputLog.NEUTRAL),
             "Stick.RIGHT": (InputLog.NEUTRAL, InputLog.NEUTRAL),
@@ -733,16 +909,17 @@ class RecordManager:
         with self._lock:
             if self._transport is None:
                 return
+            now = time.perf_counter()
             self._logger.feed(row)
-            if not self._precision_gyro:
-                return
             parsed = InputLog.parse_input_row(row, self._last_sticks)
             if parsed is None:
                 return
-            _btn, _hat, lx, ly, rx, ry = parsed
+            btn, hat, lx, ly, rx, ry = parsed
             self._last_sticks["Stick.LEFT"] = (lx, ly)
             self._last_sticks["Stick.RIGHT"] = (rx, ry)
-            self._stick_samples.append((time.perf_counter(), lx, ly, rx, ry))
+            self._raw_samples.append((now, int(btn), int(hat), lx, ly, rx, ry))
+            if self._precision_gyro or self._record_mode == "blocks":
+                self._stick_samples.append((now, lx, ly, rx, ry))
 
     def _on_imu(self, sample: tuple[int, int, int, int, int, int]) -> None:
         try:
@@ -766,8 +943,11 @@ class RecordManager:
         transport: Any,
         *,
         precision_gyro: bool = False,
+        mode: str = "blocks",
+        auto_trim: bool = True,
     ) -> dict[str, Any]:
         """送信線へ記録リスナーを接続して記録を開始する。"""
+        rec_mode = "replay" if str(mode).strip().lower() == "replay" else "blocks"
         with self._lock:
             if self._transport is not None:
                 raise ValueError("すでに操作を記録中です。")
@@ -778,12 +958,15 @@ class RecordManager:
                 raise ValueError("この接続方式では操作記録に対応していません。")
             self._logger.clear()
             self._stick_samples.clear()
+            self._raw_samples.clear()
             self._gyro_events.clear()
             self._last_sticks = {
                 "Stick.LEFT": (InputLog.NEUTRAL, InputLog.NEUTRAL),
                 "Stick.RIGHT": (InputLog.NEUTRAL, InputLog.NEUTRAL),
             }
             self._precision_gyro = bool(precision_gyro)
+            self._record_mode = rec_mode
+            self._auto_trim = bool(auto_trim)
             self._contaminated = False
             self._arb_base = None
             if not add_listener(self._on_wire):
@@ -919,6 +1102,7 @@ class RecordManager:
             self._detach_listeners_locked()
             self._logger.clear()
             self._stick_samples.clear()
+            self._raw_samples.clear()
             self._gyro_events.clear()
         self._publish_state()
 
@@ -937,6 +1121,8 @@ class RecordManager:
             if self._transport is None:
                 raise ValueError("現在操作を記録していません。")
             precision = self._precision_gyro
+            record_mode = self._record_mode
+            auto_trim = self._auto_trim
             t0 = self._started_perf
             contaminated = self._contaminated
             try:
@@ -944,9 +1130,11 @@ class RecordManager:
             finally:
                 events = self._logger.snapshot()
                 stick_samples = list(self._stick_samples)
+                raw_samples = list(self._raw_samples)
                 gyro_events = list(self._gyro_events)
                 self._logger.clear()
                 self._stick_samples.clear()
+                self._raw_samples.clear()
                 self._gyro_events.clear()
 
         gyro_rel_path: str | None = None
@@ -955,14 +1143,26 @@ class RecordManager:
                 Path(app_dir), norm_scope, t0, gyro_events, stop_at
             )
 
-        blocks = events_to_v2_blocks(
-            events,
-            precision_gyro=precision,
-            stick_samples=stick_samples,
-            gyro_rel_path=gyro_rel_path,
-            start_at=t0,
-            stop_at=stop_at,
-        )
+        input_track_path: str | None = None
+        if record_mode == "replay":
+            track = input_track.build_track_from_samples(
+                raw_samples,
+                start_at=t0,
+                stop_at=stop_at,
+                auto_trim=auto_trim,
+                gyro_path=gyro_rel_path or "",
+            )
+            input_track_path = _save_pinput_for_scope(Path(app_dir), norm_scope, track)
+            blocks = [_make_input_play(input_track_path)]
+        else:
+            blocks = events_to_v2_blocks(
+                events,
+                precision_gyro=precision,
+                stick_samples=stick_samples,
+                gyro_rel_path=gyro_rel_path,
+                start_at=t0,
+                stop_at=stop_at,
+            )
         chain = _chain_blocks(blocks)
         sub_def: dict[str, Any] | None = None
         sub_call: dict[str, Any] | None = None
@@ -986,6 +1186,7 @@ class RecordManager:
         self._publish_state()
         return {
             "status": "ok",
+            "recordMode": record_mode,
             "insertMode": mode,
             "precisionGyro": precision,
             "contaminated": contaminated,
@@ -996,6 +1197,7 @@ class RecordManager:
             "subCall": sub_call,
             "subName": sub_name,
             "gyroPath": gyro_rel_path,
+            "inputTrackPath": input_track_path,
             "warnings": (
                 ["記録中に他の操作が混ざった可能性があります。"] if contaminated else []
             ),

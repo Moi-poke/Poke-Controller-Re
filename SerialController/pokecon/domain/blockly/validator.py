@@ -177,6 +177,84 @@ def _check_subroutines_in_doc(
     return diags
 
 
+def _check_controls_if_extra_state(
+    blk: Mapping[str, Any], bid: str | None
+) -> list[Diagnostic]:
+    """controls_if の ELSE / IF<k> / DO<k> と extraState の整合を検査する。"""
+    diags: list[Diagnostic] = []
+    inputs_map = blk.get("inputs")
+    if not isinstance(inputs_map, Mapping):
+        return diags
+    extra = blk.get("extraState")
+    extra_map = extra if isinstance(extra, Mapping) else {}
+    if "ELSE" in inputs_map and not bool(extra_map.get("hasElse", False)):
+        diags.append(
+            Diagnostic(
+                "error",
+                "controls_if_missing_extra_state",
+                "controls_if の ELSE 入力には extraState.hasElse=true が必要です。",
+                block_id=bid,
+            )
+        )
+    max_elseif = 0
+    for inp_name in inputs_map:
+        name_str = str(inp_name)
+        if name_str.startswith(("IF", "DO")) and name_str[2:].isdigit():
+            idx = int(name_str[2:])
+            if idx > max_elseif:
+                max_elseif = idx
+    if max_elseif >= 1:
+        raw_cnt = extra_map.get("elseIfCount", 0)
+        cnt = (
+            int(raw_cnt)
+            if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool)
+            else 0
+        )
+        if cnt < max_elseif:
+            diags.append(
+                Diagnostic(
+                    "error",
+                    "controls_if_missing_extra_state",
+                    f"controls_if の IF{max_elseif}/DO{max_elseif} 入力には "
+                    f"extraState.elseIfCount>={max_elseif} が必要です。",
+                    block_id=bid,
+                )
+            )
+    return diags
+
+
+def _check_input_play_fields(
+    fields: Mapping[str, Any], bid: str | None
+) -> list[Diagnostic]:
+    """pokecon_input_play の PATH / SPEED フィールドを検査する。"""
+    diags: list[Diagnostic] = []
+    p_val = str(fields.get("PATH", "") or "").strip()
+    if not p_val:
+        diags.append(
+            Diagnostic(
+                "error",
+                "missing_input_track_path",
+                "再生する入力記録（.pinput）ファイルが指定されていません。",
+                block_id=bid,
+            )
+        )
+    raw_spd = fields.get("SPEED", 1.0)
+    try:
+        spd_val = float(raw_spd)
+    except (TypeError, ValueError):
+        spd_val = 0.0
+    if spd_val <= 0.0:
+        diags.append(
+            Diagnostic(
+                "error",
+                "invalid_input_play_speed",
+                f"再生速度は正の数値で指定してください: {raw_spd!r}",
+                block_id=bid,
+            )
+        )
+    return diags
+
+
 def _check_block_fields(
     blk: Mapping[str, Any],
     *,
@@ -320,43 +398,10 @@ def _check_block_fields(
             )
 
     if btype == "controls_if":
-        inputs_map = blk.get("inputs")
-        if isinstance(inputs_map, Mapping):
-            extra = blk.get("extraState")
-            extra_map = extra if isinstance(extra, Mapping) else {}
-            if "ELSE" in inputs_map and not bool(extra_map.get("hasElse", False)):
-                diags.append(
-                    Diagnostic(
-                        "error",
-                        "controls_if_missing_extra_state",
-                        "controls_if の ELSE 入力には extraState.hasElse=true が必要です。",
-                        block_id=bid,
-                    )
-                )
-            max_elseif = 0
-            for inp_name in inputs_map:
-                name_str = str(inp_name)
-                if name_str.startswith(("IF", "DO")) and name_str[2:].isdigit():
-                    idx = int(name_str[2:])
-                    if idx > max_elseif:
-                        max_elseif = idx
-            if max_elseif >= 1:
-                raw_cnt = extra_map.get("elseIfCount", 0)
-                cnt = (
-                    int(raw_cnt)
-                    if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool)
-                    else 0
-                )
-                if cnt < max_elseif:
-                    diags.append(
-                        Diagnostic(
-                            "error",
-                            "controls_if_missing_extra_state",
-                            f"controls_if の IF{max_elseif}/DO{max_elseif} 入力には "
-                            f"extraState.elseIfCount>={max_elseif} が必要です。",
-                            block_id=bid,
-                        )
-                    )
+        diags.extend(_check_controls_if_extra_state(blk, bid))
+
+    if btype == "pokecon_input_play":
+        diags.extend(_check_input_play_fields(fields, bid))
 
     if btype == "pokecon_call_command":
         cmd = str(fields.get("COMMAND", "") or "").strip()

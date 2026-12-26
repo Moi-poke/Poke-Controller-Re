@@ -983,6 +983,32 @@ async function boot() {
         weight: 212,
       });
     }
+    if (!Blockly.ContextMenuRegistry.registry.getItem("pokecon_input_track_edit")) {
+      Blockly.ContextMenuRegistry.registry.register({
+        displayText: () => "✂ トリム / 分割...",
+        preconditionFn: (scope) =>
+          scope.block && scope.block.type === "pokecon_input_play" ? "enabled" : "hidden",
+        callback: (scope) => {
+          if (scope.block) openInputTrackModal(scope.block);
+        },
+        scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
+        id: "pokecon_input_track_edit",
+        weight: 213,
+      });
+    }
+    if (!Blockly.ContextMenuRegistry.registry.getItem("pokecon_input_track_expand")) {
+      Blockly.ContextMenuRegistry.registry.register({
+        displayText: () => "🧩 ブロックへ展開",
+        preconditionFn: (scope) =>
+          scope.block && scope.block.type === "pokecon_input_play" ? "enabled" : "hidden",
+        callback: (scope) => {
+          if (scope.block) expandInputPlayBlock(scope.block);
+        },
+        scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
+        id: "pokecon_input_track_expand",
+        weight: 214,
+      });
+    }
   }
 
   workspace.addChangeListener((ev) => {
@@ -1111,15 +1137,19 @@ async function boot() {
     }
   });
 
-  // 記録中バー切替トグル（挿入方式・精度/ジャイロ）
+  // 記録中バー切替トグル（挿入方式・リプレイ/ブロック精度）
   let recMode = "inline";
-  let recPrec = "simple";
+  let recPrec = "replay";
   try {
     recMode = localStorage.getItem(REC_MODE_KEY) === "subroutine" ? "subroutine" : "inline";
-    recPrec = localStorage.getItem(REC_PREC_KEY) === "precision" ? "precision" : "simple";
+    const savedPrec = localStorage.getItem(REC_PREC_KEY);
+    recPrec =
+      savedPrec === "simple" || savedPrec === "precision" || savedPrec === "replay"
+        ? savedPrec
+        : "replay";
   } catch {
     recMode = "inline";
-    recPrec = "simple";
+    recPrec = "replay";
   }
   const recModeBtns = [...document.querySelectorAll(".rec-mode-btn")];
   const recPrecBtns = [...document.querySelectorAll(".rec-prec-btn")];
@@ -1163,7 +1193,8 @@ async function boot() {
   }
   for (const b of recPrecBtns) {
     b.addEventListener("click", () => {
-      recPrec = b.dataset.recPrec === "precision" ? "precision" : "simple";
+      const val = b.dataset.recPrec;
+      recPrec = val === "simple" || val === "precision" ? val : "replay";
       syncRecModeUi();
       try {
         localStorage.setItem(REC_PREC_KEY, recPrec);
@@ -1349,16 +1380,161 @@ async function boot() {
     }
   });
 
+  // 入力記録（.pinput）トリム / 分割 / ブロック展開モーダル
+  const itModalEl = document.getElementById("input-track-modal");
+  const itSummaryEl = document.getElementById("it-summary");
+  const itStartEl = document.getElementById("it-start-ms");
+  const itEndEl = document.getElementById("it-end-ms");
+  const itSplitEl = document.getElementById("it-split-ms");
+  const itErrorEl = document.getElementById("it-error");
+  let activeInputTrackBlock = null;
+  let activeInputTrackPath = "";
+
+  function replaceBlockWithStates(targetBlock, blockStates) {
+    if (!targetBlock || !Array.isArray(blockStates) || !blockStates.length) return;
+    const prevConn = targetBlock.previousConnection?.targetConnection || null;
+    const nextConn = targetBlock.nextConnection?.targetConnection || null;
+    const xy = targetBlock.getRelativeToSurfaceXY();
+    Blockly.Events.setGroup(true);
+    try {
+      const created = blockStates.map((st) =>
+        Blockly.serialization.blocks.append(st, workspace)
+      );
+      for (let i = 0; i < created.length - 1; i += 1) {
+        if (created[i].nextConnection && created[i + 1].previousConnection) {
+          created[i].nextConnection.connect(created[i + 1].previousConnection);
+        }
+      }
+      const first = created[0];
+      const last = created[created.length - 1];
+      targetBlock.dispose(false);
+      if (prevConn && first.previousConnection) {
+        prevConn.connect(first.previousConnection);
+      } else {
+        first.moveBy(xy.x, xy.y);
+      }
+      if (nextConn && last.nextConnection) {
+        last.nextConnection.connect(nextConn);
+      }
+    } finally {
+      Blockly.Events.setGroup(false);
+    }
+    liveSync.scheduleSync();
+  }
+
+  async function openInputTrackModal(block) {
+    const relPath = String(block?.getFieldValue?.("PATH") || "").trim();
+    if (!relPath) {
+      showToast("再生ファイルが指定されていません。");
+      return;
+    }
+    activeInputTrackBlock = block;
+    activeInputTrackPath = relPath;
+    if (itErrorEl) {
+      itErrorEl.hidden = true;
+      itErrorEl.textContent = "";
+    }
+    try {
+      const info = await apiPost("/api/input-track/info", { path: relPath });
+      if (itSummaryEl) {
+        itSummaryEl.textContent = `${info.path} / ${info.durationMs} ms / ${info.frameCount} フレーム`;
+      }
+      if (itStartEl) itStartEl.value = "0";
+      if (itEndEl) itEndEl.value = String(info.durationMs);
+      if (itSplitEl) itSplitEl.value = String(Math.max(1, Math.floor(info.durationMs / 2)));
+      if (itModalEl) itModalEl.hidden = false;
+    } catch (err) {
+      showToast(`入力記録の読込失敗: ${err.message}`);
+    }
+  }
+
+  async function expandInputPlayBlock(block) {
+    const relPath = String(block?.getFieldValue?.("PATH") || "").trim();
+    if (!relPath) {
+      showToast("再生ファイルが指定されていません。");
+      return;
+    }
+    try {
+      const res = await apiPost("/api/input-track/expand", { path: relPath });
+      if (!Array.isArray(res.blocks) || !res.blocks.length) {
+        showToast("展開できる操作がありませんでした。");
+        return;
+      }
+      replaceBlockWithStates(block, res.blocks);
+      inspector.appendLog(`${relPath} を ${res.blocks.length} 個のブロックへ展開しました。`, "ok");
+    } catch (err) {
+      showToast(`展開失敗: ${err.message}`);
+    }
+  }
+
+  document.getElementById("btn-it-trim")?.addEventListener("click", async () => {
+    if (!activeInputTrackPath) return;
+    const startMs = Number.parseInt(itStartEl?.value || "0", 10);
+    const endMs = Number.parseInt(itEndEl?.value || "0", 10);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      if (itErrorEl) {
+        itErrorEl.textContent = "終了(ms)は開始(ms)以上で指定してください。";
+        itErrorEl.hidden = false;
+      }
+      return;
+    }
+    try {
+      const res = await apiPost("/api/input-track/trim", {
+        path: activeInputTrackPath,
+        startMs,
+        endMs,
+      });
+      if (itModalEl) itModalEl.hidden = true;
+      inspector.appendLog(`トリム完了: ${res.path}（${res.durationMs} ms / ${res.frameCount} フレーム）`, "ok");
+    } catch (err) {
+      if (itErrorEl) {
+        itErrorEl.textContent = err.message;
+        itErrorEl.hidden = false;
+      }
+    }
+  });
+
+  document.getElementById("btn-it-split")?.addEventListener("click", async () => {
+    if (!activeInputTrackPath || !activeInputTrackBlock) return;
+    const splitMs = Number.parseInt(itSplitEl?.value || "0", 10);
+    if (!Number.isFinite(splitMs) || splitMs <= 0) {
+      if (itErrorEl) {
+        itErrorEl.textContent = "分割位置(ms)は 1 以上で指定してください。";
+        itErrorEl.hidden = false;
+      }
+      return;
+    }
+    try {
+      const res = await apiPost("/api/input-track/split", {
+        path: activeInputTrackPath,
+        splitMs,
+      });
+      replaceBlockWithStates(activeInputTrackBlock, res.blocks);
+      if (itModalEl) itModalEl.hidden = true;
+      inspector.appendLog(`分割完了: ${res.part1Path} / ${res.part2Path}`, "ok");
+    } catch (err) {
+      if (itErrorEl) {
+        itErrorEl.textContent = err.message;
+        itErrorEl.hidden = false;
+      }
+    }
+  });
+
   document.getElementById("btn-record")?.addEventListener("click", async () => {
     try {
       const res = await apiPost("/api/record/start", {
+        mode: recPrec === "replay" ? "replay" : "blocks",
         precisionGyro: recPrec === "precision",
+        autoTrim: true,
       });
       applyRecordState(res);
-      inspector.appendLog(
-        recPrec === "precision" ? "精密・ジャイロ記録を開始しました。" : "シンプル記録を開始しました。",
-        "ok"
-      );
+      const msg =
+        recPrec === "replay"
+          ? "忠実リプレイ記録（.pinput）を開始しました。"
+          : recPrec === "precision"
+            ? "精密・ジャイロ記録を開始しました。"
+            : "シンプル記録を開始しました。";
+      inspector.appendLog(msg, "ok");
     } catch (err) {
       inspector.appendLog(`記録を開始できません: ${err.message}`, "warn");
       showToast(`記録開始失敗: ${err.message}`);

@@ -705,3 +705,97 @@ class OperateMixin:
                     stop()
         except Exception:
             pass
+
+    # -- 生入力トラック（.pinput 忠実リプレイ） -----------------------------
+
+    def input_play(
+        self,
+        name: str,
+        *,
+        speed: float = 1.0,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+    ) -> bool:
+        """記録した生入力トラック（.pinput）をタイムスタンプ同期で忠実に再生する。
+
+        終了時および停止中断時は必ず中立フレームを送出して押しっぱなしを防ぐ。
+        戻りは開始・完了できたか。停止シグナル（checkIfAlive の例外）はそのまま伝播する。
+        """
+        from pokecon.domain import input_track
+        from pokecon.domain.input_log import models as il_models
+        from pokecon.domain.serial import encoding
+
+        path = self._resolve_gyro_path(str(name))
+        if path is None:
+            print(f"入力記録が見つかりません: {name}")
+            logger.warning(f"入力記録が見つかりません: {name}")
+            return False
+        try:
+            track = input_track.load_input_track(path)
+        except (OSError, ValueError) as exc:
+            print(f"入力記録を読めません: {name}（{exc}）")
+            logger.warning(f"入力記録を読めません: {name}（{exc}）")
+            return False
+        if start_ms is not None or end_ms is not None:
+            track = input_track.trim_input_track(
+                track, start_ms=start_ms, end_ms=end_ms
+            )
+        rows = input_track.track_to_wire_rows(track)
+        if not rows:
+            return True
+
+        keys = getattr(self, "keys", None)
+        ser = getattr(keys, "ser", None)
+        write_row = getattr(ser, "writeRow", None)
+        if not callable(write_row):
+            print("送信線が無いため入力記録を再生できません")
+            return False
+
+        neutral_row = encoding.format_legacy_row(
+            0,
+            il_models.HAT_CENTER,
+            il_models.NEUTRAL,
+            il_models.NEUTRAL,
+            il_models.NEUTRAL,
+            il_models.NEUTRAL,
+            True,
+            True,
+        )
+        rate = max(0.1, float(speed))
+        is_paused = getattr(self, "isPaused", None)
+        gyro_started = False
+        if (
+            track.gyro_path
+            and abs(rate - 1.0) < 1e-6
+            and start_ms is None
+            and end_ms is None
+        ):
+            gyro_started = self.gyro_play(track.gyro_path)
+
+        base_t = time.perf_counter()
+        try:
+            for t_ms, row in rows:
+                target_s = float(t_ms) / 1000.0 / rate
+                while True:
+                    self.checkIfAlive()
+                    if callable(is_paused) and bool(is_paused()):
+                        write_row(neutral_row)
+                        pause_t0 = time.perf_counter()
+                        while callable(is_paused) and bool(is_paused()):
+                            self.checkIfAlive()
+                            time.sleep(0.01)
+                        base_t += time.perf_counter() - pause_t0
+                        continue
+                    rem = (base_t + target_s) - time.perf_counter()
+                    if rem <= 0.0:
+                        break
+                    time.sleep(min(0.01, rem))
+                write_row(row)
+        finally:
+            try:
+                write_row(neutral_row)
+            except Exception:
+                pass
+            if gyro_started:
+                self._stop_gyro_playback()
+        return True

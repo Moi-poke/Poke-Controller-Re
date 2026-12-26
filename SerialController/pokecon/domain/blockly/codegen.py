@@ -634,6 +634,15 @@ def _emit_single_stmt(  # noqa: C901
             )
         )
         return out
+    if btype == "pokecon_input_play":
+        raw_path = _py_str(_field(block, "PATH", ""))
+        raw_speed = _num_literal(_field(block, "SPEED", 1.0), 1.0)
+        if abs(float(raw_speed) - 1.0) > 1e-6:
+            call = f"self.input_play({raw_path}, speed={raw_speed})"
+        else:
+            call = f"self.input_play({raw_path})"
+        out.append(_EmittedLine(f"{indent}{call}", bid))
+        return out
     if btype == "pokecon_finish":
         out.append(_EmittedLine(f"{indent}self.finish()", bid))
         return out

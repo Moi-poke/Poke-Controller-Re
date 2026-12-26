@@ -40,6 +40,7 @@ from pokecon.runtime.blockly import (
     RevisionConflictError,
     TrialManager,
     TrialRunnerBridge,
+    record as blockly_record,
     vision as blockly_vision,
 )
 
@@ -676,6 +677,45 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             res = self._owner.record_manager.start(
                 transport,
                 precision_gyro=bool(payload.get("precisionGyro", False)),
+                mode=str(payload.get("mode", "blocks") or "blocks"),
+                auto_trim=bool(payload.get("autoTrim", True)),
+            )
+            self._send_json(200, res)
+            return True
+        if path == "/api/input-track/info":
+            res = blockly_record.inspect_input_track(
+                self._owner.app_dir,
+                str(payload.get("path", "") or ""),
+            )
+            self._send_json(200, res)
+            return True
+        if path == "/api/input-track/trim":
+            raw_start = payload.get("startMs")
+            raw_end = payload.get("endMs")
+            res = blockly_record.trim_input_track_file(
+                self._owner.app_dir,
+                str(payload.get("path", "") or ""),
+                start_ms=int(raw_start) if raw_start is not None else None,
+                end_ms=int(raw_end) if raw_end is not None else None,
+            )
+            self._send_json(200, res)
+            return True
+        if path == "/api/input-track/split":
+            raw_split = payload.get("splitMs")
+            if raw_split is None:
+                self._send_json(400, {"error": "splitMs が必要です。"})
+                return True
+            res = blockly_record.split_input_track_file(
+                self._owner.app_dir,
+                str(payload.get("path", "") or ""),
+                int(raw_split),
+            )
+            self._send_json(200, res)
+            return True
+        if path == "/api/input-track/expand":
+            res = blockly_record.expand_input_track_to_blocks(
+                self._owner.app_dir,
+                str(payload.get("path", "") or ""),
             )
             self._send_json(200, res)
             return True
