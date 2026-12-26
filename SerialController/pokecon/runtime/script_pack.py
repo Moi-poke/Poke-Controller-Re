@@ -133,15 +133,18 @@ class InstallResult:
     installed_deps: list[str] = field(default_factory=list)
     deps_stdout: str = ""
     deps_stderr: str = ""
+    installed_packs: list[str] = field(default_factory=list)
+    skipped_packs: list[str] = field(default_factory=list)
 
 
 @dataclass
 class UninstallResult:
-    """削除の結果。status は removed / failed。"""
+    """削除の結果。status は removed / confirm-dependents / failed。"""
 
     status: str
     message: str
     removed: list[str] = field(default_factory=list)
+    dependents: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -364,31 +367,137 @@ def install_dependencies(
     )
 
 
-def _check_pack_requires(app: Path, manifest: pack_manifest.PackManifest) -> list[str]:
+def parse_requirement(req: str) -> tuple[str, str, str]:
+    """`requires` 要素を `(name, op, version)` へ分解する。"""
+    raw = req.strip()
+    if ">=" in raw:
+        r_name, r_ver = (p.strip() for p in raw.split(">=", 1))
+        return r_name, ">=", r_ver
+    if "==" in raw:
+        r_name, r_ver = (p.strip() for p in raw.split("==", 1))
+        return r_name, "==", r_ver
+    return raw, "", ""
+
+
+def _requirement_error(
+    req: str,
+    dep_ver: str | None,
+) -> str | None:
+    """単一 requirement の充足可否を判定し、不足時のみ日本語理由を返す。"""
+    _name, op, r_ver = parse_requirement(req)
+    if dep_ver is None:
+        return f"{req}（未導入）"
+    if r_ver and op == "==":
+        if _parse_version(dep_ver) != _parse_version(r_ver):
+            return f"{req}（導入済み {dep_ver}）"
+    elif r_ver and op == ">=" and not _is_app_compatible(r_ver, dep_ver):
+        return f"{req}（導入済み {dep_ver}）"
+    return None
+
+
+def _compare_versions(ver_a: str, ver_b: str) -> int:
+    """2 つの版を比較する（a < b: -1, a == b: 0, a > b: 1）。"""
+    if ver_a == ver_b:
+        return 0
+    pa = _parse_version(ver_a)
+    pb = _parse_version(ver_b)
+    if pa is not None and pb is not None:
+        if pa < pb:
+            return -1
+        if pa > pb:
+            return 1
+        return 0
+    return -1 if ver_a < ver_b else 1
+
+
+def _check_pack_requires(
+    app: Path,
+    manifest: pack_manifest.PackManifest,
+    *,
+    available_versions: dict[str, str] | None = None,
+) -> list[str]:
     """`requires` 依存パック不足一覧を返す。"""
     if not manifest.requires:
         return []
     unsatisfied: list[str] = []
     for req in manifest.requires:
-        op = ""
-        if ">=" in req:
-            r_name, r_ver = (p.strip() for p in req.split(">=", 1))
-            op = ">="
-        elif "==" in req:
-            r_name, r_ver = (p.strip() for p in req.split("==", 1))
-            op = "=="
+        r_name, _op, _r_ver = parse_requirement(req)
+        dep_ver: str | None = None
+        if available_versions is not None and r_name in available_versions:
+            dep_ver = available_versions[r_name]
         else:
-            r_name, r_ver = req.strip(), ""
-        rec_dep = read_record(app, r_name)
-        dep_ver = rec_dep.version if rec_dep is not None else None
-        if dep_ver is None:
-            unsatisfied.append(f"{req}（未導入）")
-        elif r_ver and op == "==":
-            if _parse_version(dep_ver) != _parse_version(r_ver):
-                unsatisfied.append(f"{req}（導入済み {dep_ver}）")
-        elif r_ver and op == ">=" and not _is_app_compatible(r_ver, dep_ver):
-            unsatisfied.append(f"{req}（導入済み {dep_ver}）")
+            rec_dep = read_record(app, r_name)
+            dep_ver = rec_dep.version if rec_dep is not None else None
+        err = _requirement_error(req, dep_ver)
+        if err is not None:
+            unsatisfied.append(err)
     return unsatisfied
+
+
+def find_dependents(app_dir: str | Path, name: str) -> list[str]:
+    """指定パックを `requires` で参照している導入済みパック名を昇順で返す。"""
+    target = name.strip()
+    if not target:
+        return []
+    dependents: list[str] = []
+    for rec in list_installed(app_dir):
+        if rec.name == target:
+            continue
+        for req in rec.requires:
+            r_name, _op, _ver = parse_requirement(req)
+            if r_name == target:
+                dependents.append(rec.name)
+                break
+    return sorted(dependents)
+
+
+def pack_dependency_issues(app_dir: str | Path, record: InstalledRecord) -> list[str]:
+    """導入済みパックの `requires` のうち現在満たされていない一覧を返す。"""
+    if not record.requires:
+        return []
+    app = Path(app_dir)
+    issues: list[str] = []
+    for req in record.requires:
+        r_name, _op, _ver = parse_requirement(req)
+        rec_dep = read_record(app, r_name)
+        err = _requirement_error(req, rec_dep.version if rec_dep is not None else None)
+        if err is not None:
+            issues.append(err)
+    return issues
+
+
+def collect_pack_closure(
+    app_dir: str | Path, name: str
+) -> tuple[list[Path], list[str]]:
+    """対象パックと再帰的な依存パックのディレクトリ一覧（依存先が先）と不足一覧を返す。"""
+    app = Path(app_dir)
+    packs_root = _packs_dir(app)
+    ordered: list[Path] = []
+    missing: list[str] = []
+    state: dict[str, int] = {}  # 0/未登録=未訪問, 1=訪問中, 2=完了
+
+    def _visit(pkg_name: str, req_label: str | None = None) -> None:
+        if state.get(pkg_name, 0) == 2 or state.get(pkg_name, 0) == 1:
+            return
+        rec = read_record(app, pkg_name)
+        pdir = packs_root / pkg_name
+        if rec is None or not pdir.is_dir() or pdir.is_symlink():
+            missing.append(f"{req_label or pkg_name}（未導入）")
+            return
+        if req_label is not None:
+            err = _requirement_error(req_label, rec.version)
+            if err is not None:
+                missing.append(err)
+        state[pkg_name] = 1
+        for req in rec.requires:
+            r_name, _op, _ver = parse_requirement(req)
+            if r_name:
+                _visit(r_name, req)
+        state[pkg_name] = 2
+        ordered.append(pdir)
+
+    _visit(name)
+    return ordered, missing
 
 
 def _collect_missing_deps(
@@ -438,6 +547,607 @@ def _collect_src_rels(staged: Path, manifest: pack_manifest.PackManifest) -> lis
     return unique
 
 
+def _topological_sort_packs(
+    items: list[_StagedPackPlan],
+) -> tuple[list[_StagedPackPlan] | None, str | None]:
+    """バンドル内パックを `requires` 依存順（依存先が先）に並べる。循環時はエラー。"""
+    by_name = {item.manifest.name: item for item in items}
+    ordered: list[_StagedPackPlan] = []
+    state: dict[str, int] = {}
+
+    def _visit(name: str) -> str | None:
+        st = state.get(name, 0)
+        if st == 2:
+            return None
+        if st == 1:
+            return f"依存関係が循環しています: {name}"
+        state[name] = 1
+        item = by_name[name]
+        for req in item.manifest.requires:
+            r_name, _op, _ver = parse_requirement(req)
+            if r_name in by_name:
+                err = _visit(r_name)
+                if err is not None:
+                    return err
+        state[name] = 2
+        ordered.append(item)
+        return None
+
+    for item in sorted(items, key=lambda x: x.manifest.name):
+        err = _visit(item.manifest.name)
+        if err is not None:
+            return None, err
+    return ordered, None
+
+
+@dataclass
+class _StagedPackPlan:
+    pack_dir: Path
+    manifest: pack_manifest.PackManifest
+    warnings: list[str]
+    src_rels: list[str]
+    pack_rels: list[str]
+    missing_pip: list[str]
+    action: str = "install"  # install / upgrade / skip
+    current_version: str | None = None
+
+
+def _install_single_staged(
+    app: Path,
+    staged: Path,
+    zip_path: str | Path,
+    *,
+    allow_overwrite: bool,
+    allow_install_deps: bool,
+    app_version: str,
+) -> InstallResult:
+    """単体パック（展開済み 1 ディレクトリ）を既存規則のまま導入する。"""
+    report = pack_zip.validate_staged(staged)
+    if not report.ok or report.manifest is None:
+        return InstallResult(
+            status="failed",
+            message="配布物が不正です:\n- " + "\n- ".join(report.errors),
+        )
+    manifest = report.manifest
+    if not _is_safe_pack_name(manifest.name):
+        return InstallResult(
+            status="failed",
+            manifest=manifest,
+            message=f"不正なパック名です: {manifest.name!r}",
+        )
+    if not _is_app_compatible(manifest.minAppVersion, app_version):
+        return InstallResult(
+            status="failed",
+            manifest=manifest,
+            message=(
+                f"この配布はアプリ版 {manifest.minAppVersion} 以上が必要です"
+                f"（現在 {app_version}）。アプリを更新してください。"
+            ),
+        )
+    unsatisfied = _check_pack_requires(app, manifest)
+    if unsatisfied:
+        return InstallResult(
+            status="failed",
+            manifest=manifest,
+            message=(
+                f"{manifest.name} の依存パックが不足しています: "
+                + ", ".join(unsatisfied)
+            ),
+        )
+    missing = _collect_missing_deps(staged, manifest)
+    if missing and not allow_install_deps:
+        return InstallResult(
+            status="confirm-install-deps",
+            manifest=manifest,
+            warnings=list(report.warnings),
+            missing=list(missing),
+            message=(
+                f"{manifest.name} は追加の依存が必要です"
+                f"（{', '.join(missing)}）。導入してよいですか。"
+            ),
+        )
+
+    dst_dir = _packs_dir(app) / manifest.name
+    old = read_record(app, manifest.name)
+    if old is not None and not allow_overwrite:
+        if old.version == manifest.version:
+            return InstallResult(
+                status="failed",
+                manifest=manifest,
+                message=f"すでに同じ版（{old.version}）が導入済みです: {manifest.name}",
+            )
+        return InstallResult(
+            status="confirm-overwrite",
+            manifest=manifest,
+            warnings=list(report.warnings),
+            missing=list(missing),
+            current_version=old.version,
+            message=(
+                f"{manifest.name} は版 {old.version} が導入済みです。"
+                f"版 {manifest.version} に更新します。上書きしてよいですか。"
+            ),
+        )
+    if old is None and dst_dir.exists():
+        return InstallResult(
+            status="failed",
+            manifest=manifest,
+            message=(
+                f"既存のフォルダと衝突します: Packs/{manifest.name}"
+                "（手動で退避してから導入してください）"
+            ),
+        )
+
+    deps_result: InstallResult | None = None
+    if missing and allow_install_deps:
+        deps_result = install_dependencies(list(missing), allow_install_deps=True)
+        if deps_result.status != "installed":
+            return InstallResult(
+                status="failed",
+                manifest=manifest,
+                warnings=list(report.warnings),
+                missing=list(missing),
+                installed_deps=[],
+                deps_stdout=deps_result.deps_stdout,
+                deps_stderr=deps_result.deps_stderr,
+                message=(
+                    f"{manifest.name} の依存を導入できません: {deps_result.message}"
+                ),
+            )
+
+    src_rels = _collect_src_rels(staged, manifest)
+    # テスト・モック経由の validate_staged バイパス時も外向き相対パスを拒否する
+    unsafe_rels = [r for r in src_rels if not _is_safe_rel(r)]
+    if manifest.entry and not _is_safe_rel(manifest.entry):
+        unsafe_rels.append(manifest.entry)
+    if unsafe_rels:
+        return InstallResult(
+            status="failed",
+            manifest=manifest,
+            message=f"不正な相対パスが含まれています: {', '.join(unsafe_rels)}",
+        )
+    pack_rels = [f"Packs/{manifest.name}/{r}" for r in src_rels]
+
+    stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1_000_000_000:09d}"
+    backup_dir = _packs_dir(app) / BACKUP_DIRNAME / f"{manifest.name}_{stamp}"
+    backed = False
+    if dst_dir.is_dir():
+        try:
+            backup_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(dst_dir, backup_dir, symlinks=True)
+            backed = True
+        except OSError as e:
+            logger.warning(f"導入前の退避に失敗: {e}")
+            return InstallResult(status="failed", message=f"導入できません: {e}")
+
+    staging_dst = (
+        _packs_dir(app)
+        / f".staging_{manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
+    )
+    old_tmp = (
+        _packs_dir(app) / f".old_{manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
+    )
+    moved_old = False
+    try:
+        staging_dst.mkdir(parents=True, exist_ok=True)
+        for rel in src_rels:
+            src = _confined_path(staged, rel)
+            dst = _confined_path(staging_dst, rel)
+            if src is None or dst is None:
+                raise OSError(f"不正な配置です: {rel!r}")
+            _atomic_copy(src, dst)
+        record = InstalledRecord(
+            name=manifest.name,
+            version=manifest.version,
+            author=manifest.author,
+            description=manifest.description,
+            minAppVersion=manifest.minAppVersion,
+            templates=list(manifest.templates),
+            files=pack_rels,
+            installed_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+            zip_name=Path(zip_path).name,
+            commands=list(manifest.commands),
+            entry=manifest.entry,
+            dependencies=(
+                list(deps_result.installed_deps) if deps_result is not None else []
+            ),
+            format=1,
+            kind=manifest.kind,
+            requires=list(manifest.requires),
+            pack_dir=f"Packs/{manifest.name}",
+        )
+        _atomic_write_json(staging_dst / INSTALLED_META_FILENAME, asdict(record))
+        if dst_dir.exists():
+            os.replace(dst_dir, old_tmp)
+            moved_old = True
+        os.replace(staging_dst, dst_dir)
+        if moved_old and old_tmp.exists():
+            shutil.rmtree(old_tmp, ignore_errors=True)
+    except OSError as e:
+        if staging_dst.exists():
+            shutil.rmtree(staging_dst, ignore_errors=True)
+        if moved_old and old_tmp.exists() and not dst_dir.exists():
+            try:
+                os.replace(old_tmp, dst_dir)
+            except OSError:
+                pass
+        elif backed and not dst_dir.exists() and backup_dir.is_dir():
+            try:
+                shutil.copytree(backup_dir, dst_dir, symlinks=True)
+            except OSError:
+                pass
+        logger.warning(f"導入に失敗し書き戻しました: {e}")
+        return InstallResult(
+            status="failed", message=f"導入に失敗しました（書き戻しました）: {e}"
+        )
+
+    logger.info(f"導入: {manifest.name} 版{manifest.version}（{len(pack_rels)}件）")
+    return InstallResult(
+        status="installed",
+        manifest=manifest,
+        files=pack_rels,
+        warnings=list(report.warnings),
+        missing=list(missing),
+        backup_rel=backup_dir.relative_to(app).as_posix() if backed else None,
+        installed_deps=(
+            list(deps_result.installed_deps) if deps_result is not None else []
+        ),
+        deps_stdout=deps_result.deps_stdout if deps_result is not None else "",
+        deps_stderr=deps_result.deps_stderr if deps_result is not None else "",
+        installed_packs=[manifest.name],
+        message=(
+            f"導入しました: {manifest.name} 版{manifest.version}"
+            f"（{len(pack_rels)}件）"
+            + ("。上書き前の写しを残しました" if backed else "")
+        ),
+    )
+
+
+def _validate_bundle_items(
+    pack_dirs: list[Path],
+    app_version: str,
+) -> tuple[list[_StagedPackPlan] | None, list[str], InstallResult | None]:
+    """まとめ zip 内の全パックを事前検証して計画リストを作る。"""
+    raw_items: list[_StagedPackPlan] = []
+    seen_names: set[str] = set()
+    all_warnings: list[str] = []
+
+    for pdir in pack_dirs:
+        report = pack_zip.validate_staged(pdir)
+        if not report.ok or report.manifest is None:
+            return (
+                None,
+                all_warnings,
+                InstallResult(
+                    status="failed",
+                    message=(
+                        f"配布物が不正です（{pdir.name}）:\n- "
+                        + "\n- ".join(report.errors)
+                    ),
+                ),
+            )
+        manifest = report.manifest
+        if not _is_safe_pack_name(manifest.name):
+            return (
+                None,
+                all_warnings,
+                InstallResult(
+                    status="failed",
+                    manifest=manifest,
+                    message=f"不正なパック名です: {manifest.name!r}",
+                ),
+            )
+        if manifest.name in seen_names:
+            return (
+                None,
+                all_warnings,
+                InstallResult(
+                    status="failed",
+                    manifest=manifest,
+                    message=f"パック名が重複しています: {manifest.name}",
+                ),
+            )
+        seen_names.add(manifest.name)
+        if not _is_app_compatible(manifest.minAppVersion, app_version):
+            return (
+                None,
+                all_warnings,
+                InstallResult(
+                    status="failed",
+                    manifest=manifest,
+                    message=(
+                        f"{manifest.name} はアプリ版 {manifest.minAppVersion} 以上が必要です"
+                        f"（現在 {app_version}）。アプリを更新してください。"
+                    ),
+                ),
+            )
+        src_rels = _collect_src_rels(pdir, manifest)
+        unsafe_rels = [r for r in src_rels if not _is_safe_rel(r)]
+        if manifest.entry and not _is_safe_rel(manifest.entry):
+            unsafe_rels.append(manifest.entry)
+        if unsafe_rels:
+            return (
+                None,
+                all_warnings,
+                InstallResult(
+                    status="failed",
+                    manifest=manifest,
+                    message=f"不正な相対パスが含まれています: {', '.join(unsafe_rels)}",
+                ),
+            )
+        pack_rels = [f"Packs/{manifest.name}/{r}" for r in src_rels]
+        missing_pip = _collect_missing_deps(pdir, manifest)
+        all_warnings.extend(f"[{manifest.name}] {w}" for w in report.warnings)
+        raw_items.append(
+            _StagedPackPlan(
+                pack_dir=pdir,
+                manifest=manifest,
+                warnings=list(report.warnings),
+                src_rels=src_rels,
+                pack_rels=pack_rels,
+                missing_pip=missing_pip,
+            )
+        )
+    return raw_items, all_warnings, None
+
+
+def _plan_bundle_actions(
+    app: Path, ordered: list[_StagedPackPlan]
+) -> InstallResult | None:
+    """各パックの install / upgrade / skip を決め、衝突と requires 充足を検査する。"""
+    planned_versions: dict[str, str] = {}
+    for item in ordered:
+        old = read_record(app, item.manifest.name)
+        dst_dir = _packs_dir(app) / item.manifest.name
+        if old is None:
+            if dst_dir.exists():
+                return InstallResult(
+                    status="failed",
+                    manifest=item.manifest,
+                    message=(
+                        f"既存のフォルダと衝突します: Packs/{item.manifest.name}"
+                        "（手動で退避してから導入してください）"
+                    ),
+                )
+            item.action = "install"
+            planned_versions[item.manifest.name] = item.manifest.version
+        else:
+            item.current_version = old.version
+            if _compare_versions(old.version, item.manifest.version) >= 0:
+                item.action = "skip"
+                planned_versions[item.manifest.name] = old.version
+            else:
+                item.action = "upgrade"
+                planned_versions[item.manifest.name] = item.manifest.version
+
+    for item in ordered:
+        if item.action == "skip":
+            continue
+        unsatisfied = _check_pack_requires(
+            app, item.manifest, available_versions=planned_versions
+        )
+        if unsatisfied:
+            return InstallResult(
+                status="failed",
+                manifest=item.manifest,
+                message=(
+                    f"{item.manifest.name} の依存パックが不足しています: "
+                    + ", ".join(unsatisfied)
+                ),
+            )
+    return None
+
+
+def _apply_staged_pack_item(
+    app: Path,
+    item: _StagedPackPlan,
+    zip_name: str,
+    installed_deps: list[str],
+) -> tuple[Path, Path | None, str | None]:
+    """1 パックをバックアップ＋ステージング＋os.replace で原子配置する。"""
+    dst_dir = _packs_dir(app) / item.manifest.name
+    stamp = time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1_000_000_000:09d}"
+    backup_dir: Path | None = None
+    backup_rel: str | None = None
+    if dst_dir.is_dir():
+        backup_dir = _packs_dir(app) / BACKUP_DIRNAME / f"{item.manifest.name}_{stamp}"
+        backup_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(dst_dir, backup_dir, symlinks=True)
+        backup_rel = backup_dir.relative_to(app).as_posix()
+
+    staging_dst = (
+        _packs_dir(app)
+        / f".staging_{item.manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
+    )
+    old_tmp = (
+        _packs_dir(app)
+        / f".old_{item.manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
+    )
+    moved_old = False
+    try:
+        staging_dst.mkdir(parents=True, exist_ok=True)
+        for rel in item.src_rels:
+            src = _confined_path(item.pack_dir, rel)
+            dst = _confined_path(staging_dst, rel)
+            if src is None or dst is None:
+                raise OSError(f"不正な配置です: {rel!r}")
+            _atomic_copy(src, dst)
+        record = InstalledRecord(
+            name=item.manifest.name,
+            version=item.manifest.version,
+            author=item.manifest.author,
+            description=item.manifest.description,
+            minAppVersion=item.manifest.minAppVersion,
+            templates=list(item.manifest.templates),
+            files=list(item.pack_rels),
+            installed_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+            zip_name=zip_name,
+            commands=list(item.manifest.commands),
+            entry=item.manifest.entry,
+            dependencies=list(installed_deps),
+            format=1,
+            kind=item.manifest.kind,
+            requires=list(item.manifest.requires),
+            pack_dir=f"Packs/{item.manifest.name}",
+        )
+        _atomic_write_json(staging_dst / INSTALLED_META_FILENAME, asdict(record))
+        if dst_dir.exists():
+            os.replace(dst_dir, old_tmp)
+            moved_old = True
+        os.replace(staging_dst, dst_dir)
+        if moved_old and old_tmp.exists():
+            shutil.rmtree(old_tmp, ignore_errors=True)
+    except OSError:
+        if staging_dst.exists():
+            shutil.rmtree(staging_dst, ignore_errors=True)
+        if moved_old and old_tmp.exists() and not dst_dir.exists():
+            try:
+                os.replace(old_tmp, dst_dir)
+            except OSError:
+                pass
+        raise
+    return dst_dir, backup_dir, backup_rel
+
+
+def _rollback_applied_packs(applied: list[tuple[str, Path, Path | None]]) -> None:
+    """適用済みパックを逆順に削除／バックアップ復元する。"""
+    for _name, dst_dir, backup_dir in reversed(applied):
+        if dst_dir.exists():
+            shutil.rmtree(dst_dir, ignore_errors=True)
+        if backup_dir is not None and backup_dir.is_dir():
+            try:
+                shutil.copytree(backup_dir, dst_dir, symlinks=True)
+            except OSError:
+                pass
+
+
+def _install_bundle_staged(
+    app: Path,
+    pack_dirs: list[Path],
+    zip_path: str | Path,
+    *,
+    allow_overwrite: bool,
+    allow_install_deps: bool,
+    app_version: str,
+) -> InstallResult:
+    """まとめ zip（複数パック）を全件事前検証＋依存順＋All-or-Nothing で導入する。"""
+    raw_items, all_warnings, err_res = _validate_bundle_items(pack_dirs, app_version)
+    if err_res is not None or raw_items is None:
+        return err_res or InstallResult(status="failed", message="配布物が不正です")
+
+    ordered, cycle_err = _topological_sort_packs(raw_items)
+    if cycle_err is not None or ordered is None:
+        return InstallResult(
+            status="failed", message=cycle_err or "依存関係を解決できませんでした"
+        )
+
+    plan_err = _plan_bundle_actions(app, ordered)
+    if plan_err is not None:
+        return plan_err
+
+    active = [item for item in ordered if item.action != "skip"]
+    skipped = [item.manifest.name for item in ordered if item.action == "skip"]
+    if not active:
+        return InstallResult(
+            status="installed",
+            manifest=ordered[-1].manifest,
+            skipped_packs=skipped,
+            warnings=all_warnings,
+            message=(
+                f"すべて導入済み（同版または新版）のためスキップしました: "
+                f"{', '.join(skipped)}"
+            ),
+        )
+
+    combined_missing: list[str] = []
+    for item in active:
+        for pkg in item.missing_pip:
+            if pkg not in combined_missing:
+                combined_missing.append(pkg)
+    if combined_missing and not allow_install_deps:
+        return InstallResult(
+            status="confirm-install-deps",
+            manifest=active[-1].manifest,
+            warnings=all_warnings,
+            missing=combined_missing,
+            message=(
+                "追加の依存が必要です"
+                f"（{', '.join(combined_missing)}）。導入してよいですか。"
+            ),
+        )
+
+    upgrades = [item for item in active if item.action == "upgrade"]
+    if upgrades and not allow_overwrite:
+        detail = ", ".join(
+            f"{it.manifest.name} ({it.current_version}→{it.manifest.version})"
+            for it in upgrades
+        )
+        return InstallResult(
+            status="confirm-overwrite",
+            manifest=upgrades[-1].manifest,
+            warnings=all_warnings,
+            missing=combined_missing,
+            current_version=upgrades[-1].current_version,
+            message=f"以下のパックを更新します。上書きしてよいですか: {detail}",
+        )
+
+    deps_result: InstallResult | None = None
+    if combined_missing and allow_install_deps:
+        deps_result = install_dependencies(combined_missing, allow_install_deps=True)
+        if deps_result.status != "installed":
+            return InstallResult(
+                status="failed",
+                manifest=active[-1].manifest,
+                warnings=all_warnings,
+                missing=combined_missing,
+                deps_stdout=deps_result.deps_stdout,
+                deps_stderr=deps_result.deps_stderr,
+                message=f"依存を導入できません: {deps_result.message}",
+            )
+
+    installed_deps = list(deps_result.installed_deps) if deps_result is not None else []
+    applied: list[tuple[str, Path, Path | None]] = []
+    all_files: list[str] = []
+    installed_names: list[str] = []
+    last_backup_rel: str | None = None
+
+    try:
+        for item in active:
+            dst_dir, backup_dir, backup_rel = _apply_staged_pack_item(
+                app, item, Path(zip_path).name, installed_deps
+            )
+            if backup_rel is not None:
+                last_backup_rel = backup_rel
+            applied.append((item.manifest.name, dst_dir, backup_dir))
+            all_files.extend(item.pack_rels)
+            installed_names.append(item.manifest.name)
+    except OSError as e:
+        _rollback_applied_packs(applied)
+        logger.warning(f"まとめ導入に失敗し全件書き戻しました: {e}")
+        return InstallResult(
+            status="failed",
+            message=f"まとめ導入に失敗しました（全件元に戻しました）: {e}",
+        )
+
+    msg = f"まとめて導入しました: {', '.join(installed_names)}"
+    if skipped:
+        msg += f"（スキップ: {', '.join(skipped)}）"
+    logger.info(msg)
+    return InstallResult(
+        status="installed",
+        manifest=active[-1].manifest,
+        files=all_files,
+        warnings=all_warnings,
+        missing=combined_missing,
+        backup_rel=last_backup_rel,
+        installed_deps=installed_deps,
+        deps_stdout=deps_result.deps_stdout if deps_result is not None else "",
+        deps_stderr=deps_result.deps_stderr if deps_result is not None else "",
+        installed_packs=installed_names,
+        skipped_packs=skipped,
+        message=msg,
+    )
+
+
 def install_zip(
     app_dir: str | Path,
     zip_path: str | Path,
@@ -446,7 +1156,7 @@ def install_zip(
     allow_install_deps: bool = False,
     app_version: str = APP_VERSION,
 ) -> InstallResult:
-    """配布zip（format: 1）を `Packs/<name>/` へ導入する。"""
+    """配布zip（format: 1 単体 / まとめ zip / GitHub zipball）を `Packs/<name>/` へ導入する。"""
     app = Path(app_dir)
     with tempfile.TemporaryDirectory(prefix="pokecon_pack_") as tmp:
         staged = Path(tmp) / "staged"
@@ -462,210 +1172,42 @@ def install_zip(
             ValueError,
         ) as e:
             return InstallResult(status="failed", message=f"zip を開けません: {e}")
-        report = pack_zip.validate_staged(staged)
-        if not report.ok or report.manifest is None:
-            return InstallResult(
-                status="failed",
-                message="配布物が不正です:\n- " + "\n- ".join(report.errors),
+        pack_dirs = pack_zip.discover_staged_packs(staged)
+        if not pack_dirs:
+            return _install_single_staged(
+                app,
+                staged,
+                zip_path,
+                allow_overwrite=allow_overwrite,
+                allow_install_deps=allow_install_deps,
+                app_version=app_version,
             )
-        manifest = report.manifest
-        if not _is_safe_pack_name(manifest.name):
-            return InstallResult(
-                status="failed",
-                manifest=manifest,
-                message=f"不正なパック名です: {manifest.name!r}",
+        if len(pack_dirs) == 1:
+            return _install_single_staged(
+                app,
+                pack_dirs[0],
+                zip_path,
+                allow_overwrite=allow_overwrite,
+                allow_install_deps=allow_install_deps,
+                app_version=app_version,
             )
-        if not _is_app_compatible(manifest.minAppVersion, app_version):
-            return InstallResult(
-                status="failed",
-                manifest=manifest,
-                message=(
-                    f"この配布はアプリ版 {manifest.minAppVersion} 以上が必要です"
-                    f"（現在 {app_version}）。アプリを更新してください。"
-                ),
-            )
-        unsatisfied = _check_pack_requires(app, manifest)
-        if unsatisfied:
-            return InstallResult(
-                status="failed",
-                manifest=manifest,
-                message=(
-                    f"{manifest.name} の依存パックが不足しています: "
-                    + ", ".join(unsatisfied)
-                ),
-            )
-        missing = _collect_missing_deps(staged, manifest)
-        if missing and not allow_install_deps:
-            return InstallResult(
-                status="confirm-install-deps",
-                manifest=manifest,
-                warnings=list(report.warnings),
-                missing=list(missing),
-                message=(
-                    f"{manifest.name} は追加の依存が必要です"
-                    f"（{', '.join(missing)}）。導入してよいですか。"
-                ),
-            )
-
-        dst_dir = _packs_dir(app) / manifest.name
-        old = read_record(app, manifest.name)
-        if old is not None and not allow_overwrite:
-            if old.version == manifest.version:
-                return InstallResult(
-                    status="failed",
-                    manifest=manifest,
-                    message=f"すでに同じ版（{old.version}）が導入済みです: {manifest.name}",
-                )
-            return InstallResult(
-                status="confirm-overwrite",
-                manifest=manifest,
-                warnings=list(report.warnings),
-                missing=list(missing),
-                current_version=old.version,
-                message=(
-                    f"{manifest.name} は版 {old.version} が導入済みです。"
-                    f"版 {manifest.version} に更新します。上書きしてよいですか。"
-                ),
-            )
-        if old is None and dst_dir.exists():
-            return InstallResult(
-                status="failed",
-                manifest=manifest,
-                message=(
-                    f"既存のフォルダと衝突します: Packs/{manifest.name}"
-                    "（手動で退避してから導入してください）"
-                ),
-            )
-
-        deps_result: InstallResult | None = None
-        if missing and allow_install_deps:
-            deps_result = install_dependencies(list(missing), allow_install_deps=True)
-            if deps_result.status != "installed":
-                return InstallResult(
-                    status="failed",
-                    manifest=manifest,
-                    warnings=list(report.warnings),
-                    missing=list(missing),
-                    installed_deps=[],
-                    deps_stdout=deps_result.deps_stdout,
-                    deps_stderr=deps_result.deps_stderr,
-                    message=(
-                        f"{manifest.name} の依存を導入できません: {deps_result.message}"
-                    ),
-                )
-
-        src_rels = _collect_src_rels(staged, manifest)
-        # テスト・モック経由の validate_staged バイパス時も外向き相対パスを拒否する
-        unsafe_rels = [r for r in src_rels if not _is_safe_rel(r)]
-        if manifest.entry and not _is_safe_rel(manifest.entry):
-            unsafe_rels.append(manifest.entry)
-        if unsafe_rels:
-            return InstallResult(
-                status="failed",
-                manifest=manifest,
-                message=f"不正な相対パスが含まれています: {', '.join(unsafe_rels)}",
-            )
-        pack_rels = [f"Packs/{manifest.name}/{r}" for r in src_rels]
-
-        stamp = (
-            time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1_000_000_000:09d}"
-        )
-        backup_dir = _packs_dir(app) / BACKUP_DIRNAME / f"{manifest.name}_{stamp}"
-        backed = False
-        if dst_dir.is_dir():
-            try:
-                backup_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(dst_dir, backup_dir, symlinks=True)
-                backed = True
-            except OSError as e:
-                logger.warning(f"導入前の退避に失敗: {e}")
-                return InstallResult(status="failed", message=f"導入できません: {e}")
-
-        staging_dst = (
-            _packs_dir(app)
-            / f".staging_{manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
-        )
-        old_tmp = (
-            _packs_dir(app)
-            / f".old_{manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
-        )
-        moved_old = False
-        try:
-            staging_dst.mkdir(parents=True, exist_ok=True)
-            for rel in src_rels:
-                src = _confined_path(staged, rel)
-                dst = _confined_path(staging_dst, rel)
-                if src is None or dst is None:
-                    raise OSError(f"不正な配置です: {rel!r}")
-                _atomic_copy(src, dst)
-            record = InstalledRecord(
-                name=manifest.name,
-                version=manifest.version,
-                author=manifest.author,
-                description=manifest.description,
-                minAppVersion=manifest.minAppVersion,
-                templates=list(manifest.templates),
-                files=pack_rels,
-                installed_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-                zip_name=Path(zip_path).name,
-                commands=list(manifest.commands),
-                entry=manifest.entry,
-                dependencies=(
-                    list(deps_result.installed_deps) if deps_result is not None else []
-                ),
-                format=1,
-                kind=manifest.kind,
-                requires=list(manifest.requires),
-                pack_dir=f"Packs/{manifest.name}",
-            )
-            _atomic_write_json(staging_dst / INSTALLED_META_FILENAME, asdict(record))
-            if dst_dir.exists():
-                os.replace(dst_dir, old_tmp)
-                moved_old = True
-            os.replace(staging_dst, dst_dir)
-            if moved_old and old_tmp.exists():
-                shutil.rmtree(old_tmp, ignore_errors=True)
-        except OSError as e:
-            if staging_dst.exists():
-                shutil.rmtree(staging_dst, ignore_errors=True)
-            if moved_old and old_tmp.exists() and not dst_dir.exists():
-                try:
-                    os.replace(old_tmp, dst_dir)
-                except OSError:
-                    pass
-            elif backed and not dst_dir.exists() and backup_dir.is_dir():
-                try:
-                    shutil.copytree(backup_dir, dst_dir, symlinks=True)
-                except OSError:
-                    pass
-            logger.warning(f"導入に失敗し書き戻しました: {e}")
-            return InstallResult(
-                status="failed", message=f"導入に失敗しました（書き戻しました）: {e}"
-            )
-
-        logger.info(f"導入: {manifest.name} 版{manifest.version}（{len(pack_rels)}件）")
-        return InstallResult(
-            status="installed",
-            manifest=manifest,
-            files=pack_rels,
-            warnings=list(report.warnings),
-            missing=list(missing),
-            backup_rel=backup_dir.relative_to(app).as_posix() if backed else None,
-            installed_deps=(
-                list(deps_result.installed_deps) if deps_result is not None else []
-            ),
-            deps_stdout=deps_result.deps_stdout if deps_result is not None else "",
-            deps_stderr=deps_result.deps_stderr if deps_result is not None else "",
-            message=(
-                f"導入しました: {manifest.name} 版{manifest.version}"
-                f"（{len(pack_rels)}件）"
-                + ("。上書き前の写しを残しました" if backed else "")
-            ),
+        return _install_bundle_staged(
+            app,
+            pack_dirs,
+            zip_path,
+            allow_overwrite=allow_overwrite,
+            allow_install_deps=allow_install_deps,
+            app_version=app_version,
         )
 
 
-def uninstall_package(app_dir: str | Path, name: str) -> UninstallResult:
-    """`Packs/<name>/` を丸ごと安全に削除する。"""
+def uninstall_package(
+    app_dir: str | Path,
+    name: str,
+    *,
+    allow_break_dependents: bool = False,
+) -> UninstallResult:
+    """`Packs/<name>/` を丸ごと安全に削除する。被依存時は既定で確認停止する。"""
     app = Path(app_dir)
     if not _is_safe_pack_name(name) or name == DRAFT_PACK_NAME:
         return UninstallResult(status="failed", message=f"不正な名前です: {name}")
@@ -683,6 +1225,17 @@ def uninstall_package(app_dir: str | Path, name: str) -> UninstallResult:
         resolved.relative_to(packs_root.resolve())
     except (OSError, ValueError):
         return UninstallResult(status="failed", message=f"不正な配置です: {name}")
+
+    dependents = find_dependents(app, name)
+    if dependents and not allow_break_dependents:
+        return UninstallResult(
+            status="confirm-dependents",
+            dependents=dependents,
+            message=(
+                f"{name} を削除すると以下のパックが使えなくなります: "
+                + ", ".join(dependents)
+            ),
+        )
 
     removed = sorted(
         f"Packs/{name}/{fp.relative_to(pdir).as_posix()}"
@@ -703,4 +1256,5 @@ def uninstall_package(app_dir: str | Path, name: str) -> UninstallResult:
         status="removed",
         message=f"削除しました: {name}（{len(removed)}件）",
         removed=removed,
+        dependents=dependents,
     )

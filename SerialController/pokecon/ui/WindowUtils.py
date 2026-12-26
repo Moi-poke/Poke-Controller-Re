@@ -315,6 +315,44 @@ def openDirectory(directory: str, os_name: str) -> None:
             logger.warning(f"フォルダを開けませんでした: {norm_dir} ({exc})")
 
 
+def openFile(file_path: str, os_name: str) -> None:
+    """OS の既定アプリでファイルを開く（存在しなければ警告のみ）。"""
+    norm_file = os.path.normpath(file_path)
+    logger.debug(f"Open file: '{norm_file}'")
+    if not os.path.isfile(norm_file):
+        logger.warning(f"File not found: '{norm_file}'")
+        return
+    if os_name == "Windows":
+        if is_windows_low_integrity():
+            msg = (
+                "Windows の整合性レベルが Low のためファイルを開けません。"
+                f"パス: {norm_file}（フォルダの整合性レベル設定を確認してください）"
+            )
+            logger.warning(msg)
+            print(msg)
+            return
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            try:
+                startfile(norm_file)
+                return
+            except OSError as exc:
+                msg = f"ファイルを開けませんでした: {norm_file} ({exc})"
+                logger.warning(msg)
+                print(msg)
+                return
+    elif os_name == "Darwin":
+        try:
+            subprocess.run(["open", norm_file])
+        except OSError as exc:
+            logger.warning(f"ファイルを開けませんでした: {norm_file} ({exc})")
+    else:
+        try:
+            subprocess.run(["xdg-open", norm_file])
+        except OSError as exc:
+            logger.warning(f"ファイルを開けませんでした: {norm_file} ({exc})")
+
+
 class MyScrolledText(ScrolledText):
     """flush を持つ ScrolledText（標準出力のリダイレクト先用）。"""
 

@@ -129,8 +129,7 @@ class PokeController_Menubar(tk.Menu):
         )
         m.add_command(label="コマンドフォルダを開く", command=act.open_command_dir)
         m.add_separator()
-        m.add_command(label="スクリプトの導入...", command=self.OpenScriptInstall)
-        m.add_command(label="スクリプトの削除...", command=self.OpenScriptUninstall)
+        m.add_command(label="パックの管理...", command=self.OpenPackManager)
         m.add_command(label="Blocklyエディタ...", command=self.OpenBlocklyEditor)
 
         m = self.menu_view
@@ -481,6 +480,17 @@ class PokeController_Menubar(tk.Menu):
     def closingGeminiDecision(self) -> None:
         logger.debug("Close GeminiDecisionDialog")
         self.gemini_decision_dialog = None
+
+    def OpenPackManager(self) -> None:
+        """パックの管理画面を開く。実手順は ui.script_pack_dialogs。"""
+        from pokecon.ui import script_pack_dialogs
+
+        script_pack_dialogs.open_pack_manager(
+            self.root,
+            WindowUtils.APP_DIR,
+            is_busy=lambda: self.app.runner.is_busy(),
+            reload_commands=self.actions.reload_commands,
+        )
 
     def OpenScriptInstall(self) -> None:
         """配布zipを選んで導入する。実手順は ui.script_pack_dialogs。"""

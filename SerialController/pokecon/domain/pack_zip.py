@@ -268,13 +268,8 @@ def validate_staged(staged_dir: str | Path) -> StagedReport:
     return StagedReport(manifest=manifest, errors=errors, warnings=warnings)
 
 
-def create_pack(src_dir: str | Path, out_zip: str | Path) -> list[str]:
-    """配置済み `Packs/<name>/` フォルダから配布zipを作り、収録名の一覧を返す。"""
-    report = validate_staged(src_dir)
-    if not report.ok or report.manifest is None:
-        raise PackError("梱包できません:\n- " + "\n- ".join(report.errors))
-    manifest = report.manifest
-    base = Path(src_dir)
+def _pack_archive_targets(base: Path, manifest: PackManifest) -> list[PurePosixPath]:
+    """検証済みパックの収録対象相対パス一覧を組み立てる。"""
     targets: list[PurePosixPath] = []
     for rel in manifest.commands:
         cmd_rel = PurePosixPath("commands") / PurePosixPath(rel)
@@ -288,6 +283,53 @@ def create_pack(src_dir: str | Path, out_zip: str | Path) -> list[str]:
             targets.append(PurePosixPath(opt_rel))
     targets.extend(PurePosixPath(r) for r in manifest.watch)
     targets.extend(PurePosixPath(r) for r in manifest.lib)
+    return targets
+
+
+def _discover_packs_at(base: Path) -> list[Path]:
+    """単一階層内で単体または複数パックを検出する。"""
+    if (base / ZIP_MANIFEST).is_file():
+        return [base]
+    packs: list[Path] = []
+    for child in sorted(base.iterdir()):
+        if not child.is_dir() or child.is_symlink() or child.name.startswith("."):
+            continue
+        if (child / ZIP_MANIFEST).is_file():
+            packs.append(child)
+    return packs
+
+
+def discover_staged_packs(staged_dir: str | Path) -> list[Path]:
+    """展開済みフォルダからパックディレクトリを検出する。
+
+    対応形式:
+      - 単体 zip: 直下に `pokecon.json`
+      - まとめ zip: 直下に `<pack>/pokecon.json` を複数配置
+      - GitHub zipball: 直下にファイルが無く非隠しディレクトリが 1 つだけの場合、
+        その 1 段下を剥がして上記 2 形式を同様に判定する。
+    """
+    base = Path(staged_dir)
+    if not base.is_dir():
+        return []
+    found = _discover_packs_at(base)
+    if found:
+        return found
+    entries = [p for p in base.iterdir() if not p.name.startswith(".")]
+    dirs = [p for p in entries if p.is_dir() and not p.is_symlink()]
+    files = [p for p in entries if p.is_file()]
+    if not files and len(dirs) == 1:
+        return _discover_packs_at(dirs[0])
+    return []
+
+
+def create_pack(src_dir: str | Path, out_zip: str | Path) -> list[str]:
+    """配置済み `Packs/<name>/` フォルダから配布zipを作り、収録名の一覧を返す。"""
+    report = validate_staged(src_dir)
+    if not report.ok or report.manifest is None:
+        raise PackError("梱包できません:\n- " + "\n- ".join(report.errors))
+    manifest = report.manifest
+    base = Path(src_dir)
+    targets = _pack_archive_targets(base, manifest)
     seen: set[str] = {ZIP_MANIFEST}
     names: list[str] = [ZIP_MANIFEST]
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -299,4 +341,44 @@ def create_pack(src_dir: str | Path, out_zip: str | Path) -> list[str]:
             seen.add(arc)
             zf.write(base / arc, arc)
             names.append(arc)
+    return names
+
+
+def create_bundle_pack(
+    src_dirs: Sequence[str | Path], out_zip: str | Path
+) -> list[str]:
+    """複数の `Packs/<name>/` を `<name>/pokecon.json` 構造のまとめ zip に梱包する。"""
+    if not src_dirs:
+        raise PackError("梱包するパックがありません")
+    validated: list[tuple[Path, PackManifest, list[PurePosixPath]]] = []
+    seen_names: set[str] = set()
+    for raw_dir in src_dirs:
+        base = Path(raw_dir)
+        report = validate_staged(base)
+        if not report.ok or report.manifest is None:
+            raise PackError(
+                f"梱包できません（{base.name}）:\n- " + "\n- ".join(report.errors)
+            )
+        manifest = report.manifest
+        if manifest.name in seen_names:
+            raise PackError(f"パック名が重複しています: {manifest.name}")
+        seen_names.add(manifest.name)
+        validated.append((base, manifest, _pack_archive_targets(base, manifest)))
+
+    names: list[str] = []
+    with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        for base, manifest, targets in validated:
+            prefix = manifest.name
+            manifest_arc = f"{prefix}/{ZIP_MANIFEST}"
+            zf.write(base / ZIP_MANIFEST, manifest_arc)
+            names.append(manifest_arc)
+            seen_arcs: set[str] = {manifest_arc}
+            for target in targets:
+                rel_arc = target.as_posix()
+                arc = f"{prefix}/{rel_arc}"
+                if arc in seen_arcs:
+                    continue
+                seen_arcs.add(arc)
+                zf.write(base / rel_arc, arc)
+                names.append(arc)
     return names
