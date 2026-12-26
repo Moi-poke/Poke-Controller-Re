@@ -17,6 +17,7 @@ import argparse
 import base64
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -507,12 +508,39 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rep_play_p = sub.add_parser(
         "replay",
-        help="静止画シーケンスを Switch なしで検証する（モード A: 認識/M7、モード B: --command 指定）",
+        help="静止画連番または動画ファイル（.mp4 等）を Switch なしで検証する（モード A: 認識/M7、モード B: --command 指定）",
     )
-    rep_play_p.add_argument("frames_dir", help="連番 PNG/JPG が入ったディレクトリ")
+    rep_play_p.add_argument(
+        "frames_dir",
+        help="連番 PNG/JPG が入ったディレクトリ、または動画ファイル（.mp4 等）のパス",
+    )
     rep_play_p.add_argument("--pack", default=None, help="優先参照パック名")
     rep_play_p.add_argument(
         "--app-dir", default=None, help="アプリディレクトリ（既定: SerialController/）"
+    )
+    rep_play_p.add_argument(
+        "--fps",
+        type=float,
+        default=2.0,
+        help="動画ファイル入力時のサンプリング FPS（既定: 2.0）",
+    )
+    rep_play_p.add_argument(
+        "--start",
+        type=float,
+        default=0.0,
+        help="動画ファイル入力時の開始秒（既定: 0.0）",
+    )
+    rep_play_p.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        help="動画ファイル入力時の抽出秒数（省略時は末尾まで）",
+    )
+    rep_play_p.add_argument(
+        "--max-frames",
+        type=int,
+        default=300,
+        help="読み込む最大フレーム数（既定: 300）",
     )
     rep_play_p.add_argument(
         "--command",
@@ -521,6 +549,47 @@ def _build_parser() -> argparse.ArgumentParser:
         help="モード B: リプレイするモジュール:クラス（例: Commands.PythonCommands.MyCmd:MyCmd）",
     )
     rep_play_p.add_argument("--json", action="store_true", help="JSON で出力")
+
+    rec_frames_p = sub.add_parser(
+        "record-frames",
+        parents=[common],
+        help="実行中アプリの実カメラ画面を連番画像で保存する（そのまま replay へ渡せる）",
+    )
+    rec_frames_p.add_argument(
+        "--out",
+        default=None,
+        help="保存先ディレクトリ（省略時: SerialController/Captures/replay_<日時>）",
+    )
+    rec_frames_p.add_argument(
+        "--duration",
+        type=float,
+        default=5.0,
+        help="録画秒数（0.1〜300.0、既定: 5.0）",
+    )
+    rec_frames_p.add_argument(
+        "--fps",
+        type=float,
+        default=2.0,
+        help="取得 FPS（0.1〜10.0、既定: 2.0）",
+    )
+    rec_frames_p.add_argument(
+        "--max-frames",
+        type=int,
+        default=120,
+        help="最大フレーム数（1〜600、既定: 120）",
+    )
+    rec_frames_p.add_argument(
+        "--fmt",
+        choices=["png", "jpeg"],
+        default="png",
+        help="保存形式（既定: png）",
+    )
+    rec_frames_p.add_argument(
+        "--max-width",
+        type=int,
+        default=None,
+        help="リサイズ上限幅（px、省略時は原寸）",
+    )
 
     ctrl_p = sub.add_parser(
         "control",
@@ -958,6 +1027,35 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
                 except json.JSONDecodeError:
                     pass
         return frame_info
+    if args.command == "record-frames":
+        from pokecon.runtime.replay import record_frames_from_getter
+
+        app_dir = _app_dir(args)
+        out_dir = (
+            Path(args.out)
+            if args.out
+            else app_dir
+            / "Captures"
+            / f"replay_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        )
+
+        def _fetch_frame() -> bytes:
+            raw, _hdrs = client.frame(
+                fmt=args.fmt,
+                max_width=args.max_width,
+            )
+            return raw
+
+        rec_res = record_frames_from_getter(
+            _fetch_frame,
+            out_dir,
+            duration_s=float(args.duration),
+            fps=float(args.fps),
+            max_frames=int(args.max_frames),
+            fmt=str(args.fmt),
+        )
+        rec_res["profile"] = rec_profile
+        return rec_res
     if args.command == "vision":
         if args.vision_kind == "template":
             payload: dict[str, Any] = {
@@ -1176,12 +1274,20 @@ def main(argv: list[str] | None = None) -> int:
 
         from pokecon.runtime.replay import (
             evaluate_replay_frames,
-            load_frame_files,
+            load_replay_source,
             replay_command,
         )
 
         try:
-            loaded = load_frame_files(args.frames_dir)
+            loaded = load_replay_source(
+                args.frames_dir,
+                fps=float(args.fps),
+                start_s=float(args.start),
+                duration_s=args.duration,
+                max_frames=int(args.max_frames)
+                if args.max_frames is not None
+                else None,
+            )
             mod_cls = getattr(args, "target_command", None)
             if mod_cls:
                 if ":" not in str(mod_cls):

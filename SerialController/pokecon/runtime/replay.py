@@ -10,9 +10,10 @@
 
 from __future__ import annotations
 
+import math
 import statistics
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,14 @@ from pokecon.runtime.scene_evaluator import (
 from pokecon.runtime.watch_runner import WatchCoordinator, load_watch_rules
 
 _IMAGE_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp"})
+_VIDEO_EXTS: frozenset[str] = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm"})
 
 
-def load_frame_files(frames_dir: str | Path) -> list[tuple[str, np.ndarray]]:
+def load_frame_files(
+    frames_dir: str | Path,
+    *,
+    max_frames: int | None = None,
+) -> list[tuple[str, np.ndarray]]:
     """ディレクトリ内の画像をファイル名順で読み込む。"""
     base = Path(frames_dir)
     if not base.is_dir():
@@ -42,6 +48,10 @@ def load_frame_files(frames_dir: str | Path) -> list[tuple[str, np.ndarray]]:
     paths = sorted(
         p for p in base.iterdir() if p.is_file() and p.suffix.lower() in _IMAGE_EXTS
     )
+    if max_frames is not None:
+        if max_frames < 1:
+            raise ValueError("max_frames は 1 以上を指定してください")
+        paths = paths[:max_frames]
     loaded: list[tuple[str, np.ndarray]] = []
     for p in paths:
         raw = np.fromfile(str(p), dtype=np.uint8)
@@ -49,6 +59,177 @@ def load_frame_files(frames_dir: str | Path) -> list[tuple[str, np.ndarray]]:
         if img is not None and img.size > 0:
             loaded.append((p.name, img))
     return loaded
+
+
+def load_video_frames(
+    video_path: str | Path,
+    *,
+    fps: float = 2.0,
+    start_s: float = 0.0,
+    duration_s: float | None = None,
+    max_frames: int = 300,
+) -> list[tuple[str, np.ndarray]]:
+    """動画ファイル（.mp4 等）から指定 FPS で静止画フレームをサンプリング抽出する。"""
+    path = Path(video_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"動画ファイルが見つかりません: {path}")
+    if fps <= 0:
+        raise ValueError("fps は 0 より大きい値を指定してください")
+    if start_s < 0:
+        raise ValueError("start_s は 0 以上を指定してください")
+    if duration_s is not None and duration_s <= 0:
+        raise ValueError("duration_s は 0 より大きい値を指定してください")
+    if max_frames < 1:
+        raise ValueError("max_frames は 1 以上を指定してください")
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        cap.release()
+        raise ValueError(f"動画ファイルを開けませんでした: {path}")
+
+    loaded: list[tuple[str, np.ndarray]] = []
+    try:
+        raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        src_fps = raw_fps if (math.isfinite(raw_fps) and raw_fps > 0.0) else 30.0
+        interval_s = 1.0 / float(fps)
+        end_s = (start_s + duration_s) if duration_s is not None else None
+        next_sample_s = float(start_s)
+        frame_idx = 0
+
+        if start_s > 0.0:
+            start_frame = int(math.floor(start_s * src_fps))
+            if start_frame > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, float(start_frame))
+                actual_pos = cap.get(cv2.CAP_PROP_POS_FRAMES)
+                if math.isfinite(actual_pos) and actual_pos >= 0:
+                    frame_idx = int(round(actual_pos))
+
+        while len(loaded) < max_frames:
+            ok, frame = cap.read()
+            if not ok or frame is None or frame.size == 0:
+                break
+            t_s = frame_idx / src_fps
+            frame_idx += 1
+            if end_s is not None and t_s > end_s + 1e-6:
+                break
+            if t_s + 1e-6 < next_sample_s:
+                continue
+            name = f"frame_{len(loaded) + 1:05d}_{t_s:06.2f}s.png"
+            loaded.append((name, frame))
+            while next_sample_s <= t_s + 1e-6:
+                next_sample_s += interval_s
+    finally:
+        cap.release()
+
+    if not loaded:
+        raise ValueError(f"動画からフレームを抽出できませんでした: {path}")
+    return loaded
+
+
+def load_replay_source(
+    source: str | Path,
+    *,
+    fps: float = 2.0,
+    start_s: float = 0.0,
+    duration_s: float | None = None,
+    max_frames: int | None = None,
+) -> list[tuple[str, np.ndarray]]:
+    """連番静止画ディレクトリ / 動画ファイル / 単一画像を自動判別して読み込む。"""
+    p = Path(source)
+    if p.is_dir():
+        return load_frame_files(p, max_frames=max_frames)
+    if p.is_file():
+        suffix = p.suffix.lower()
+        if suffix in _VIDEO_EXTS:
+            return load_video_frames(
+                p,
+                fps=fps,
+                start_s=start_s,
+                duration_s=duration_s,
+                max_frames=300 if max_frames is None else max_frames,
+            )
+        if suffix in _IMAGE_EXTS:
+            raw = np.fromfile(str(p), dtype=np.uint8)
+            img = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+            if img is None or img.size == 0:
+                raise ValueError(f"画像ファイルを読み込めませんでした: {p}")
+            return [(p.name, img)]
+        raise ValueError(
+            f"未対応のリプレイ入力形式です: {p.suffix or '(拡張子なし)'} "
+            f"(対応: ディレクトリ / {', '.join(sorted(_VIDEO_EXTS | _IMAGE_EXTS))})"
+        )
+    raise FileNotFoundError(f"リプレイ入力が見つかりません: {p}")
+
+
+def record_frames_from_getter(
+    frame_getter: Callable[[], bytes | np.ndarray],
+    out_dir: str | Path,
+    *,
+    duration_s: float = 5.0,
+    fps: float = 2.0,
+    max_frames: int = 120,
+    fmt: str = "png",
+    sleep_fn: Callable[[float], None] = time.sleep,
+    clock_fn: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """実カメラ等のフレーム取得関数から指定 FPS・秒数で連番画像を保存する。"""
+    if not (0.1 <= float(duration_s) <= 300.0):
+        raise ValueError("duration_s は 0.1〜300.0 秒の範囲で指定してください")
+    if not (0.1 <= float(fps) <= 10.0):
+        raise ValueError("fps は 0.1〜10.0 の範囲で指定してください")
+    if not (1 <= int(max_frames) <= 600):
+        raise ValueError("max_frames は 1〜600 の範囲で指定してください")
+    norm_fmt = str(fmt).strip().lower()
+    if norm_fmt not in ("png", "jpeg", "jpg"):
+        raise ValueError("fmt は png または jpeg を指定してください")
+    ext = "jpg" if norm_fmt in ("jpeg", "jpg") else "png"
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    interval_s = 1.0 / float(fps)
+    t0 = float(clock_fn())
+    saved: list[str] = []
+
+    while len(saved) < int(max_frames):
+        elapsed = max(0.0, float(clock_fn()) - t0)
+        if saved and elapsed >= float(duration_s):
+            break
+        raw = frame_getter()
+        filename = f"frame_{len(saved) + 1:05d}_{elapsed:06.2f}s.{ext}"
+        target = out_path / filename
+        if isinstance(raw, (bytes, bytearray)):
+            target.write_bytes(bytes(raw))
+        elif isinstance(raw, np.ndarray):
+            ok, buf = cv2.imencode(f".{ext}", raw)
+            if not ok:
+                raise RuntimeError(f"フレームのエンコードに失敗しました: {filename}")
+            target.write_bytes(buf.tobytes())
+        else:
+            raise TypeError(f"未対応のフレーム型です: {type(raw).__name__}")
+        saved.append(filename)
+
+        if len(saved) >= int(max_frames):
+            break
+        now = float(clock_fn())
+        if now - t0 >= float(duration_s):
+            break
+        next_t = t0 + len(saved) * interval_s
+        wait_s = min(next_t - now, (t0 + float(duration_s)) - now)
+        if wait_s > 0.0:
+            sleep_fn(wait_s)
+
+    total_elapsed = max(0.0, float(clock_fn()) - t0)
+    return {
+        "out_dir": str(out_path),
+        "frame_count": len(saved),
+        "elapsed_s": round(total_elapsed, 3),
+        "fps_requested": float(fps),
+        "duration_requested_s": float(duration_s),
+        "format": "jpeg" if ext == "jpg" else "png",
+        "files": saved[:20],
+        "files_truncated": len(saved) > 20,
+    }
 
 
 def _iter_template_conditions(cond: ConditionSpec) -> list[dict[str, Any]]:

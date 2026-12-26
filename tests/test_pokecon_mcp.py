@@ -235,9 +235,10 @@ def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5]
         assert resps[0]["result"]["serverInfo"]["name"] == "pokecon-ctl"
 
-        # 読み取り専用（Level 0）時は 14 ツールのみ公開
+        # 読み取り専用（Level 0）時は 16 ツールのみ公開
         tool_names = [t["name"] for t in resps[1]["result"]["tools"]]
-        assert len(tool_names) == 15
+        assert len(tool_names) == 16
+        assert "pokecon_record_frames" in tool_names
         assert "pokecon_frame" in tool_names
         assert "pokecon_request_status" in tool_names
         assert "pokecon_wait" in tool_names
@@ -368,9 +369,9 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         )
         assert [r["id"] for r in resps] == [1, 2, 3, 4, 5, 6]
 
-        # --enable-direct-input 単体指定時は累積階層で 28 ツール公開（Level 1 も自動包含、gemini はオプトイン）
+        # --enable-direct-input 単体指定時は累積階層で 32 ツール公開（Level 1 も自動包含、gemini はオプトイン）
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 31
+        assert len(tool_names) == 32
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
         assert "pokecon_hold" in tool_names
@@ -407,7 +408,7 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         )
         lvl1_names = [t["name"] for t in lvl1_resps[0]["result"]["tools"]]
         assert "pokecon_vision_gemini" in lvl1_names
-        assert len(lvl1_names) == 28  # Level 0(15) + Level 1(12) + gemini(1)
+        assert len(lvl1_names) == 29  # Level 0(16) + Level 1(12) + gemini(1)
         assert lvl1_resps[1]["result"]["isError"] is True
         assert (
             json.loads(lvl1_resps[1]["result"]["content"][0]["text"])["code"]
@@ -772,5 +773,62 @@ def test_pokecon_mcp_describe_template_add_and_region_add(tmp_path: Path) -> Non
         d_res = json.loads(resps[2]["result"]["content"][0]["text"])
         assert d_res["scene"] == "unknown"
         assert "_draft" in d_res["packs_checked"]
+    finally:
+        server.stop()
+
+
+def test_pokecon_mcp_record_frames_and_replay_roundtrip(tmp_path: Path) -> None:
+    app_dir = tmp_path / "app"
+    provider = _McpReadProvider(app_dir)
+    writer = _McpWriteProvider()
+    server = ControlServer(
+        provider, base_dir=app_dir, profile="mcp_rec", write_provider=writer
+    )
+    server.start()
+    try:
+        out_dir = tmp_path / "recorded"
+        resps1 = _run_mcp_session(
+            app_dir,
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_record_frames",
+                        "arguments": {
+                            "out_dir": str(out_dir),
+                            "duration_s": 0.3,
+                            "fps": 10.0,
+                            "max_frames": 2,
+                        },
+                    },
+                },
+            ],
+            enable_write=False,
+        )
+        assert resps1[0]["result"]["isError"] is False
+        rec_res = json.loads(resps1[0]["result"]["content"][0]["text"])
+        assert rec_res["frame_count"] == 2
+        assert Path(rec_res["out_dir"]).is_dir()
+
+        resps2 = _run_mcp_session(
+            app_dir,
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "pokecon_replay",
+                        "arguments": {"frames_dir": str(out_dir), "max_frames": 2},
+                    },
+                },
+            ],
+            enable_write=False,
+        )
+        assert resps2[0]["result"]["isError"] is False, resps2[0]
+        rep_res = json.loads(resps2[0]["result"]["content"][0]["text"])
+        assert rep_res["frames_total"] == 2
     finally:
         server.stop()

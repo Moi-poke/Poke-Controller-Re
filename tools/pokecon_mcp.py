@@ -23,6 +23,7 @@ import os
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -385,20 +386,79 @@ def _read_tools() -> list[dict[str, Any]]:
         },
         {
             "name": "pokecon_replay",
-            "description": "[read] 静止画ディレクトリに対して scenes / regions / watch / M7 スコア分布を Switch なしで検証する。",
+            "description": "[read] 連番静止画ディレクトリまたは動画ファイル（.mp4 等）に対して scenes / regions / watch / M7 スコア分布を Switch なしで検証する。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "frames_dir": {
                         "type": "string",
-                        "description": "連番 PNG/JPG が入ったディレクトリパス",
+                        "description": "連番 PNG/JPG が入ったディレクトリパス、または動画ファイル（.mp4 等）のパス",
                     },
                     "pack": {
                         "type": "string",
                         "description": "優先参照パック名（省略時は _draft）",
                     },
+                    "fps": {
+                        "type": "number",
+                        "default": 2.0,
+                        "description": "動画ファイル入力時のサンプリング FPS（既定 2.0）",
+                    },
+                    "start_s": {
+                        "type": "number",
+                        "default": 0.0,
+                        "description": "動画ファイル入力時の開始秒（既定 0.0）",
+                    },
+                    "duration_s": {
+                        "type": "number",
+                        "description": "動画ファイル入力時の抽出秒数（省略時は末尾まで）",
+                    },
+                    "max_frames": {
+                        "type": "integer",
+                        "default": 300,
+                        "description": "読み込む最大フレーム数（既定 300）",
+                    },
                 },
                 "required": ["frames_dir"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_record_frames",
+            "description": "[read] 実行中アプリの実カメラ画面を指定秒数・FPS で連番画像に保存する（そのまま pokecon_replay へ渡せる）。Switch 操作は行わない。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "out_dir": {
+                        "type": "string",
+                        "description": "保存先ディレクトリ（省略時は SerialController/Captures/replay_<日時>）",
+                    },
+                    "duration_s": {
+                        "type": "number",
+                        "default": 5.0,
+                        "description": "録画秒数（0.1〜60.0、既定 5.0）",
+                    },
+                    "fps": {
+                        "type": "number",
+                        "default": 2.0,
+                        "description": "取得 FPS（0.1〜10.0、既定 2.0）",
+                    },
+                    "max_frames": {
+                        "type": "integer",
+                        "default": 120,
+                        "description": "最大フレーム数（1〜300、既定 120）",
+                    },
+                    "fmt": {
+                        "type": "string",
+                        "enum": ["png", "jpeg"],
+                        "default": "png",
+                        "description": "保存形式（既定 png）",
+                    },
+                    "max_width": {
+                        "type": "integer",
+                        "description": "リサイズ上限幅（px、省略時は原寸）",
+                    },
+                },
                 "additionalProperties": False,
             },
         },
@@ -1060,7 +1120,7 @@ class PokeConMcpServer:
         return None
 
     def _run_offline_replay(self, args: dict[str, Any]) -> dict[str, Any]:
-        from pokecon.runtime.replay import evaluate_replay_frames, load_frame_files
+        from pokecon.runtime.replay import evaluate_replay_frames, load_replay_source
 
         frames_dir = str(args.get("frames_dir", "") or "").strip()
         if not frames_dir:
@@ -1073,7 +1133,19 @@ class PokeConMcpServer:
                 "isError": True,
             }
         try:
-            loaded = load_frame_files(frames_dir)
+            fps_arg = float(args.get("fps", 2.0))
+            start_arg = float(args.get("start_s", 0.0))
+            duration_raw = args.get("duration_s")
+            duration_arg = float(duration_raw) if duration_raw is not None else None
+            max_frames_raw = args.get("max_frames", 300)
+            max_frames_arg = int(max_frames_raw) if max_frames_raw is not None else None
+            loaded = load_replay_source(
+                frames_dir,
+                fps=fps_arg,
+                start_s=start_arg,
+                duration_s=duration_arg,
+                max_frames=max_frames_arg,
+            )
             pack_arg = str(args["pack"]).strip() if args.get("pack") else None
             res_rep = evaluate_replay_frames(
                 loaded, app_dir=self._app_dir, pack=pack_arg
@@ -1114,6 +1186,7 @@ class PokeConMcpServer:
             "pokecon_queue_list",
             "pokecon_describe",
             "pokecon_frame",
+            "pokecon_record_frames",
             "pokecon_vision_template",
             "pokecon_vision_template_multi",
             "pokecon_vision_hsv",
@@ -1309,6 +1382,61 @@ class PokeConMcpServer:
                 regions=str(args["regions"]).strip() if args.get("regions") else None,
             )
             return {"content": [_text_block(data_desc)], "isError": False}
+        if name == "pokecon_record_frames":
+            from pokecon.runtime.replay import record_frames_from_getter
+
+            duration_s = float(args.get("duration_s", 5.0))
+            if not (0.1 <= duration_s <= 60.0):
+                return {
+                    "content": [
+                        _text_block(
+                            {
+                                "code": "invalid_request",
+                                "message": "duration_s は 0.1〜60.0 秒の範囲で指定してください",
+                            }
+                        )
+                    ],
+                    "isError": True,
+                }
+            max_frames = int(args.get("max_frames", 120))
+            if not (1 <= max_frames <= 300):
+                return {
+                    "content": [
+                        _text_block(
+                            {
+                                "code": "invalid_request",
+                                "message": "max_frames は 1〜300 の範囲で指定してください",
+                            }
+                        )
+                    ],
+                    "isError": True,
+                }
+            fps = float(args.get("fps", 2.0))
+            fmt = str(args.get("fmt", "png"))
+            max_width_raw = args.get("max_width")
+            max_width = int(max_width_raw) if max_width_raw is not None else None
+            out_raw = str(args.get("out_dir", "") or "").strip()
+            out_dir = (
+                Path(out_raw)
+                if out_raw
+                else self._app_dir
+                / "Captures"
+                / f"replay_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            )
+
+            def _fetch_frame() -> bytes:
+                raw, _hdrs = client.frame(fmt=fmt, max_width=max_width)
+                return raw
+
+            rec_res = record_frames_from_getter(
+                _fetch_frame,
+                out_dir,
+                duration_s=duration_s,
+                fps=fps,
+                max_frames=max_frames,
+                fmt=fmt,
+            )
+            return {"content": [_text_block(rec_res)], "isError": False}
         return None
 
     def _invoke_vision_tool(
