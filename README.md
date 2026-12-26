@@ -2,7 +2,7 @@
 
 Nintendo Switch 向けの操作・自動化ツールです。キャプチャ映像や音声の認識、Python スクリプト、Blockly によるビジュアルプログラミングで Switch を自動操作できます。
 
-現在のバージョンは **`0.1.0`** です。Windows を主対象としつつ、OS 依存処理は他 OS でもクラッシュしないよう設計しています。
+現在のバージョンは **`0.2.0`** です。Windows を主対象としつつ、OS 依存処理は他 OS でもクラッシュしないよう設計しています。
 
 ![メイン画面（ライトテーマ）](docs/images/main-window.png)
 
@@ -28,10 +28,11 @@ Nintendo Switch 向けの操作・自動化ツールです。キャプチャ映�
 | GUI・テーマ | 単一ヘッダ＋4 タブ構成（`▶ コマンド` / `🎮 操作` / `🔌 接続` / `⚙ 機器`）。ライト／ダーク両対応、コンパクト表示、コマンド検索（`Ctrl+K`） | — |
 | 高速ログ欄 | 同梱フォント `UDEV Gothic`（OFL 1.1）を採用。Windows では Win32 GDI 仮想コンソールで高速描画（非 Windows 等は `tk.Text` にフォールバック）。検索、`✕`/`▲` 絞り込み、同一行 `×N` まとめ、`Ctrl+ホイール` 拡大縮小に対応 | [LOG_VIEW.md](docs/LOG_VIEW.md) |
 | 自動化スクリプト | Python クラス（`PythonCommand` / `ImageProcPythonCommand` / `AudioPythonCommand`）の自動読込・ライブ再読込。実行前入力（`POKECON_INPUTS`）、タグ絞り込み（2 行超過時は折りたたみ）に対応 | [使い方](#スクリプト作成と自動化) |
-| Blockly エディタ | ブラウザ上でブロックを組んで Python コマンドを生成・試し実行。画像・音声認識、サブルーチン、ステップ実行に対応 | [BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md) |
+| Blockly エディタ | クリーンルーム刷新版。6 カテゴリ構成のブラウザエディタで Python コマンドを生成・試し実行。画像・音声認識、サブルーチン、ステップ実行、ポーズ即時同期、Control API / MCP 連携に対応 | [BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md) |
+| AI 連携（Control API / MCP） | オプトインのローカル制御 API（3 段階権限: 読取 / 書込・実行 / 直接入力）。CLI（`pokecon_ctl.py`）・stdio MCP サーバー（`pokecon_mcp.py`）・Windows OCR・シーン／領域判定・協調 `watch`・ヘッドレス再生（`replay`）・Gemini Decision 2 に対応 | [AI_MCP_SETUP.md](docs/AI_MCP_SETUP.md) / [AI_AGENT_PLAYBOOK.md](docs/AI_AGENT_PLAYBOOK.md) |
 | 通信方式 | 従来方式（`legacy_text`）と Raspberry Pi Pico 2 W 向けバイナリ方式（`switch-bcon`、別プロセス送受信）に対応。ステータスバーで 1P–8P のプレイヤー LED を表示 | [BCON_TRANSPORT.md](docs/BCON_TRANSPORT.md) |
 | 手動入力 | キーボード操作、ゲームパッド操作（XInput / Switch Pro コントローラ HID 直結＋ジャイロ）、フローティング可能な仮想コントローラ | [HIDHIDE.md](docs/HIDHIDE.md) / [IMU.md](docs/IMU.md) |
-| 補助機能 | 音声モニター・トーン検知、シリアルモニタ、表示専用フィルタ、マクロ記録、Discord 通知、スクリプトの zip 配布、外部 AI での Blockly 作成 | [AUDIO.md](docs/AUDIO.md) / [SERIAL_MONITOR.md](docs/SERIAL_MONITOR.md) / [PACK_FORMAT_v0.md](docs/PACK_FORMAT_v0.md) / [AI_AUTOMATION.md](docs/AI_AUTOMATION.md) |
+| 補助機能 | 音声モニター・トーン検知、シリアルモニタ、表示専用フィルタ、マクロ記録、Discord 通知、パック統合管理（`format: 1`・まとめ zip・HTTPS/GitHub URL 導入）、外部 AI での Blockly 作成 | [AUDIO.md](docs/AUDIO.md) / [SERIAL_MONITOR.md](docs/SERIAL_MONITOR.md) / [PACK_FORMAT_v0.md](docs/PACK_FORMAT_v0.md) / [AI_AUTOMATION.md](docs/AI_AUTOMATION.md) |
 
 ## 導入と起動
 
@@ -53,9 +54,12 @@ uv run --frozen python .\SerialController\Window.py
 
 ```cmd
 uv run --frozen python .\SerialController\launcher.py
+uv run --frozen python .\SerialController\launcher.py --profile switch1 --control-api-write
 uv run --frozen python .\SerialController\Window.py --profile switch1
 uv run --frozen python .\SerialController\Window.py --profile switch1 --transport switch-bcon
 ```
+
+ランチャーからはプロファイルごとに Local Control API の起動モード（`無効 / 読み取り (L0) / 書込・実行 (L1) / 直接入力 (L2)`）を切り替えて起動できます。選択内容は `SerialController/.runtime/launcher_prefs.json` に保存され（`settings*.ini` は変更しません）、CLI の `--control-api` / `--control-api-write` / `--control-api-direct-input` / `--no-control-api` で 1 回限りの上書きができます。
 
 ### 3. 通信方式の選択
 
@@ -199,7 +203,25 @@ uv run --frozen python tools/probes/ext_compat_audit.py scan "<スクリプト�
 
 ## 変更点
 
-### ver0.1.0（開発中 / main）
+### ver0.2.0
+
+- **AI ネイティブ制御基盤（Local Control API / CLI / MCP）**:
+  - オプトインのローカル制御 API（`127.0.0.1`・Bearer 認証）を 3 段階の累積権限（`--control-api` 読取 / `--control-api-write` 書込・実行 / `--control-api-direct-input` 直接入力）で追加しました。
+  - 高速 keep-alive CLI（[`tools/pokecon_ctl.py`](tools/pokecon_ctl.py)）、stdio MCP サーバー（[`tools/pokecon_mcp.py`](tools/pokecon_mcp.py)）、セットアップ手順（[docs/AI_MCP_SETUP.md](docs/AI_MCP_SETUP.md)）、運用プレイブック（[docs/AI_AGENT_PLAYBOOK.md](docs/AI_AGENT_PLAYBOOK.md)）を整備しました。
+  - 観測層として Windows OCR、`scenes.yaml` / `regions.yaml` 判定、`describe` API、`GET /v1/frame` 差分・`diff_crop`、`hold` / `trajectory` / 中立強制解除 `neutral`、および Gemini Decision 2 連携を追加しました。
+  - 自律実行・検証層として協調 `watch` 回復ルール、メモリ上ジョブキュー、通知連携、Switch なしで検証できるヘッドレス再生（`replay`）、`Recognizer` プラグイン登録簿を追加しました。
+- **Blockly サブシステムのクリーンルーム全面刷新**:
+  - 6 カテゴリ構成・アイコン刷新・スティック操作ポップオーバー・ダークテーマ改善・検索・外部 `.py` 編集保護・入力設定モーダル（`POKECON_INPUTS`）を実装し、Control API / MCP からのパッチ編集・試し実行連携に対応しました。
+  - 本体 GUI と Blockly 間のポーズ／再開即時同期（`_cmd_lock` 排他）および記録中の直接入力・コマンド実行の双方向排他を強化しました。
+  - Windows の Low 整合性レベル検出・事前案内、`os.startfile` 優先のフォルダ／ファイル起動、DirectShow COM STA 初期化への切替により起動時のブラウザ／フォルダ不開問題を修正しました。
+- **配布パック `format: 1` と統合管理画面**:
+  - `Packs/<name>/` 完結形式（`format: 1`）、`SKILL.md` 連携、`promote` 昇格、AST 公開 API 検証、既存コマンド合成（`self.call_command`）に対応しました。
+  - **`ツール ▾ → コマンド`** の導入／削除を **`パックの管理...`** 1 画面に統合しました（一覧・詳細・逆依存警告・依存不足表示・`SKILL.md` / フォルダ起動）。
+  - まとめ zip（`<name>/pokecon.json` × N、依存順導入・全件事前検証・途中失敗時ロールバック）、`requires` 依存パック込み書き出し（`--with-deps` / GUI チェックボックス）、`https://` / GitHub Release（添付 zip 選択＋zipball フォールバック）からの導入に対応しました。
+- **ランチャーの Control API 対応**:
+  - プロファイル選択ランチャー（[`SerialController/launcher.py`](SerialController/launcher.py)）に Control API モード列・4 択ラジオボタン（直接入力時の警告表示付き）・`.runtime/launcher_prefs.json` 永続化・CLI 上書きフラグを追加しました。
+
+### ver0.1.0
 
 - 旧 Modified 版から引き継いでいたバージョン番号（`4.0.2`）を、Re: として `0.1.0` に変更しました。transport プラグインとスクリプトパックの `min_app_version` / `minAppVersion` の基準も `0.1.0` に揃えました。
 - Modified 版 `release/v4.0` から履歴を継承し、開発先を `main` へ移しました。CI の Python も [`.python-version`](.python-version)（`3.12.15`）を正本として `uv` で用意する構成にしています。

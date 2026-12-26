@@ -94,7 +94,12 @@ VideoRenderer (pokecon/domain/preview_renderer.py)    … アプリが知る唯�
 
 ## 設定と並列起動
 
-`Settings.GuiSettings` が `settings[.profile].ini` を読み書きする。[`launcher.py`](../SerialController/launcher.py) がプロファイルを選んで別プロセスで [`Window.py`](../SerialController/Window.py) を起動し、`pokecon[.profile].lock` で二重起動を防ぐ。
+`Settings.GuiSettings` が `settings[.profile].ini` を読み書きする。[`launcher.py`](../SerialController/launcher.py) がプロファイルを選んで別プロセスで [`Window.py`](../SerialController/Window.py) を起動し、`pokecon[.profile].lock` で二重起動を防ぐ。プロファイル別の Control API 起動モード（`off` / `readonly` / `readwrite` / `direct_input`）は `settings*.ini` と分離して `SerialController/.runtime/launcher_prefs.json` に保存する。
+
+## Local Control API と配布パック（`format: 1`）
+
+- **Local Control API**: `--control-api` / `--control-api-write` / `--control-api-direct-input` 指定時のみ `127.0.0.1` で起動し、`SerialController/.runtime/control.<profile>.json` に接続情報を書き出す（[`control_server.py`](../SerialController/pokecon/runtime/control_server.py) / [`control_adapter.py`](../SerialController/pokecon/app/control_adapter.py)）。CLI（`tools/pokecon_ctl.py`）と stdio MCP（`tools/pokecon_mcp.py`）が共通で利用する。
+- **配布パック**: 全パックは `SerialController/Packs/<name>/` 配下で完結し（[`pack_manifest.py`](../SerialController/pokecon/domain/pack_manifest.py) / [`pack_zip.py`](../SerialController/pokecon/domain/pack_zip.py) / [`script_pack.py`](../SerialController/pokecon/runtime/script_pack.py)）、まとめ zip・GitHub zipball・HTTPS URL 取得（[`pack_url.py`](../SerialController/pokecon/runtime/pack_url.py)）・逆依存チェックに対応する。
 
 ## ログ
 

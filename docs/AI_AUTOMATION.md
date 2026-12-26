@@ -2,11 +2,11 @@
 
 ## 利用モデル
 
-利用者が自分のリポジトリ clone を Codex、Claude Code などの外部エージェントのワークスペースとして開き、既存の Blockly CLI を使う。PokeCon への LLM 組込み、MCP、利用者ごとの skill の別途インストールは不要である。生成した作品は通常の Blockly エディタで開いて編集できる。
+利用者が自分のリポジトリ clone を Codex、Claude Code などの外部エージェントのワークスペースとして開き、既存の Blockly CLI（`tools/blockly_agent.py`）またはオプトインの Local Control API（`tools/pokecon_ctl.py` / `tools/pokecon_mcp.py`）を使う。PokeCon への LLM 常時組込みは不要である。生成した作品は通常の Blockly エディタやコマンド一覧で開いて編集・実行できる。
 
 ## 準備
 
-通常のインストールは [README の Installation](../README.md#installation) を参照する。追加で PATH 上の `node` と、リポジトリ指定の Python / uv 環境が必要である。リポジトリルートで次を順に実行する（仮想環境の activate は不要である）。
+通常のインストールは [README](../README.md) を参照する。追加で PATH 上の `node` と、リポジトリ指定の Python / uv 環境が必要である。リポジトリルートで次を順に実行する（仮想環境の activate は不要である）。
 
 ```text
 uv sync --frozen
@@ -44,6 +44,7 @@ uv run --frozen python tools/blockly_agent.py --help
 - [コンパクト仕様](blockly-agent/references/spec.md) / [CLI 契約](blockly-agent/references/cli.md) / [作例](blockly-agent/examples/)
 - [実画像からの認識準備と限定試行](blockly-agent/references/vision.md)
 - [人向けエディタ操作](BLOCKLY_EDITOR.md) / [検証範囲](BLOCKLY_AGENT_VERIFICATION.md)
+- [Local Control API / MCP セットアップ](AI_MCP_SETUP.md) / [AI エージェント運用プレイブック](AI_AGENT_PLAYBOOK.md) / [制御 API 設計](design-ai-control.md)
 
 ## 実行時引数つきの試し実行
 
