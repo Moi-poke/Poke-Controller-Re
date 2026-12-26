@@ -717,3 +717,27 @@ def test_rename_workspace_blocks_when_source_py_externally_modified(
     assert moved["stem"] == "ExtMoved"
     assert not orig_py.exists()
     assert (tmp_path / "Commands" / "PythonCommands" / "ExtMoved.py").is_file()
+
+
+def test_preview_dedupes_unknown_extension_block_diagnostics(
+    tmp_path: Path,
+) -> None:
+    # Given: 未導入拡張ブロック（pokecon_unknown_block）を含むワークスペース
+    svc = BlocklyService(tmp_path)
+    doc = _make_minimal_doc(
+        stem="UnknownOnce",
+        do_block={
+            "type": "pokecon_unknown_block",
+            "id": "unk1",
+            "fields": {"ORIG_TYPE": "missing_ext_block"},
+        },
+    )
+
+    # When: プレビューを生成する
+    payload = svc.generate_preview(doc)
+
+    # Then: unknown_extension_block 診断が重複せず 1 件だけ返る
+    unk_diags = [
+        d for d in payload["diagnostics"] if d["code"] == "unknown_extension_block"
+    ]
+    assert len(unk_diags) == 1

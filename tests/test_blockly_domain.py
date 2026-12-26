@@ -580,3 +580,263 @@ def test_apply_patch_supports_inverse_round_trip_and_atomic_rollback() -> None:
     assert not bad_res.ok
     assert bad_res.document is None
     assert any(d.code == "block_not_found" for d in bad_res.diagnostics)
+
+
+def test_controls_if_requires_matching_extra_state() -> None:
+    """Given controls_if の ELSE / IF1・DO1 入力、When extraState の有無を検証すると、Then 欠落時のみエラーになる。"""
+    # ELSE あり・extraState なし -> error
+    doc_missing_else = _make_doc(
+        {
+            "type": "controls_if",
+            "id": "if_missing_else",
+            "inputs": {
+                "IF0": {
+                    "block": {
+                        "type": "logic_boolean",
+                        "id": "b0",
+                        "fields": {"BOOL": "TRUE"},
+                    }
+                },
+                "DO0": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w0",
+                        "fields": {"SEC": 0.1},
+                    }
+                },
+                "ELSE": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w1",
+                        "fields": {"SEC": 0.2},
+                    }
+                },
+            },
+        }
+    )
+    diags_else = validate_document(doc_missing_else)
+    assert any(
+        d.level == "error"
+        and d.code == "controls_if_missing_extra_state"
+        and d.block_id == "if_missing_else"
+        for d in diags_else
+    )
+
+    # IF1/DO1 あり・extraState.elseIfCount 欠落 -> error
+    doc_missing_elseif = _make_doc(
+        {
+            "type": "controls_if",
+            "id": "if_missing_elseif",
+            "extraState": {"hasElse": False},
+            "inputs": {
+                "IF0": {
+                    "block": {
+                        "type": "logic_boolean",
+                        "id": "b0",
+                        "fields": {"BOOL": "TRUE"},
+                    }
+                },
+                "DO0": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w0",
+                        "fields": {"SEC": 0.1},
+                    }
+                },
+                "IF1": {
+                    "block": {
+                        "type": "logic_boolean",
+                        "id": "b1",
+                        "fields": {"BOOL": "FALSE"},
+                    }
+                },
+                "DO1": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w1",
+                        "fields": {"SEC": 0.2},
+                    }
+                },
+            },
+        }
+    )
+    diags_elseif = validate_document(doc_missing_elseif)
+    assert any(
+        d.level == "error"
+        and d.code == "controls_if_missing_extra_state"
+        and d.block_id == "if_missing_elseif"
+        for d in diags_elseif
+    )
+
+    # 正しい extraState -> error 0
+    doc_valid = _make_doc(
+        {
+            "type": "controls_if",
+            "id": "if_valid",
+            "extraState": {"elseIfCount": 1, "hasElse": True},
+            "inputs": {
+                "IF0": {
+                    "block": {
+                        "type": "logic_boolean",
+                        "id": "b0",
+                        "fields": {"BOOL": "TRUE"},
+                    }
+                },
+                "DO0": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w0",
+                        "fields": {"SEC": 0.1},
+                    }
+                },
+                "IF1": {
+                    "block": {
+                        "type": "logic_boolean",
+                        "id": "b1",
+                        "fields": {"BOOL": "FALSE"},
+                    }
+                },
+                "DO1": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w1",
+                        "fields": {"SEC": 0.2},
+                    }
+                },
+                "ELSE": {
+                    "block": {
+                        "type": "pokecon_wait",
+                        "id": "w2",
+                        "fields": {"SEC": 0.3},
+                    }
+                },
+            },
+        }
+    )
+    diags_valid = validate_document(doc_valid)
+    assert not [d for d in diags_valid if d.level == "error"]
+
+
+def test_comment_only_suites_emit_pass_and_valid_python() -> None:
+    """Given コメントブロックのみを本体に持つ各構造、When Python を生成すると、Then pass を補い構文エラー 0 になる。"""
+
+    def _cmt(cid: str) -> dict[str, Any]:
+        return {"type": "pokecon_comment", "id": cid, "fields": {"TEXT": "メモ"}}
+
+    # 1. do(self) 本体がコメントのみ
+    doc_root = _make_doc(_cmt("c_root"))
+    gen_root = generate_python(doc_root)
+    ast.parse(gen_root.code)
+    assert not [d for d in validate_generated_code(gen_root.code) if d.level == "error"]
+
+    # 2. if / else / repeat / repeat_ext / while / for / サブルーチン本体がコメントのみ
+    chain = {
+        "type": "controls_if",
+        "id": "if_cmt",
+        "extraState": {"hasElse": True},
+        "inputs": {
+            "IF0": {
+                "block": {
+                    "type": "logic_boolean",
+                    "id": "b_t",
+                    "fields": {"BOOL": "TRUE"},
+                }
+            },
+            "DO0": {"block": _cmt("c_do0")},
+            "ELSE": {"block": _cmt("c_else")},
+        },
+        "next": {
+            "block": {
+                "type": "controls_repeat",
+                "id": "rep_cmt",
+                "fields": {"TIMES": 2},
+                "inputs": {"DO": {"block": _cmt("c_rep")}},
+                "next": {
+                    "block": {
+                        "type": "controls_repeat_ext",
+                        "id": "rep_ext_cmt",
+                        "inputs": {
+                            "TIMES": {
+                                "block": {
+                                    "type": "math_number",
+                                    "id": "n_2",
+                                    "fields": {"NUM": 2},
+                                }
+                            },
+                            "DO": {"block": _cmt("c_rep_ext")},
+                        },
+                        "next": {
+                            "block": {
+                                "type": "controls_whileUntil",
+                                "id": "while_cmt",
+                                "fields": {"MODE": "WHILE"},
+                                "inputs": {
+                                    "BOOL": {
+                                        "block": {
+                                            "type": "logic_boolean",
+                                            "id": "b_f",
+                                            "fields": {"BOOL": "FALSE"},
+                                        }
+                                    },
+                                    "DO": {"block": _cmt("c_while")},
+                                },
+                                "next": {
+                                    "block": {
+                                        "type": "controls_for",
+                                        "id": "for_cmt",
+                                        "fields": {"VAR": "i"},
+                                        "inputs": {"DO": {"block": _cmt("c_for")}},
+                                    }
+                                },
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
+    sub_def = {
+        "type": "pokecon_sub_def",
+        "id": "sub_cmt",
+        "fields": {"NAME": "only_comment", "ARGS": ""},
+        "inputs": {"DO": {"block": _cmt("c_sub")}},
+    }
+    doc_nested = _make_doc(chain, extra_tops=[sub_def])
+    gen_nested = generate_python(doc_nested)
+    ast.parse(gen_nested.code)
+    assert not [
+        d for d in validate_generated_code(gen_nested.code) if d.level == "error"
+    ]
+
+
+def test_all_core_catalog_blocks_generate_parseable_python() -> None:
+    """Given コアカタログ全ブロック型、When 最小配置で生成すると、Then 全型で Python 構文エラーが 0 件になる。"""
+    catalog = build_core_catalog()
+    assert len(catalog) >= 60
+    failures: list[str] = []
+    for btype, bdef in sorted(catalog.items()):
+        if bdef.kind == "hat":
+            continue
+        fields = {f.name: f.default for f in bdef.fields if f.default is not None}
+        node: dict[str, Any] = {
+            "type": btype,
+            "id": f"all_{btype}",
+            "fields": fields,
+        }
+        if bdef.kind == "statement":
+            doc = _make_doc(node)
+        else:
+            doc = _make_doc(
+                {
+                    "type": "pokecon_print",
+                    "id": f"wrap_{btype}",
+                    "fields": {"KIND": "print"},
+                    "inputs": {"TEXT": {"block": node}},
+                }
+            )
+        gen = generate_python(doc)
+        try:
+            ast.parse(gen.code)
+        except SyntaxError as exc:
+            failures.append(f"{btype}: {exc}")
+    assert not failures, "\n".join(failures)

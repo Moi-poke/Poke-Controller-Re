@@ -28,6 +28,7 @@
                   "block": {
                     "type": "controls_if",
                     "id": "tpl_if_1",
+                    "extraState": {"hasElse": true},
                     "inputs": {
                       "IF0": {
                         "block": {

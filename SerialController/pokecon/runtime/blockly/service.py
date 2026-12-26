@@ -117,6 +117,19 @@ def _normalize_scope(scope: ScopeSpec | str | None) -> ScopeSpec:
     return ScopeSpec(kind="pack", pack=safe_pack)
 
 
+def _dedupe_diagnostics(diags: Sequence[Diagnostic]) -> list[Diagnostic]:
+    """同一内容の診断（level/code/message/block_id）を順序維持で重複除去する。"""
+    seen: set[tuple[str, str, str, str | None]] = set()
+    unique: list[Diagnostic] = []
+    for d in diags:
+        key = (d.level, d.code, d.message, d.block_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(d)
+    return unique
+
+
 class BlocklyService:
     """Blockly v2 の保存・読込・検証・コード生成・AI パッチ統括サービス。"""
 
@@ -305,7 +318,7 @@ class BlocklyService:
             if gen.code
             else []
         )
-        all_diags = [*doc_diags, *gen.diagnostics, *code_diags]
+        all_diags = _dedupe_diagnostics([*doc_diags, *gen.diagnostics, *code_diags])
         return {
             "format": FORMAT_VERSION,
             "meta": doc.meta.to_dict(),
@@ -451,7 +464,7 @@ class BlocklyService:
         doc_diags = validate_document(doc, extensions=ext_map)
         gen = generate_python(doc, extensions=ext_map, debug=False)
         code_diags = validate_generated_code(gen.code, allow_debug_step=False)
-        all_diags = [*doc_diags, *gen.diagnostics, *code_diags]
+        all_diags = _dedupe_diagnostics([*doc_diags, *gen.diagnostics, *code_diags])
 
         errors = [d for d in all_diags if d.level == "error"]
         only_unknown_ext = bool(errors) and all(

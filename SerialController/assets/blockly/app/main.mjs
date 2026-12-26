@@ -487,11 +487,70 @@ async function boot() {
     },
   });
 
+  function repairBlockExtraState(block) {
+    if (!block || typeof block !== "object") return;
+    const inputs = block.inputs && typeof block.inputs === "object" ? block.inputs : null;
+    if (block.type === "controls_if" && inputs) {
+      const hasElseInput = Object.prototype.hasOwnProperty.call(inputs, "ELSE");
+      let maxElseIf = 0;
+      for (const key of Object.keys(inputs)) {
+        const m = /^(?:IF|DO)(\d+)$/.exec(key);
+        if (m) {
+          const idx = Number.parseInt(m[1], 10);
+          if (idx > maxElseIf) maxElseIf = idx;
+        }
+      }
+      if (hasElseInput || maxElseIf > 0) {
+        const extra =
+          block.extraState && typeof block.extraState === "object"
+            ? { ...block.extraState }
+            : {};
+        if (hasElseInput && !extra.hasElse) {
+          extra.hasElse = true;
+        }
+        if (maxElseIf > 0) {
+          const cur = Number.isInteger(extra.elseIfCount) ? extra.elseIfCount : 0;
+          if (cur < maxElseIf) {
+            extra.elseIfCount = maxElseIf;
+          }
+        }
+        block.extraState = extra;
+      }
+    }
+    if (inputs) {
+      for (const conn of Object.values(inputs)) {
+        if (!conn || typeof conn !== "object") continue;
+        if (conn.block) repairBlockExtraState(conn.block);
+        if (conn.shadow) repairBlockExtraState(conn.shadow);
+      }
+    }
+    if (block.next && typeof block.next === "object" && block.next.block) {
+      repairBlockExtraState(block.next.block);
+    }
+  }
+
+  function normalizeWorkspaceForLoad(wsState) {
+    const base = wsState || makeEmptyWorkspace();
+    let cloned;
+    try {
+      cloned = structuredClone(base);
+    } catch (_err) {
+      cloned = JSON.parse(JSON.stringify(base));
+    }
+    const tops = cloned?.blocks?.blocks;
+    if (Array.isArray(tops)) {
+      for (const top of tops) {
+        repairBlockExtraState(top);
+      }
+    }
+    return cloned;
+  }
+
   function loadWorkspaceQuietly(wsState) {
     liveSync.setSuppress(true);
     Blockly.Events.disable();
     try {
-      Blockly.serialization.workspaces.load(wsState || makeEmptyWorkspace(), workspace);
+      Blockly.serialization.workspaces.load(normalizeWorkspaceForLoad(wsState), workspace);
     } finally {
       Blockly.Events.enable();
       setTimeout(() => liveSync.setSuppress(false), 0);

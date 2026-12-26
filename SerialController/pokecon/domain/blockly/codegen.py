@@ -471,6 +471,24 @@ def _emit_stmt_chain(
     return lines
 
 
+def _has_executable_stmt(lines: list[_EmittedLine]) -> bool:
+    """コメント・空行以外の実行文が 1 行以上含まれるか判定する。"""
+    for line in lines:
+        stripped = line.text.strip()
+        if stripped and not stripped.startswith("#"):
+            return True
+    return False
+
+
+def _suite_lines(
+    body: list[_EmittedLine], indent: str, bid: str | None
+) -> list[_EmittedLine]:
+    """Python のスイート本体を返す。コメントのみ・空なら pass を補う。"""
+    if _has_executable_stmt(body):
+        return body
+    return [*body, _EmittedLine(f"{indent}pass", bid)]
+
+
 def _emit_if_block(
     ctx: _GenContext, block: Mapping[str, Any], indent: str, bid: str | None
 ) -> list[_EmittedLine]:
@@ -487,13 +505,13 @@ def _emit_if_block(
         cond = _input_value_code(ctx, block, f"IF{i}", "False")
         lines.append(_EmittedLine(f"{indent}{kw} {cond}:", bid))
         body = _emit_stmt_chain(ctx, _input_block(block, f"DO{i}"), indent + "    ")
-        lines.extend(body or [_EmittedLine(f"{indent}    pass", bid)])
+        lines.extend(_suite_lines(body, indent + "    ", bid))
 
     else_block = _input_block(block, "ELSE")
     if has_else or else_block is not None:
         lines.append(_EmittedLine(f"{indent}else:", bid))
         body = _emit_stmt_chain(ctx, else_block, indent + "    ")
-        lines.extend(body or [_EmittedLine(f"{indent}    pass", bid)])
+        lines.extend(_suite_lines(body, indent + "    ", bid))
     return lines
 
 
@@ -749,14 +767,14 @@ def _emit_single_stmt(  # noqa: C901
         lv = ctx.next_loop_var()
         out.append(_EmittedLine(f"{indent}for {lv} in range(int({times})):", bid))
         body = _emit_stmt_chain(ctx, _input_block(block, "DO"), indent + "    ")
-        out.extend(body or [_EmittedLine(f"{indent}    pass", bid)])
+        out.extend(_suite_lines(body, indent + "    ", bid))
         return out
     if btype == "controls_repeat_ext":
         times_expr = _input_value_code(ctx, block, "TIMES", "1")
         lv = ctx.next_loop_var()
         out.append(_EmittedLine(f"{indent}for {lv} in range(int({times_expr})):", bid))
         body = _emit_stmt_chain(ctx, _input_block(block, "DO"), indent + "    ")
-        out.extend(body or [_EmittedLine(f"{indent}    pass", bid)])
+        out.extend(_suite_lines(body, indent + "    ", bid))
         return out
     if btype == "controls_whileUntil":
         mode = str(_field(block, "MODE", "WHILE")).upper()
@@ -764,7 +782,7 @@ def _emit_single_stmt(  # noqa: C901
         expr = f"not ({cond})" if mode == "UNTIL" else cond
         out.append(_EmittedLine(f"{indent}while {expr}:", bid))
         body = _emit_stmt_chain(ctx, _input_block(block, "DO"), indent + "    ")
-        out.extend(body or [_EmittedLine(f"{indent}    pass", bid)])
+        out.extend(_suite_lines(body, indent + "    ", bid))
         return out
     if btype == "controls_for":
         var = ctx.resolve_var(_field(block, "VAR", "i"))
@@ -778,7 +796,7 @@ def _emit_single_stmt(  # noqa: C901
             )
         )
         body = _emit_stmt_chain(ctx, _input_block(block, "DO"), indent + "    ")
-        out.extend(body or [_EmittedLine(f"{indent}    pass", bid)])
+        out.extend(_suite_lines(body, indent + "    ", bid))
         return out
     if btype == "controls_if":
         out.extend(_emit_if_block(ctx, block, indent, bid))
@@ -884,13 +902,13 @@ def generate_python(
         ]
         body = _emit_stmt_chain(ctx, _input_block(sub, "DO"), "        ")
         ret_block = _input_block(sub, "RETURN")
-        if body:
-            mlines.extend(body)
         if ret_block is not None:
+            if body:
+                mlines.extend(body)
             ret_expr = _emit_value(ctx, ret_block)
             mlines.append(_EmittedLine(f"        return {ret_expr}", sbid))
-        elif not body:
-            mlines.append(_EmittedLine("        pass", sbid))
+        else:
+            mlines.extend(_suite_lines(body, "        ", sbid))
         sub_methods.append(mlines)
 
     # 自動 import 組み立て
@@ -938,10 +956,10 @@ def generate_python(
         )
     for vname in sorted(ctx.used_var_names):
         all_lines.append(_EmittedLine(f"        {vname} = None", prog_id))
-    if do_lines:
+    if ctx.uses_elapsed or ctx.used_var_names or _has_executable_stmt(do_lines):
         all_lines.extend(do_lines)
     else:
-        all_lines.append(_EmittedLine("        pass", prog_id))
+        all_lines.extend(_suite_lines(do_lines, "        ", prog_id))
 
     for mlines in sub_methods:
         all_lines.append(_EmittedLine(""))

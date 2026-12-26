@@ -319,6 +319,45 @@ def _check_block_fields(
                 )
             )
 
+    if btype == "controls_if":
+        inputs_map = blk.get("inputs")
+        if isinstance(inputs_map, Mapping):
+            extra = blk.get("extraState")
+            extra_map = extra if isinstance(extra, Mapping) else {}
+            if "ELSE" in inputs_map and not bool(extra_map.get("hasElse", False)):
+                diags.append(
+                    Diagnostic(
+                        "error",
+                        "controls_if_missing_extra_state",
+                        "controls_if の ELSE 入力には extraState.hasElse=true が必要です。",
+                        block_id=bid,
+                    )
+                )
+            max_elseif = 0
+            for inp_name in inputs_map:
+                name_str = str(inp_name)
+                if name_str.startswith(("IF", "DO")) and name_str[2:].isdigit():
+                    idx = int(name_str[2:])
+                    if idx > max_elseif:
+                        max_elseif = idx
+            if max_elseif >= 1:
+                raw_cnt = extra_map.get("elseIfCount", 0)
+                cnt = (
+                    int(raw_cnt)
+                    if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool)
+                    else 0
+                )
+                if cnt < max_elseif:
+                    diags.append(
+                        Diagnostic(
+                            "error",
+                            "controls_if_missing_extra_state",
+                            f"controls_if の IF{max_elseif}/DO{max_elseif} 入力には "
+                            f"extraState.elseIfCount>={max_elseif} が必要です。",
+                            block_id=bid,
+                        )
+                    )
+
     if btype == "pokecon_call_command":
         cmd = str(fields.get("COMMAND", "") or "").strip()
         if not cmd:
