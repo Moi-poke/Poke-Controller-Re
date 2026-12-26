@@ -262,17 +262,31 @@ def is_windows_low_integrity() -> bool:
         return False
 
 
-def openDirectory(directory: str, os_name: str) -> None:
+def openDirectory(
+    directory: str, os_name: str, *, create_if_missing: bool = False
+) -> None:
     """OS のファイラでフォルダを開く。
 
     os_name は platform.system() の値。self を見ないよう引数で受け取る。
-    無い場所を開こうとしても落とさず、警告だけ出して何もしない。
+    create_if_missing=True のときは未存在フォルダを作成してから開く。
+    無い場所を開こうとしたり起動に失敗しても落とさず、警告ログと GUI ログへ案内を出す。
     """
     norm_dir = os.path.normpath(directory)
     logger.debug(f"Open folder: '{norm_dir}'")
     if not os.path.isdir(norm_dir):
-        logger.warning(f"Directory not found: '{norm_dir}'")
-        return
+        if create_if_missing:
+            try:
+                os.makedirs(norm_dir, exist_ok=True)
+            except OSError as exc:
+                msg = f"フォルダを作成できませんでした: {norm_dir} ({exc})"
+                logger.warning(msg)
+                print(msg)
+                return
+        else:
+            msg = f"フォルダが見つかりませんでした: {norm_dir}"
+            logger.warning(msg)
+            print(msg)
+            return
     if os_name == "Windows":
         if is_windows_low_integrity():
             msg = (
@@ -307,12 +321,16 @@ def openDirectory(directory: str, os_name: str) -> None:
         try:
             subprocess.run(["open", norm_dir])
         except OSError as exc:
-            logger.warning(f"フォルダを開けませんでした: {norm_dir} ({exc})")
+            msg = f"フォルダを開けませんでした: {norm_dir} ({exc})"
+            logger.warning(msg)
+            print(msg)
     else:
         try:
             subprocess.run(["xdg-open", norm_dir])
         except OSError as exc:
-            logger.warning(f"フォルダを開けませんでした: {norm_dir} ({exc})")
+            msg = f"フォルダを開けませんでした: {norm_dir} ({exc})"
+            logger.warning(msg)
+            print(msg)
 
 
 def openFile(file_path: str, os_name: str) -> None:

@@ -141,6 +141,90 @@ def test_open_browser_url_copies_and_warns_without_webbrowser_on_low_integrity(
     assert url in out
 
 
+def test_open_directory_missing_warns_and_prints_without_creating_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Given: 未存在のフォルダ（create_if_missing=False が既定）
+    missing = tmp_path / "missing_dir"
+    warnings: list[str] = []
+    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
+    monkeypatch.setattr(WindowUtils, "is_windows_low_integrity", lambda: False)
+    monkeypatch.setattr(
+        os,
+        "startfile",
+        lambda _p: (_ for _ in ()).throw(AssertionError("startfile called")),
+        raising=False,
+    )
+    try:
+        # When: 既定のまま開く
+        WindowUtils.openDirectory(str(missing), "Windows")
+    finally:
+        logger.remove(sink_id)
+
+    # Then: フォルダは作られず、警告ログと標準出力に案内が出る
+    norm = os.path.normpath(str(missing))
+    out = capsys.readouterr().out
+    assert not missing.exists()
+    assert any("見つかりませんでした" in w and norm in w for w in warnings)
+    assert "見つかりませんでした" in out
+    assert norm in out
+
+
+def test_open_directory_creates_missing_dir_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # Given: 未存在のフォルダで create_if_missing=True
+    target = tmp_path / "Captures"
+    opened: list[str] = []
+    monkeypatch.setattr(WindowUtils, "is_windows_low_integrity", lambda: False)
+    monkeypatch.setattr(os, "startfile", opened.append, raising=False)
+
+    # When: 自動作成を有効にして開く
+    WindowUtils.openDirectory(str(target), "Windows", create_if_missing=True)
+
+    # Then: フォルダが作成されてから startfile が呼ばれる
+    assert target.is_dir()
+    assert opened == [os.path.normpath(str(target))]
+
+
+def test_open_directory_warns_and_prints_when_create_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Given: フォルダ作成が OSError で失敗する環境
+    target = tmp_path / "uncreatable"
+    warnings: list[str] = []
+    sink_id = logger.add(lambda msg: warnings.append(str(msg)), level="WARNING")
+    monkeypatch.setattr(WindowUtils, "is_windows_low_integrity", lambda: False)
+    monkeypatch.setattr(
+        os,
+        "makedirs",
+        lambda _p, exist_ok=False: (_ for _ in ()).throw(OSError("permission denied")),
+    )
+    monkeypatch.setattr(
+        os,
+        "startfile",
+        lambda _p: (_ for _ in ()).throw(AssertionError("startfile called")),
+        raising=False,
+    )
+    try:
+        # When: 自動作成を有効にして開く
+        WindowUtils.openDirectory(str(target), "Windows", create_if_missing=True)
+    finally:
+        logger.remove(sink_id)
+
+    # Then: 警告ログと標準出力に作成失敗の案内が出る
+    norm = os.path.normpath(str(target))
+    out = capsys.readouterr().out
+    assert any("作成できませんでした" in w and norm in w for w in warnings)
+    assert "作成できませんでした" in out
+    assert norm in out
+
+
 def test_is_windows_low_integrity_smoke_false_on_medium_windows() -> None:
     # Given/When/Then: 現行 Windows 開発環境（Medium IL）では False を返す
     if sys.platform != "win32":

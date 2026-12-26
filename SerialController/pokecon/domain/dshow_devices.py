@@ -108,6 +108,8 @@ if _IS_WINDOWS:
     _oleaut32 = ctypes.WinDLL("oleaut32")
     _ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     _ole32.CoInitializeEx.restype = ctypes.c_long
+    _ole32.CoUninitialize.argtypes = []
+    _ole32.CoUninitialize.restype = None
     _ole32.CoCreateInstance.argtypes = [
         ctypes.POINTER(_GUID),
         ctypes.c_void_p,
@@ -205,28 +207,37 @@ def _display_name(moniker: Any) -> str:
 _COM_READY = threading.local()
 
 
-def _ensure_com() -> None:
-    """このスレッドで COM を使える状態にする（初回だけ初期化する）。
+def _ensure_com() -> bool:
+    """このスレッドで COM を使える状態にし、終了時に ``CoUninitialize`` が必要かを返す。
 
-    列挙のたびに ``CoUninitialize`` すると devenum.dll が解放され、次の
-    列挙で再読み込みに数 ms かかる。GUI スレッドは終了まで生きるため、
-    初期化したままにする（Python の COM ラッパーも同じ扱い）。
-    GUI メインスレッドを MTA にすると Windows の ``ShellExecuteW``
-    （``os.startfile`` / ``webbrowser.open``）や後続の ``SDL_Init`` と
-    競合するため STA を使う。
+    メインスレッドでは列挙のたびに ``CoUninitialize`` すると devenum.dll が
+    解放されて次の列挙で再読み込みに数 ms かかるため、初回だけ STA 初期化して
+    維持する（``ShellExecuteW`` や ``SDL_Init`` と競合しないよう STA を使う）。
+    一方、短命な非メインスレッドではスレッド終了時に COM アパートメント参照が
+    残らないよう、``CoInitializeEx`` が成功（``S_OK`` / ``S_FALSE``）した場合に
+    ``True`` を返し、呼び出し側の ``finally`` で ``CoUninitialize`` する。
     """
-    if getattr(_COM_READY, "ok", False):
-        return
+    is_main = threading.current_thread() is threading.main_thread()
+    if is_main and getattr(_COM_READY, "ok", False):
+        return False
     hr = _ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
     # 既に別のモデルで初期化済み（RPC_E_CHANGED_MODE）でも COM は使える。
-    if hr < 0 and (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
-        raise OSError(f"CoInitializeEx failed: {_hresult(hr)}")
-    _COM_READY.ok = True
+    # この場合は参照カウントが増えていないので CoUninitialize は呼ばない。
+    if hr < 0:
+        if (hr & 0xFFFFFFFF) != _RPC_E_CHANGED_MODE:
+            raise OSError(f"CoInitializeEx failed: {_hresult(hr)}")
+        if is_main:
+            _COM_READY.ok = True
+        return False
+    if is_main:
+        _COM_READY.ok = True
+        return False
+    return True
 
 
 def _enumerate_windows() -> list[VideoInputDevice]:
     """ICreateDevEnum で映像入力カテゴリを列挙する。"""
-    _ensure_com()
+    need_uninit = _ensure_com()
 
     dev_enum = ctypes.c_void_p()
     moniker_enum = ctypes.c_void_p()
@@ -314,6 +325,8 @@ def _enumerate_windows() -> list[VideoInputDevice]:
     finally:
         _release(moniker_enum)
         _release(dev_enum)
+        if need_uninit:
+            _ole32.CoUninitialize()
 
 
 def list_video_input_devices() -> list[VideoInputDevice]:

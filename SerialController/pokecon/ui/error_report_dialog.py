@@ -139,7 +139,7 @@ def open_error_report(
             pass
 
     def on_open_dir() -> None:
-        WindowUtils.openDirectory(log_dir, platform.system())
+        WindowUtils.openDirectory(log_dir, platform.system(), create_if_missing=True)
 
     ttk.Button(bar, text="クリップボードにコピー", command=on_copy).pack(side=tk.LEFT)
     ttk.Button(bar, text="ログフォルダを開く", command=on_open_dir).pack(

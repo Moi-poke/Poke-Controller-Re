@@ -1416,5 +1416,7 @@ class CameraPanel:
 
     def OpenCaptureDir(self) -> None:
         WindowUtils.openDirectory(
-            os.path.join(WindowUtils.APP_DIR, "Captures"), self.os_name
+            os.path.join(WindowUtils.APP_DIR, "Captures"),
+            self.os_name,
+            create_if_missing=True,
         )

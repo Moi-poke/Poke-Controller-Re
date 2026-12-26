@@ -384,9 +384,11 @@ export function createInspector({
       const badge = el("div", { class: "cbadge cbadge-warn" });
       badge.appendChild(el("img", { class: "px-ico-sm", src: "./icons/warning.png", alt: "" }));
       badge.appendChild(document.createTextNode(d.code === "unknown_extension_block" ? "未導入の拡張" : "要確認"));
-      badge.style.left = `${Math.min(Math.max(8, hostRect.width - 96), r.right - hostRect.left + 8)}px`;
       badge.style.top = `${Math.max(8, r.top - hostRect.top + 4)}px`;
       badgesEl.appendChild(badge);
+      const badgeW = Math.ceil(badge.getBoundingClientRect().width) || 96;
+      const maxLeft = Math.max(8, hostRect.width - badgeW - 8);
+      badge.style.left = `${Math.min(maxLeft, Math.max(8, r.right - hostRect.left + 8))}px`;
     }
 
     for (const bid of breakpoints) {
@@ -411,9 +413,11 @@ export function createInspector({
         badge.appendChild(el("img", { class: "px-ico-sm", src: "./icons/aisparkle.png", alt: "" }));
         badge.appendChild(document.createTextNode("AI変更"));
         const yOff = warnedIds.has(bid) ? 28 : 4;
-        badge.style.left = `${Math.min(Math.max(8, hostRect.width - 90), r.right - hostRect.left + 8)}px`;
         badge.style.top = `${Math.max(8, r.top - hostRect.top + yOff)}px`;
         badgesEl.appendChild(badge);
+        const badgeW = Math.ceil(badge.getBoundingClientRect().width) || 90;
+        const maxLeft = Math.max(8, hostRect.width - badgeW - 8);
+        badge.style.left = `${Math.min(maxLeft, Math.max(8, r.right - hostRect.left + 8))}px`;
       }
     }
   }

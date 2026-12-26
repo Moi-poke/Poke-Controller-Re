@@ -193,7 +193,7 @@ class PokeController_Menubar(tk.Menu):
     def OpenLogDir(self) -> None:
         """ログの出力先を開く。PokeConLogger が ../log へ書くのと同じ場所。"""
         path = os.path.normpath(os.path.join(WindowUtils.APP_DIR, os.pardir, "log"))
-        WindowUtils.openDirectory(path, self._os_name())
+        WindowUtils.openDirectory(path, self._os_name(), create_if_missing=True)
 
     def ShowShortcuts(self) -> None:
         """アプリ全体のショートカットを一覧で見せる。"""
