@@ -1,0 +1,79 @@
+{
+  "format": 2,
+  "meta": {
+    "stem": "VisionBranchSample",
+    "name": "画面を見て待つ・分ける",
+    "tags": ["blockly", "sample"],
+    "scope": {"kind": "standalone", "pack": ""},
+    "updatedBy": "human"
+  },
+  "inputs": [],
+  "workspace": {
+    "blocks": {
+      "languageVersion": 0,
+      "blocks": [
+        {
+          "type": "pokecon_program",
+          "id": "tpl_prog_3",
+          "x": 40,
+          "y": 40,
+          "fields": {"NAME": "画面を見て待つ・分ける"},
+          "inputs": {
+            "DO": {
+              "block": {
+                "type": "pokecon_screen_scene_wait",
+                "id": "tpl_scene_1",
+                "fields": {"SCENE": "x_menu", "TIMEOUT": 20},
+                "next": {
+                  "block": {
+                    "type": "controls_if",
+                    "id": "tpl_if_1",
+                    "inputs": {
+                      "IF0": {
+                        "block": {
+                          "type": "pokecon_screen_ocr",
+                          "id": "tpl_ocr_1",
+                          "fields": {
+                            "REGION": "home_footer",
+                            "EXPECT": "決定"
+                          }
+                        }
+                      },
+                      "DO0": {
+                        "block": {
+                          "type": "pokecon_press",
+                          "id": "tpl_press_3",
+                          "fields": {
+                            "TARGET": "Button.A",
+                            "DURATION": 0.1,
+                            "WAIT": 0.5
+                          }
+                        }
+                      },
+                      "ELSE": {
+                        "block": {
+                          "type": "pokecon_print",
+                          "id": "tpl_print_3",
+                          "fields": {"KIND": "print"},
+                          "inputs": {
+                            "TEXT": {
+                              "shadow": {
+                                "type": "text",
+                                "id": "tpl_txt_3",
+                                "fields": {"TEXT": "条件に合いませんでした"}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

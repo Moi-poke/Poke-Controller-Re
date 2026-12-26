@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""pack v1 (format: 1)・v0->v1 マイグレーション・promote・サンプル検証テスト。"""
+"""pack v1（Packs/<name>/ 完結形式）・promote・複数コマンド読込・サンプル検証テスト。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 from pokecon.domain import pack_manifest, pack_zip
 from pokecon.runtime import pack_promote, script_pack
 from pokecon.runtime.scene_evaluator import save_region, save_template
@@ -20,24 +21,23 @@ def test_pack_sample_v1_is_valid_core_pack() -> None:
     assert report.manifest is not None
     assert report.manifest.format == 1
     assert report.manifest.kind == "core"
-    assert report.manifest.entry == ""
+    assert report.manifest.commands == ()
 
 
-def test_manifest_v1_validates_kind_and_lib_namespace() -> None:
-    # kind=task では entry 必須
-    errs_task = pack_manifest.validate_manifest_data(
+def test_manifest_v1_validates_kind_blocks_and_lib_namespace() -> None:
+    # format: 0 は廃止済みとして拒否する
+    errs_v0 = pack_manifest.validate_manifest_data(
         {
-            "format": 1,
-            "name": "my-task",
+            "format": 0,
+            "name": "legacy-pack",
             "version": "0.1.0",
             "author": "alice",
-            "description": "task pack",
+            "description": "legacy",
             "minAppVersion": "0.1.0",
-            "kind": "task",
             "templates": [],
         }
     )
-    assert any("entry" in e for e in errs_task)
+    assert any("format: 0" in e for e in errs_v0)
 
     # lib は lib/<pack_slug>/ 配下のみ許可
     errs_lib = pack_manifest.validate_manifest_data(
@@ -65,44 +65,18 @@ def test_manifest_v1_validates_kind_and_lib_namespace() -> None:
             "minAppVersion": "0.1.0",
             "kind": "core",
             "templates": [],
+            "blocks": "blocks.yaml",
             "lib": ["lib/my_core/helper.py"],
         }
     )
     assert errs_ok == []
 
 
-def test_install_v0_to_v1_migration_requires_and_uninstall(tmp_path: Path) -> None:
+def test_install_requires_update_and_uninstall(tmp_path: Path) -> None:
     app = tmp_path / "app"
     app.mkdir()
 
-    # 1) v0 パックを導入（Commands/PythonCommands/ へフラット展開）
-    v0_src = tmp_path / "v0_src"
-    (v0_src / "Commands" / "PythonCommands" / "my_pack").mkdir(parents=True)
-    (v0_src / "Commands" / "PythonCommands" / "my_pack" / "Cmd.py").write_text(
-        "NAME = 'V0'\n", encoding="utf-8"
-    )
-    (v0_src / "pokecon.json").write_text(
-        json.dumps(
-            {
-                "name": "my-pack",
-                "version": "0.1.0",
-                "author": "alice",
-                "description": "v0",
-                "entry": "my_pack/Cmd.py",
-                "minAppVersion": "0.1.0",
-                "templates": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    v0_zip = tmp_path / "my-pack-0.1.0.zip"
-    pack_zip.create_pack(v0_src, v0_zip)
-    res_v0 = script_pack.install_zip(app, v0_zip)
-    assert res_v0.status == "installed", res_v0.message
-    old_entry = app / "Commands" / "PythonCommands" / "my_pack" / "Cmd.py"
-    assert old_entry.is_file()
-
-    # 2) requires 未充足の v1 パックは拒否される
+    # 1) requires 未充足パックは拒否される
     v1_req_src = tmp_path / "v1_req_src"
     v1_req_src.mkdir()
     (v1_req_src / "SKILL.md").write_text("# req\n", encoding="utf-8")
@@ -129,12 +103,10 @@ def test_install_v0_to_v1_migration_requires_and_uninstall(tmp_path: Path) -> No
     assert res_req.status == "failed"
     assert "missing-core" in res_req.message
 
-    # 3) v1 同名パックへ更新 -> 旧フラット配置削除 + Packs/my-pack/ へ一元配置
+    # 2) format: 1 パックを導入 -> Packs/my-pack/ へ一元配置
     v1_src = tmp_path / "v1_src"
-    (v1_src / "Commands" / "PythonCommands" / "my_pack").mkdir(parents=True)
-    (v1_src / "Commands" / "PythonCommands" / "my_pack" / "Cmd.py").write_text(
-        "NAME = 'V1'\n", encoding="utf-8"
-    )
+    (v1_src / "commands").mkdir(parents=True)
+    (v1_src / "commands" / "Cmd.py").write_text("NAME = 'V1'\n", encoding="utf-8")
     (v1_src / "SKILL.md").write_text("# my-pack v1\n", encoding="utf-8")
     (v1_src / "pokecon.json").write_text(
         json.dumps(
@@ -144,7 +116,7 @@ def test_install_v0_to_v1_migration_requires_and_uninstall(tmp_path: Path) -> No
                 "version": "1.0.0",
                 "author": "alice",
                 "description": "v1",
-                "entry": "my_pack/Cmd.py",
+                "commands": ["Cmd.py"],
                 "minAppVersion": "0.1.0",
                 "kind": "task",
                 "templates": [],
@@ -155,16 +127,14 @@ def test_install_v0_to_v1_migration_requires_and_uninstall(tmp_path: Path) -> No
     )
     v1_zip = tmp_path / "my-pack-1.0.0.zip"
     pack_zip.create_pack(v1_src, v1_zip)
-    res_v1 = script_pack.install_zip(app, v1_zip, allow_overwrite=True)
+    res_v1 = script_pack.install_zip(app, v1_zip)
     assert res_v1.status == "installed", res_v1.message
-    assert not old_entry.exists()
-    new_entry = (
-        app / "Packs" / "my-pack" / "Commands" / "PythonCommands" / "my_pack" / "Cmd.py"
-    )
+    new_entry = app / "Packs" / "my-pack" / "commands" / "Cmd.py"
     assert new_entry.is_file()
     assert (app / "Packs" / "my-pack" / "SKILL.md").is_file()
+    assert (app / "Packs" / "my-pack" / ".installed.json").is_file()
 
-    # 4) アンインストールで Packs/my-pack/ がクリーン削除される
+    # 3) アンインストールで Packs/my-pack/ がクリーン削除される
     res_rm = script_pack.uninstall_package(app, "my-pack")
     assert res_rm.status == "removed", res_rm.message
     assert not (app / "Packs" / "my-pack").exists()
@@ -182,6 +152,9 @@ def test_promote_pack_and_isolated_loader(tmp_path: Path) -> None:
         "class _Base:\n    pass\n\nclass DraftCmd(_Base):\n    NAME = 'DraftCmd'\n",
         encoding="utf-8",
     )
+    (app / "Packs" / "_draft" / "blocks.yaml").write_text(
+        "blocks: []\n", encoding="utf-8"
+    )
     res = pack_promote.promote_pack(
         app,
         pack_name="demo-task",
@@ -194,13 +167,12 @@ def test_promote_pack_and_isolated_loader(tmp_path: Path) -> None:
     assert (pdir / "pokecon.json").is_file()
     assert (pdir / "SKILL.md").is_file()
     assert (pdir / "regions.yaml").is_file()
-    assert (pdir / "Template" / "demo-task" / "btn.png").is_file()
+    assert (pdir / "blocks.yaml").is_file()
+    assert (pdir / "templates" / "btn.png").is_file()
+    assert res["manifest"]["blocks"] == "blocks.yaml"
 
     # 隔離ローダーで PythonCommand サブクラスが読めることも確認
-    class _BaseCmd:
-        NAME = ""
-
-    cmd_py = pdir / "Commands" / "PythonCommands" / "demo_task" / "DraftCmd.py"
+    cmd_py = pdir / "commands" / "DraftCmd.py"
     cmd_py.write_text(
         "from Commands.PythonCommandBase import PythonCommand\n"
         "class DemoLoaded(PythonCommand):\n"
@@ -215,8 +187,6 @@ def test_promote_pack_and_isolated_loader(tmp_path: Path) -> None:
     assert any(getattr(c, "NAME", "") == "DemoLoaded" for c in loaded)
 
     # overwrite=False では既存パックを上書き拒否する
-    import pytest
-
     with pytest.raises(FileExistsError):
         pack_promote.promote_pack(
             app,
@@ -272,10 +242,8 @@ def test_task_pack_imports_lib_from_required_core_pack(tmp_path: Path) -> None:
     )
 
     task_dir = app / "Packs" / "demo-subtask"
-    (task_dir / "Commands" / "PythonCommands" / "demo_subtask").mkdir(parents=True)
-    (
-        task_dir / "Commands" / "PythonCommands" / "demo_subtask" / "SubCmd.py"
-    ).write_text(
+    (task_dir / "commands").mkdir(parents=True)
+    (task_dir / "commands" / "SubCmd.py").write_text(
         "from demo_core.helper import tag\n"
         "from Commands.PythonCommandBase import PythonCommand\n"
         "class SubCmd(PythonCommand):\n"
@@ -297,7 +265,7 @@ def test_task_pack_imports_lib_from_required_core_pack(tmp_path: Path) -> None:
                 "minAppVersion": "0.1.0",
                 "kind": "task",
                 "requires": ["demo-core>=0.1.0"],
-                "entry": "demo_subtask/SubCmd.py",
+                "commands": ["SubCmd.py"],
                 "templates": [],
                 "skill": "SKILL.md",
             }
@@ -319,7 +287,6 @@ def test_task_pack_imports_lib_from_required_core_pack(tmp_path: Path) -> None:
 
 
 def test_pack_ast_blocks_internal_and_non_public_imports(tmp_path: Path) -> None:
-    # Given: 内部モジュールや公開 API 面外の Commands を import する不正スクリプト
     forbidden_snippets = [
         ("from_pokecon", "from pokecon.ui import LogPane\n"),
         ("import_window", "import Window\n"),
@@ -328,9 +295,8 @@ def test_pack_ast_blocks_internal_and_non_public_imports(tmp_path: Path) -> None
     ]
     app = tmp_path / "app"
     for label, snippet in forbidden_snippets:
-        # When: validate_staged で検証する
         pkg = tmp_path / f"staged_{label}"
-        entry = pkg / "Commands" / "PythonCommands" / "bad_pack" / "Bad.py"
+        entry = pkg / "commands" / "Bad.py"
         entry.parent.mkdir(parents=True, exist_ok=True)
         entry.write_text(snippet, encoding="utf-8")
         (pkg / "SKILL.md").write_text("# bad\n", encoding="utf-8")
@@ -344,7 +310,7 @@ def test_pack_ast_blocks_internal_and_non_public_imports(tmp_path: Path) -> None
                     "description": "bad",
                     "minAppVersion": "0.1.0",
                     "kind": "task",
-                    "entry": "bad_pack/Bad.py",
+                    "commands": ["Bad.py"],
                     "templates": [],
                     "skill": "SKILL.md",
                 }
@@ -352,11 +318,9 @@ def test_pack_ast_blocks_internal_and_non_public_imports(tmp_path: Path) -> None
             encoding="utf-8",
         )
         rep = pack_zip.validate_staged(pkg)
-        # Then: 導入不可のエラーになる
         assert not rep.ok, label
         assert rep.errors, label
 
-        # When: promote_pack でも同じ不正スクリプトを昇格しようとする
         draft_entry = app / "Commands" / "PythonCommands" / f"Bad_{label}.py"
         draft_entry.parent.mkdir(parents=True, exist_ok=True)
         draft_entry.write_text(snippet, encoding="utf-8")
@@ -366,7 +330,6 @@ def test_pack_ast_blocks_internal_and_non_public_imports(tmp_path: Path) -> None
             kind="task",
             entry_source=draft_entry.name,
         )
-        # Then: 失敗して本番 Packs/<name>/ を残さない
         assert res["status"] == "failed", label
         assert res["errors"], label
         assert not (app / "Packs" / f"bad-{label.replace('_', '-')}").exists(), label

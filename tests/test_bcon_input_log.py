@@ -146,10 +146,10 @@ def test_sender_links_input_log_on_bcon_and_records() -> None:
 def test_blockly_recorder_attaches_to_bcon_transports() -> None:
     """Given: bcon/proc線 / When: 記録を付ける / Then: 付けられること。"""
     from pokecon.domain.transport import create_transport
-    from pokecon.runtime import blockly_record
+    from pokecon.runtime.blockly import RecordManager
 
     for name in ("switch-bcon", "switch-bcon-proc"):
-        rec = blockly_record.Recorder()
-        assert rec.start(create_transport(name)) is True
+        rec = RecordManager()
+        rec.start(create_transport(name))
         assert rec.recording is True
-        rec.stop()
+        rec.abort()

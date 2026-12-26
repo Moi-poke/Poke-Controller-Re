@@ -237,7 +237,7 @@ def test_pokecon_mcp_readonly_and_write_disabled(tmp_path: Path) -> None:
 
         # 読み取り専用（Level 0）時は 14 ツールのみ公開
         tool_names = [t["name"] for t in resps[1]["result"]["tools"]]
-        assert len(tool_names) == 14
+        assert len(tool_names) == 15
         assert "pokecon_frame" in tool_names
         assert "pokecon_request_status" in tool_names
         assert "pokecon_wait" in tool_names
@@ -370,7 +370,7 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
 
         # --enable-direct-input 単体指定時は累積階層で 28 ツール公開（Level 1 も自動包含、gemini はオプトイン）
         tool_names = [t["name"] for t in resps[0]["result"]["tools"]]
-        assert len(tool_names) == 28
+        assert len(tool_names) == 31
         assert "pokecon_input_actions" in tool_names
         assert "pokecon_input_posture" in tool_names
         assert "pokecon_hold" in tool_names
@@ -407,7 +407,7 @@ def test_pokecon_mcp_enable_write_realtime_loop_and_image_return(
         )
         lvl1_names = [t["name"] for t in lvl1_resps[0]["result"]["tools"]]
         assert "pokecon_vision_gemini" in lvl1_names
-        assert len(lvl1_names) == 25  # Level 0(14) + Level 1(10) + gemini(1)
+        assert len(lvl1_names) == 28  # Level 0(15) + Level 1(12) + gemini(1)
         assert lvl1_resps[1]["result"]["isError"] is True
         assert (
             json.loads(lvl1_resps[1]["result"]["content"][0]["text"])["code"]

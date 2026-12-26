@@ -1,0 +1,65 @@
+{
+  "format": 2,
+  "meta": {
+    "stem": "StickWalkSample",
+    "name": "スティック移動と待機",
+    "tags": ["blockly", "sample"],
+    "scope": {"kind": "standalone", "pack": ""},
+    "updatedBy": "human"
+  },
+  "inputs": [],
+  "workspace": {
+    "blocks": {
+      "languageVersion": 0,
+      "blocks": [
+        {
+          "type": "pokecon_program",
+          "id": "tpl_prog_2",
+          "x": 40,
+          "y": 40,
+          "fields": {"NAME": "スティック移動と待機"},
+          "inputs": {
+            "DO": {
+              "block": {
+                "type": "pokecon_stick",
+                "id": "tpl_stick_1",
+                "fields": {
+                  "STICK": "LEFT",
+                  "PAD": "90,50",
+                  "DURATION": 1.0,
+                  "WAIT": 0.1
+                },
+                "next": {
+                  "block": {
+                    "type": "pokecon_wait",
+                    "id": "tpl_wait_1",
+                    "fields": {"SEC": 0.5},
+                    "next": {
+                      "block": {
+                        "type": "pokecon_stick",
+                        "id": "tpl_stick_2",
+                        "fields": {
+                          "STICK": "LEFT",
+                          "PAD": "45,100",
+                          "DURATION": 1.2,
+                          "WAIT": 0.1
+                        },
+                        "next": {
+                          "block": {
+                            "type": "pokecon_stick_release",
+                            "id": "tpl_rel_1",
+                            "fields": {"STICK": "LEFT"}
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -909,3 +909,229 @@ class ControlClient:
                 "POST", "/v1/input/neutral", payload=payload, timeout=effective
             )
         )
+
+    # ------------------------------------------------------------------
+    # Blockly v2 (/v1/blockly/*)
+    # ------------------------------------------------------------------
+
+    def blockly_schema(
+        self,
+        *,
+        scope: str | None = None,
+        requires: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if scope:
+            params["scope"] = str(scope)
+        if requires:
+            params["requires"] = ",".join(str(r) for r in requires)
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return dict(self._request_json("GET", f"/v1/blockly/schema{qs}"))
+
+    def blockly_list(self) -> dict[str, Any]:
+        return dict(self._request_json("GET", "/v1/blockly/workspaces"))
+
+    def blockly_get(
+        self,
+        stem: str,
+        *,
+        scope: str = "standalone",
+        prefer_session: bool = True,
+    ) -> dict[str, Any]:
+        qs = urllib.parse.urlencode(
+            {
+                "scope": scope,
+                "stem": stem,
+                "preferSession": "1" if prefer_session else "0",
+            }
+        )
+        return dict(self._request_json("GET", f"/v1/blockly/workspace?{qs}"))
+
+    def blockly_assets(
+        self,
+        *,
+        pack: str | None = None,
+        requires: list[str] | tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if pack:
+            params["pack"] = str(pack)
+        if requires:
+            params["requires"] = ",".join(str(r) for r in requires)
+        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+        return dict(self._request_json("GET", f"/v1/blockly/assets{qs}"))
+
+    def blockly_preview(
+        self,
+        document: dict[str, Any],
+        *,
+        debug: bool = False,
+    ) -> dict[str, Any]:
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/blockly/preview",
+                payload={"document": document, "debug": bool(debug)},
+            )
+        )
+
+    def blockly_patch(
+        self,
+        stem: str,
+        ops: list[dict[str, Any]],
+        base_revision: int,
+        *,
+        scope: str = "standalone",
+        summary: str = "",
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/blockly/patch",
+                payload={
+                    "scope": scope,
+                    "stem": stem,
+                    "ops": ops,
+                    "baseRevision": int(base_revision),
+                    "summary": summary,
+                },
+                timeout=timeout_s,
+            )
+        )
+
+    def blockly_save(
+        self,
+        document: dict[str, Any],
+        *,
+        force_overwrite_external: bool = False,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/blockly/save",
+                payload={
+                    "document": document,
+                    "forceOverwriteExternal": bool(force_overwrite_external),
+                },
+                timeout=timeout_s,
+            )
+        )
+
+    def blockly_delete(
+        self,
+        stem: str,
+        *,
+        scope: str = "standalone",
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/blockly/delete",
+                payload={"scope": scope, "stem": stem},
+                timeout=timeout_s,
+            )
+        )
+
+    def blockly_rename(
+        self,
+        old_stem: str,
+        new_stem: str,
+        *,
+        old_scope: str = "standalone",
+        new_scope: str = "standalone",
+        new_name: str | None = None,
+        force_overwrite_external: bool = False,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "oldScope": old_scope,
+            "oldStem": old_stem,
+            "newScope": new_scope,
+            "newStem": new_stem,
+            "forceOverwriteExternal": bool(force_overwrite_external),
+        }
+        if new_name is not None:
+            payload["newName"] = new_name
+        return dict(
+            self._request_json(
+                "POST", "/v1/blockly/rename", payload=payload, timeout=timeout_s
+            )
+        )
+
+    def blockly_reload_extensions(
+        self, *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        return dict(
+            self._request_json(
+                "POST",
+                "/v1/blockly/extensions/reload",
+                payload={},
+                timeout=timeout_s,
+            )
+        )
+
+    def blockly_trial_start(
+        self,
+        *,
+        document: dict[str, Any] | None = None,
+        scope: str = "standalone",
+        stem: str = "",
+        inputs: dict[str, Any] | None = None,
+        breakpoints: list[str] | None = None,
+        run_to: str = "",
+        max_seconds: float = 300.0,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "scope": scope,
+            "stem": stem,
+            "inputs": dict(inputs) if inputs else {},
+            "runTo": run_to,
+            "maxSeconds": float(max_seconds),
+        }
+        if document is not None:
+            payload["document"] = document
+        if breakpoints is not None:
+            payload["breakpoints"] = list(breakpoints)
+        return dict(
+            self._request_json(
+                "POST", "/v1/blockly/trial/start", payload=payload, timeout=timeout_s
+            )
+        )
+
+    def blockly_trial_control(
+        self,
+        action: str,
+        *,
+        run_id: int | None = None,
+        breakpoints: list[str] | None = None,
+        run_to: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"action": action}
+        if run_id is not None:
+            payload["runId"] = int(run_id)
+        if breakpoints is not None:
+            payload["breakpoints"] = list(breakpoints)
+        if run_to is not None:
+            payload["runTo"] = run_to
+        return dict(
+            self._request_json(
+                "POST", "/v1/blockly/trial/control", payload=payload, timeout=timeout_s
+            )
+        )
+
+    def blockly_trial_status(
+        self,
+        *,
+        run_id: int | None = None,
+        since: int = 0,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {"since": str(int(since))}
+        if run_id is not None:
+            params["runId"] = str(int(run_id))
+        qs = urllib.parse.urlencode(params)
+        return dict(self._request_json("GET", f"/v1/blockly/trial/status?{qs}"))

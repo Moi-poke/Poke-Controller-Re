@@ -1,0 +1,69 @@
+{
+  "format": 2,
+  "meta": {
+    "stem": "InputsLoopSample",
+    "name": "実行前の設定付き周回",
+    "tags": ["blockly", "sample"],
+    "scope": {"kind": "standalone", "pack": ""},
+    "updatedBy": "human"
+  },
+  "inputs": [
+    {
+      "key": "max_loops",
+      "title": "上限周回",
+      "kind": "int",
+      "default": 30,
+      "min": 1,
+      "max": 999
+    }
+  ],
+  "workspace": {
+    "blocks": {
+      "languageVersion": 0,
+      "blocks": [
+        {
+          "type": "pokecon_program",
+          "id": "tpl_prog_4",
+          "x": 40,
+          "y": 40,
+          "fields": {"NAME": "実行前の設定付き周回"},
+          "inputs": {
+            "DO": {
+              "block": {
+                "type": "controls_repeat_ext",
+                "id": "tpl_loop_4",
+                "inputs": {
+                  "TIMES": {
+                    "block": {
+                      "type": "pokecon_input_get",
+                      "id": "tpl_inp_4",
+                      "fields": {"KEY": "max_loops"}
+                    }
+                  },
+                  "DO": {
+                    "block": {
+                      "type": "pokecon_press",
+                      "id": "tpl_press_4",
+                      "fields": {
+                        "TARGET": "Button.A",
+                        "DURATION": 0.1,
+                        "WAIT": 0.5
+                      },
+                      "next": {
+                        "block": {
+                          "type": "pokecon_wait",
+                          "id": "tpl_wait_4",
+                          "fields": {"SEC": 0.5}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

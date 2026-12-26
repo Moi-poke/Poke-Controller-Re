@@ -63,7 +63,8 @@ from pokecon.domain.control_protocol import (
     parse_wait_query,
     verify_bearer_token,
 )
-from pokecon.runtime import blockly_color, blockly_match
+from pokecon.runtime import control_blockly, vision_helpers
+from pokecon.runtime.blockly.singleton import BlocklyStack, get_shared_blockly_stack
 from pokecon.runtime.control_discovery import remove_discovery, write_discovery
 
 
@@ -377,6 +378,11 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "data": q_data})
             elif route == "/v1/frame":
                 self._handle_frame(params)
+            elif route.startswith("/v1/blockly/"):
+                data = control_blockly.handle_blockly_get(
+                    owner.blockly_stack, route, params
+                )
+                self._send_json(200, {"ok": True, "data": data})
             else:
                 self._send_error_json(
                     404, "not_found", f"未対応のエンドポイントです: {route}"
@@ -408,8 +414,12 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
             "/v1/regions",
             "/v1/queue",
             "/v1/promote",
+            *control_blockly.BLOCKLY_WRITE_ROUTES,
         )
-        if route != "/v1/vision/eval" and route not in write_routes:
+        if (
+            route not in ("/v1/vision/eval", "/v1/blockly/preview")
+            and route not in write_routes
+        ):
             self._send_error_json(
                 404, "not_found", f"未対応のエンドポイントです: {route}"
             )
@@ -428,6 +438,12 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                 status, resp_body = _eval_vision(owner._provider, payload)
                 self._send_json(status, resp_body, request_id=req_id)
                 return
+            if route == "/v1/blockly/preview":
+                data = control_blockly.handle_blockly_preview(
+                    owner.blockly_stack, payload
+                )
+                self._send_json(200, {"ok": True, "data": data}, request_id=req_id)
+                return
             wp = owner._write_provider
             if wp is None:
                 owner.record_request_finish(
@@ -443,6 +459,21 @@ class _ControlRequestHandler(http.server.BaseHTTPRequestHandler):
                     "読み取り専用モード（--control-api）では実行できません（--control-api-write で起動してください）",
                     request_id=req_id,
                 )
+                return
+            if route in control_blockly.BLOCKLY_WRITE_ROUTES:
+                data = control_blockly.handle_blockly_write(
+                    owner.blockly_stack,
+                    route,
+                    payload,
+                    write_provider=wp,
+                )
+                owner.record_request_finish(
+                    req_id,
+                    status="ok",
+                    http_status=200,
+                    elapsed_ms=round((time.monotonic() - t0) * 1000.0, 2),
+                )
+                self._send_json(200, {"ok": True, "data": data}, request_id=req_id)
                 return
             direct_input_routes = (
                 "/v1/input/actions",
@@ -1382,7 +1413,7 @@ def _eval_vision(
 
         template = str(payload.get("template", "")).strip()
         try:
-            threshold = blockly_match.parse_threshold(payload.get("threshold", 0.7))
+            threshold = vision_helpers.parse_threshold(payload.get("threshold", 0.7))
         except ValueError as exc:
             return 400, {
                 "ok": False,
@@ -1449,7 +1480,7 @@ def _eval_vision(
                 },
             }
         try:
-            threshold = blockly_match.parse_threshold(payload.get("threshold", 0.7))
+            threshold = vision_helpers.parse_threshold(payload.get("threshold", 0.7))
         except ValueError as exc:
             return 400, {
                 "ok": False,
@@ -1512,13 +1543,13 @@ def _eval_vision(
         upper = payload.get("upper")
         crop = payload.get("crop", None)
         try:
-            ratio_limit = blockly_match.parse_threshold(payload.get("ratio", 0.6))
+            ratio_limit = vision_helpers.parse_threshold(payload.get("ratio", 0.6))
         except ValueError as exc:
             return 400, {
                 "ok": False,
                 "error": {"code": "invalid_request", "message": str(exc)},
             }
-        ratio, err = blockly_color.ratio_on_png(frame, lower, upper, crop)
+        ratio, err = vision_helpers.ratio_on_png(frame, lower, upper, crop)
         if err is not None:
             return 400, {
                 "ok": False,
@@ -1664,6 +1695,7 @@ class ControlServer:
         write_discovery_file: bool = True,
         write_provider: ControlWriteProvider | None = None,
         allow_direct_input: bool | None = None,
+        blockly_stack: BlocklyStack | None = None,
     ) -> None:
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError(
@@ -1682,6 +1714,7 @@ class ControlServer:
         else:
             self._mode = CONTROL_MODE_READWRITE
         self._base_dir = Path(base_dir)
+        self._blockly_stack = blockly_stack
         self._profile_key = normalize_profile_key(profile)
         self._host = host
         self._port = int(port)
@@ -1747,6 +1780,12 @@ class ControlServer:
             prev = self._last_frame_gray
             self._last_frame_gray = cur_gray.copy()
             return prev
+
+    @property
+    def blockly_stack(self) -> BlocklyStack:
+        if self._blockly_stack is None:
+            self._blockly_stack = get_shared_blockly_stack(self._base_dir)
+        return self._blockly_stack
 
     @property
     def record(self) -> DiscoveryRecord | None:

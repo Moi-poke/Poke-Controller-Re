@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""自作スクリプト配布の導入・更新・削除・一覧の手順（GUI非依存）。
+"""パック（`Packs/<name>/` 完結形式）の導入・更新・削除・一覧の手順（GUI非依存）。
 
-実ファイル操作だけを持ち、確認ダイアログや一覧表示は持たない。
-上書きの要否は戻り値の status で返し、聞くのは呼び出し側（GUI・CLI）
-の仕事にする。ヘッドレスの検証でそのまま動く。
+旧 `format: 0`（SerialController 直下展開）および `InstalledPacks/` 管理簿は廃止。
+導入メタ情報は `Packs/<name>/.installed.json` に置き、更新時の退避は
+`Packs/.backup/<name>_<stamp>/` へ残す。
 """
 
 from __future__ import annotations
@@ -24,26 +24,26 @@ from pathlib import Path, PurePosixPath
 from loguru import logger
 from pokecon import __version__
 from pokecon.domain import pack_manifest, pack_zip
+from pokecon.domain.scene_spec import DRAFT_PACK_NAME, PACKS_DIRNAME
 from pokecon.domain.version import parse_version as _parse_version
 
-RECORD_DIRNAME = "InstalledPacks"
+INSTALLED_META_FILENAME = ".installed.json"
 BACKUP_DIRNAME = ".backup"
 
 #: 導入可否の基準にする自アプリの版。正本は pokecon.__version__。
 APP_VERSION = __version__
 
-#: 依存導入の実行上限秒（blocking run の既定。短命の pip 呼び出しは
-#: Popen の非同期化が要らないため、溜め込まず待てる値に留める）。
+#: 依存導入の実行上限秒（blocking run の既定）。
 DEPS_INSTALL_TIMEOUT = 120.0
 
-#: 依存名の許容形（英数・`_.-` と任意の `==` 版指定のみ）。
-#: 供給網の注意：承認済み・版固定のパッケージだけを通す。不明な指定子
-#: （`;`・URL・パス・空白など）は外して failed にする。
-_SAFE_DEP_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.-]+)?$")
+#: 依存名の許容形（PEP 508 準拠: 先頭・末尾は英数字、オプション引数 `-` 始まりを遮断）。
+_SAFE_DEP_RE = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(==[A-Za-z0-9._-]+)?$"
+)
 
 
 def _is_app_compatible(min_app: str, app_version: str) -> bool:
-    """配布の要求版を今の版が満たすか。読めなければ通す（止めない）。"""
+    """要求版を今の版が満たすか。読めなければ通す（止めない）。"""
     need = _parse_version(min_app)
     have = _parse_version(app_version)
     if need is None or have is None:
@@ -52,8 +52,15 @@ def _is_app_compatible(min_app: str, app_version: str) -> bool:
     return have >= need
 
 
+def _is_safe_pack_name(name: str) -> bool:
+    if not name or name.startswith("."):
+        return False
+    if "/" in name or "\\" in name or ".." in name or ":" in name:
+        return False
+    return True
+
+
 def _is_safe_rel(rel: str) -> bool:
-    """導入記録の相対として置けるか（絶対・`..`・`:`・空を断る）。"""
     if not rel or not rel.strip():
         return False
     probe = rel.replace("\\", "/")
@@ -68,43 +75,16 @@ def _is_safe_rel(rel: str) -> bool:
     return True
 
 
-def _confined_path(app: Path, rel: str) -> Path | None:
-    """app配下に収まる実パスを返す。外へ出るものは None。"""
+def _confined_path(base: Path, rel: str) -> Path | None:
     if not _is_safe_rel(rel):
         return None
     try:
-        base = app.resolve()
-        target = (app / PurePosixPath(rel).as_posix()).resolve()
-        target.relative_to(base)
+        root = base.resolve()
+        target = (base / PurePosixPath(rel).as_posix()).resolve()
+        target.relative_to(root)
     except (OSError, ValueError):
         return None
     return target
-
-
-def _prune_empty_dirs(app: Path, rels: list[str], *, roots: set[Path]) -> None:
-    """削除済みファイルの親フォルダが空であれば roots 未満まで畳む。"""
-    try:
-        base = app.resolve()
-        resolved_roots = {r.resolve() for r in roots}
-    except OSError:
-        base = app
-        resolved_roots = set(roots)
-    for rel in rels:
-        confined = _confined_path(app, rel)
-        if confined is None:
-            continue
-        folder = confined.parent
-        while folder != base and folder not in resolved_roots and folder.is_dir():
-            try:
-                next(folder.iterdir())
-                break
-            except StopIteration:
-                try:
-                    folder.rmdir()
-                except OSError as e:
-                    logger.warning(f"空フォルダを消せません: {folder}（{e}）")
-                    break
-                folder = folder.parent
 
 
 def _atomic_copy(src: Path, dst: Path) -> None:
@@ -115,6 +95,21 @@ def _atomic_copy(src: Path, dst: Path) -> None:
     try:
         shutil.copy2(src, tmp_name)
         os.replace(tmp_name, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_json(path: Path, data: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp_meta_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp_name, path)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -151,21 +146,22 @@ class UninstallResult:
 
 @dataclass
 class InstalledRecord:
-    """導入記録。InstalledPacks/<name>.json の中身そのもの。"""
+    """導入記録。`Packs/<name>/.installed.json` と `pokecon.json` から構成される。"""
 
     name: str
     version: str
     author: str
     description: str
-    entry: str
     minAppVersion: str
     templates: list[str]
     files: list[str]
     installed_at: str
     zip_name: str
+    commands: list[str] = field(default_factory=list)
+    entry: str = ""
     dependencies: list[str] = field(default_factory=list)
-    format: int = 0
-    kind: str = "script"
+    format: int = 1
+    kind: str = "task"
     requires: list[str] = field(default_factory=list)
     pack_dir: str = ""
 
@@ -179,56 +175,109 @@ class InstalledRecord:
         deps = [str(v) for v in raw_deps] if isinstance(raw_deps, list) else []
         raw_req = data.get("requires", [])
         reqs = [str(v) for v in raw_req] if isinstance(raw_req, list) else []
+        raw_cmds = data.get("commands")
+        if isinstance(raw_cmds, list):
+            cmds = [str(v) for v in raw_cmds]
+        else:
+            ent = str(data.get("entry", "") or "")
+            cmds = [ent] if ent else []
+        entry = cmds[0] if cmds else str(data.get("entry", "") or "")
         return InstalledRecord(
             name=str(data["name"]),
             version=str(data["version"]),
             author=str(data["author"]),
             description=str(data["description"]),
-            entry=str(data.get("entry", "")),
             minAppVersion=str(data["minAppVersion"]),
-            templates=[str(v) for v in data["templates"]],
-            files=[str(v) for v in data["files"]],
-            installed_at=str(data["installed_at"]),
-            zip_name=str(data["zip_name"]),
+            templates=[str(v) for v in data.get("templates", [])],
+            files=[str(v) for v in data.get("files", [])],
+            installed_at=str(data.get("installed_at", "")),
+            zip_name=str(data.get("zip_name", "")),
+            commands=cmds,
+            entry=entry,
             dependencies=deps,
-            format=int(data.get("format", 0)),
-            kind=str(data.get("kind", "script")),
+            format=1,
+            kind=str(data.get("kind", "task")),
             requires=reqs,
             pack_dir=str(data.get("pack_dir", "")),
         )
 
 
-def _record_path(app_dir: Path, name: str) -> Path:
-    return app_dir / RECORD_DIRNAME / f"{name}.json"
+def _packs_dir(app_dir: Path) -> Path:
+    return app_dir / PACKS_DIRNAME
+
+
+def _record_from_manifest(
+    app: Path, pdir: Path, manifest: pack_manifest.PackManifest
+) -> InstalledRecord:
+    files = sorted(
+        f"Packs/{manifest.name}/{fp.relative_to(pdir).as_posix()}"
+        for fp in pdir.rglob("*")
+        if fp.is_file() and fp.name != INSTALLED_META_FILENAME
+    )
+    return InstalledRecord(
+        name=manifest.name,
+        version=manifest.version,
+        author=manifest.author,
+        description=manifest.description,
+        minAppVersion=manifest.minAppVersion,
+        templates=list(manifest.templates),
+        files=files,
+        installed_at="",
+        zip_name="",
+        commands=list(manifest.commands),
+        entry=manifest.entry,
+        dependencies=[],
+        format=1,
+        kind=manifest.kind,
+        requires=list(manifest.requires),
+        pack_dir=f"Packs/{manifest.name}",
+    )
 
 
 def read_record(app_dir: str | Path, name: str) -> InstalledRecord | None:
-    """導入記録を読む。無ければ None（壊れていれば警告して None）。"""
-    path = _record_path(Path(app_dir), name)
-    if not path.is_file():
+    """パック記録を読む。`.installed.json` 無しでも `pokecon.json` から組み立てる。"""
+    if not _is_safe_pack_name(name):
         return None
-    try:
-        return InstalledRecord.from_json(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as e:
-        logger.warning(f"導入記録を読めません: {path}（{e}）")
+    app = Path(app_dir)
+    pdir = _packs_dir(app) / name
+    if not pdir.is_dir() or pdir.is_symlink():
         return None
+    meta_path = pdir / INSTALLED_META_FILENAME
+    if meta_path.is_file():
+        try:
+            return InstalledRecord.from_json(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as e:
+            logger.warning(f"導入記録を読めません: {meta_path}（{e}）")
+            return None
+    manifest_path = pdir / pack_manifest.MANIFEST_FILENAME
+    if manifest_path.is_file():
+        try:
+            manifest = pack_manifest.load_manifest(manifest_path)
+        except ValueError as e:
+            logger.warning(f"パック manifest を読めません: {manifest_path}（{e}）")
+            return None
+        return _record_from_manifest(app, pdir, manifest)
+    return None
 
 
 def list_installed(app_dir: str | Path) -> list[InstalledRecord]:
-    """導入済みの一覧を名前順で返す。"""
-    base = Path(app_dir) / RECORD_DIRNAME
+    """`Packs/` 配下の導入済み・ローカル配置パック一覧を名前順で返す。"""
+    base = _packs_dir(Path(app_dir))
     if not base.is_dir():
         return []
     records: list[InstalledRecord] = []
-    for path in sorted(base.glob("*.json")):
-        rec = read_record(base.parent, path.stem)
+    for pdir in sorted(base.iterdir()):
+        if not pdir.is_dir() or pdir.is_symlink():
+            continue
+        if pdir.name.startswith(".") or pdir.name == DRAFT_PACK_NAME:
+            continue
+        rec = read_record(base.parent, pdir.name)
         if rec is not None:
             records.append(rec)
     return records
 
 
 def _clean_dep_names(packages: list[str]) -> list[str]:
-    """重複を除いた依存名の一覧を返す（順序は保つ）。"""
     cleaned: list[str] = []
     for name in packages:
         item = name.strip()
@@ -243,18 +292,7 @@ def install_dependencies(
     allow_install_deps: bool = False,
     timeout: float = DEPS_INSTALL_TIMEOUT,
 ) -> InstallResult:
-    """不足依存を pip で導入する。承認が無ければ実行せず confirm で返す。
-
-    承認ゲートを先に置く。allow_install_deps が偽なら subprocess へは
-    一切触らず confirm-install-deps で止める（自動導入はしない）。
-    実行系は sys.executable -m pip install を blocking run で呼び、
-    stdout/stderr を捕捉する（代替手段: uv pip install）。
-    失敗・タイムアウトは failed にして出力を残す。Popen は使わない
-    （短命の pip 呼び出しに非同期化の証拠が無いため）。
-    """
-    # 供給網の注意：承認済み・版固定のパッケージだけを通す。ここでは
-    # 呼び出し側が confirm-install-deps で示した名前だけを受け、形の
-    # 怪しいものは実行前に落とす。
+    """不足依存を pip で導入する。承認が無ければ実行せず confirm で返す。"""
     targets = _clean_dep_names(list(packages))
     if not allow_install_deps:
         return InstallResult(
@@ -277,7 +315,7 @@ def install_dependencies(
             )
     try:
         done = subprocess.run(
-            [sys.executable, "-m", "pip", "install", *targets],
+            [sys.executable, "-m", "pip", "install", "--", *targets],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -327,8 +365,8 @@ def install_dependencies(
 
 
 def _check_pack_requires(app: Path, manifest: pack_manifest.PackManifest) -> list[str]:
-    """format: 1 の requires 依存パック不足一覧を返す。"""
-    if manifest.format != 1 or not manifest.requires:
+    """`requires` 依存パック不足一覧を返す。"""
+    if not manifest.requires:
         return []
     unsatisfied: list[str] = []
     for req in manifest.requires:
@@ -341,18 +379,8 @@ def _check_pack_requires(app: Path, manifest: pack_manifest.PackManifest) -> lis
             op = "=="
         else:
             r_name, r_ver = req.strip(), ""
-        dep_ver: str | None = None
         rec_dep = read_record(app, r_name)
-        if rec_dep is not None:
-            dep_ver = rec_dep.version
-        else:
-            # promote_pack でローカル配置されたパックの manifest.json も認識する
-            local_mf = app / "Packs" / r_name / pack_manifest.MANIFEST_FILENAME
-            if local_mf.is_file():
-                try:
-                    dep_ver = pack_manifest.load_manifest(local_mf).version
-                except Exception:
-                    dep_ver = None
+        dep_ver = rec_dep.version if rec_dep is not None else None
         if dep_ver is None:
             unsatisfied.append(f"{req}（未導入）")
         elif r_ver and op == "==":
@@ -367,90 +395,47 @@ def _collect_missing_deps(
     staged: Path, manifest: pack_manifest.PackManifest
 ) -> list[str]:
     missing: list[str] = []
-    if manifest.entry:
-        staged_entry = (
-            staged
-            / "Commands"
-            / "PythonCommands"
-            / PurePosixPath(manifest.entry).as_posix()
-        )
-        missing.extend(pack_zip.missing_third_party(staged_entry))
-    if manifest.format == 1:
-        for lib_rel in manifest.lib:
-            lib_entry = staged / PurePosixPath(lib_rel).as_posix()
-            if lib_entry.is_file():
-                for m_pkg in pack_zip.missing_third_party(lib_entry):
-                    if m_pkg not in missing:
-                        missing.append(m_pkg)
+    if manifest.commands:
+        for rel in manifest.commands:
+            cmd_file = staged / "commands" / PurePosixPath(rel).as_posix()
+            if cmd_file.is_file():
+                for pkg in pack_zip.missing_third_party(cmd_file):
+                    if pkg not in missing:
+                        missing.append(pkg)
+    for lib_rel in manifest.lib:
+        lib_entry = staged / PurePosixPath(lib_rel).as_posix()
+        if lib_entry.is_file():
+            for pkg in pack_zip.missing_third_party(lib_entry):
+                if pkg not in missing:
+                    missing.append(pkg)
     return missing
 
 
-def _collect_install_pairs(
-    staged: Path, manifest: pack_manifest.PackManifest
-) -> tuple[list[str], list[tuple[str, str]]]:
-    src_rels: list[str] = []
-    if manifest.entry:
-        entry_rel = (
-            "Commands/PythonCommands/" + PurePosixPath(manifest.entry).as_posix()
-        )
-        src_rels.append(entry_rel)
-        json_rel = PurePosixPath(entry_rel).with_suffix(".blockly.json").as_posix()
+def _collect_src_rels(staged: Path, manifest: pack_manifest.PackManifest) -> list[str]:
+    rels: list[str] = []
+    for cmd in manifest.commands:
+        cmd_rel = "commands/" + PurePosixPath(cmd).as_posix()
+        rels.append(cmd_rel)
+        json_rel = PurePosixPath(cmd_rel).with_suffix(".blockly.json").as_posix()
         if (staged / json_rel).is_file():
-            src_rels.append(json_rel)
-    src_rels.extend(
-        "Template/" + PurePosixPath(t).as_posix() for t in manifest.templates
-    )
-    if manifest.format == 1:
-        for opt_rel in (manifest.skill, manifest.scenes, manifest.regions):
-            if opt_rel:
-                src_rels.append(PurePosixPath(opt_rel).as_posix())
-        src_rels.extend(PurePosixPath(w).as_posix() for w in manifest.watch)
-        src_rels.extend(PurePosixPath(lb).as_posix() for lb in manifest.lib)
-        if (staged / pack_manifest.MANIFEST_FILENAME).is_file():
-            src_rels.append(pack_manifest.MANIFEST_FILENAME)
-        pack_prefix = f"Packs/{manifest.name}/"
-        rels = [f"{pack_prefix}{r}" for r in src_rels]
-    else:
-        rels = list(src_rels)
-    return rels, list(zip(src_rels, rels, strict=True))
-
-
-def _cleanup_after_install(
-    app: Path,
-    old: InstalledRecord | None,
-    manifest: pack_manifest.PackManifest,
-    new_rels: list[str],
-    migrating_v0_to_v1: bool,
-) -> None:
-    if migrating_v0_to_v1 and old is not None:
-        _remove_migrated_v0_files(app, old)
-    elif old is not None and old.format == 1 and manifest.format == 1:
-        obsolete = sorted(set(old.files) - set(new_rels))
-        for obs_rel in obsolete:
-            obs_path = _confined_path(app, obs_rel)
-            if obs_path is not None and obs_path.is_file():
-                try:
-                    obs_path.unlink()
-                except OSError as exc:
-                    logger.warning(f"旧パックファイル削除に失敗: {obs_rel} ({exc})")
-
-
-def _remove_migrated_v0_files(app: Path, old: InstalledRecord) -> None:
-    """v0 フラット配置ファイルを削除して二重ロードを防ぐ。"""
-    for old_rel in old.files:
-        old_path = _confined_path(app, old_rel)
-        if old_path is not None and old_path.is_file():
-            try:
-                old_path.unlink()
-            except OSError as e:
-                logger.warning(
-                    f"v0→v1 移行で旧ファイルを削除できません: {old_path}（{e}）"
-                )
-    _prune_empty_dirs(
-        app,
-        old.files,
-        roots={app / "Commands" / "PythonCommands", app / "Template"},
-    )
+            rels.append(json_rel)
+    for tpl in manifest.templates:
+        rels.append("templates/" + PurePosixPath(tpl).as_posix())
+    for opt_rel in (manifest.skill, manifest.scenes, manifest.regions, manifest.blocks):
+        if opt_rel:
+            rels.append(PurePosixPath(opt_rel).as_posix())
+    rels.extend(PurePosixPath(w).as_posix() for w in manifest.watch)
+    rels.extend(PurePosixPath(lb).as_posix() for lb in manifest.lib)
+    if (staged / pack_manifest.MANIFEST_FILENAME).is_file():
+        rels.append(pack_manifest.MANIFEST_FILENAME)
+    # 重複除去（順序維持）
+    seen: set[str] = set()
+    unique: list[str] = []
+    for r in rels:
+        if r not in seen:
+            seen.add(r)
+            unique.append(r)
+    return unique
 
 
 def install_zip(
@@ -461,7 +446,7 @@ def install_zip(
     allow_install_deps: bool = False,
     app_version: str = APP_VERSION,
 ) -> InstallResult:
-    """配布zipを導入する。上書き・不足依存が必要なら確認状態で返す。"""
+    """配布zip（format: 1）を `Packs/<name>/` へ導入する。"""
     app = Path(app_dir)
     with tempfile.TemporaryDirectory(prefix="pokecon_pack_") as tmp:
         staged = Path(tmp) / "staged"
@@ -484,6 +469,12 @@ def install_zip(
                 message="配布物が不正です:\n- " + "\n- ".join(report.errors),
             )
         manifest = report.manifest
+        if not _is_safe_pack_name(manifest.name):
+            return InstallResult(
+                status="failed",
+                manifest=manifest,
+                message=f"不正なパック名です: {manifest.name!r}",
+            )
         if not _is_app_compatible(manifest.minAppVersion, app_version):
             return InstallResult(
                 status="failed",
@@ -515,6 +506,8 @@ def install_zip(
                     f"（{', '.join(missing)}）。導入してよいですか。"
                 ),
             )
+
+        dst_dir = _packs_dir(app) / manifest.name
         old = read_record(app, manifest.name)
         if old is not None and not allow_overwrite:
             if old.version == manifest.version:
@@ -534,23 +527,16 @@ def install_zip(
                     f"版 {manifest.version} に更新します。上書きしてよいですか。"
                 ),
             )
-        is_v1 = manifest.format == 1
-        rels, file_pairs = _collect_install_pairs(staged, manifest)
-        if old is None:
-            collisions: list[str] = []
-            for rel in rels:
-                confined = _confined_path(app, rel)
-                if confined is not None and confined.exists():
-                    collisions.append(rel)
-            if collisions:
-                return InstallResult(
-                    status="failed",
-                    manifest=manifest,
-                    message=(
-                        f"既存のファイルと衝突します: {', '.join(collisions)}"
-                        "（手動で退避してから導入してください）"
-                    ),
-                )
+        if old is None and dst_dir.exists():
+            return InstallResult(
+                status="failed",
+                manifest=manifest,
+                message=(
+                    f"既存のフォルダと衝突します: Packs/{manifest.name}"
+                    "（手動で退避してから導入してください）"
+                ),
+            )
+
         deps_result: InstallResult | None = None
         if missing and allow_install_deps:
             deps_result = install_dependencies(list(missing), allow_install_deps=True)
@@ -567,103 +553,104 @@ def install_zip(
                         f"{manifest.name} の依存を導入できません: {deps_result.message}"
                     ),
                 )
+
+        src_rels = _collect_src_rels(staged, manifest)
+        # テスト・モック経由の validate_staged バイパス時も外向き相対パスを拒否する
+        unsafe_rels = [r for r in src_rels if not _is_safe_rel(r)]
+        if manifest.entry and not _is_safe_rel(manifest.entry):
+            unsafe_rels.append(manifest.entry)
+        if unsafe_rels:
+            return InstallResult(
+                status="failed",
+                manifest=manifest,
+                message=f"不正な相対パスが含まれています: {', '.join(unsafe_rels)}",
+            )
+        pack_rels = [f"Packs/{manifest.name}/{r}" for r in src_rels]
+
         stamp = (
             time.strftime("%Y%m%d_%H%M%S") + f"_{time.time_ns() % 1_000_000_000:09d}"
         )
-        backup_root = app / RECORD_DIRNAME / BACKUP_DIRNAME / f"{manifest.name}_{stamp}"
+        backup_dir = _packs_dir(app) / BACKUP_DIRNAME / f"{manifest.name}_{stamp}"
         backed = False
-        backed_rels: set[str] = set()
-        migrating_v0_to_v1 = (
-            old is not None and old.format == 0 and manifest.format == 1
+        if dst_dir.is_dir():
+            try:
+                backup_dir.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(dst_dir, backup_dir, symlinks=True)
+                backed = True
+            except OSError as e:
+                logger.warning(f"導入前の退避に失敗: {e}")
+                return InstallResult(status="failed", message=f"導入できません: {e}")
+
+        staging_dst = (
+            _packs_dir(app)
+            / f".staging_{manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
         )
+        old_tmp = (
+            _packs_dir(app)
+            / f".old_{manifest.name}_{time.time_ns() % 1_000_000_000:09d}"
+        )
+        moved_old = False
         try:
-            for rel in rels:
-                confined = _confined_path(app, rel)
-                if confined is None:
-                    logger.warning(f"不正な配置のため導入を止めます: {rel!r}")
-                    return InstallResult(
-                        status="failed", message=f"配布物が不正です: {rel!r}"
-                    )
-                existed = confined
-                if existed.is_file():
-                    target = backup_root / PurePosixPath(rel).as_posix()
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(existed, target)
-                    backed = True
-                    backed_rels.add(rel)
-            if migrating_v0_to_v1 and old is not None:
-                for old_rel in old.files:
-                    old_path = _confined_path(app, old_rel)
-                    if old_path is not None and old_path.is_file():
-                        target = backup_root / PurePosixPath(old_rel).as_posix()
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(old_path, target)
-                        backed = True
+            staging_dst.mkdir(parents=True, exist_ok=True)
+            for rel in src_rels:
+                src = _confined_path(staged, rel)
+                dst = _confined_path(staging_dst, rel)
+                if src is None or dst is None:
+                    raise OSError(f"不正な配置です: {rel!r}")
+                _atomic_copy(src, dst)
+            record = InstalledRecord(
+                name=manifest.name,
+                version=manifest.version,
+                author=manifest.author,
+                description=manifest.description,
+                minAppVersion=manifest.minAppVersion,
+                templates=list(manifest.templates),
+                files=pack_rels,
+                installed_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+                zip_name=Path(zip_path).name,
+                commands=list(manifest.commands),
+                entry=manifest.entry,
+                dependencies=(
+                    list(deps_result.installed_deps) if deps_result is not None else []
+                ),
+                format=1,
+                kind=manifest.kind,
+                requires=list(manifest.requires),
+                pack_dir=f"Packs/{manifest.name}",
+            )
+            _atomic_write_json(staging_dst / INSTALLED_META_FILENAME, asdict(record))
+            if dst_dir.exists():
+                os.replace(dst_dir, old_tmp)
+                moved_old = True
+            os.replace(staging_dst, dst_dir)
+            if moved_old and old_tmp.exists():
+                shutil.rmtree(old_tmp, ignore_errors=True)
         except OSError as e:
-            logger.warning(f"導入前の退避に失敗: {e}")
-            return InstallResult(status="failed", message=f"導入できません: {e}")
-        copied: list[str] = []
-        try:
-            for src_rel, dst_rel in file_pairs:
-                dst_confined = _confined_path(app, dst_rel)
-                if dst_confined is None:
-                    raise OSError(f"不正な配置です: {dst_rel!r}")
-                src = staged / PurePosixPath(src_rel).as_posix()
-                _atomic_copy(src, dst_confined)
-                copied.append(dst_rel)
-        except OSError as e:
-            for rel in copied:
+            if staging_dst.exists():
+                shutil.rmtree(staging_dst, ignore_errors=True)
+            if moved_old and old_tmp.exists() and not dst_dir.exists():
                 try:
-                    backup_file = backup_root / PurePosixPath(rel).as_posix()
-                    dst = _confined_path(app, rel)
-                    if dst is None:
-                        continue
-                    if rel in backed_rels and backup_file.is_file():
-                        _atomic_copy(backup_file, dst)
-                    else:
-                        try:
-                            dst.unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    os.replace(old_tmp, dst_dir)
+                except OSError:
+                    pass
+            elif backed and not dst_dir.exists() and backup_dir.is_dir():
+                try:
+                    shutil.copytree(backup_dir, dst_dir, symlinks=True)
                 except OSError:
                     pass
             logger.warning(f"導入に失敗し書き戻しました: {e}")
             return InstallResult(
                 status="failed", message=f"導入に失敗しました（書き戻しました）: {e}"
             )
-        _cleanup_after_install(app, old, manifest, rels, migrating_v0_to_v1)
-        record = InstalledRecord(
-            name=manifest.name,
-            version=manifest.version,
-            author=manifest.author,
-            description=manifest.description,
-            entry=manifest.entry,
-            minAppVersion=manifest.minAppVersion,
-            templates=list(manifest.templates),
-            files=rels,
-            installed_at=time.strftime("%Y-%m-%d %H:%M:%S"),
-            zip_name=Path(zip_path).name,
-            dependencies=(
-                list(deps_result.installed_deps) if deps_result is not None else []
-            ),
-            format=manifest.format,
-            kind=manifest.kind,
-            requires=list(manifest.requires),
-            pack_dir=f"Packs/{manifest.name}" if is_v1 else "",
-        )
-        rec_path = _record_path(app, manifest.name)
-        rec_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_rec = rec_path.with_name(rec_path.name + ".tmp")
-        tmp_rec.write_text(record.to_json() + "\n", encoding="utf-8")
-        os.replace(tmp_rec, rec_path)
-        logger.info(f"導入: {manifest.name} 版{manifest.version}（{len(rels)}件）")
+
+        logger.info(f"導入: {manifest.name} 版{manifest.version}（{len(pack_rels)}件）")
         return InstallResult(
             status="installed",
             manifest=manifest,
-            files=rels,
+            files=pack_rels,
             warnings=list(report.warnings),
             missing=list(missing),
-            backup_rel=backup_root.relative_to(app).as_posix() if backed else None,
+            backup_rel=backup_dir.relative_to(app).as_posix() if backed else None,
             installed_deps=(
                 list(deps_result.installed_deps) if deps_result is not None else []
             ),
@@ -671,95 +658,49 @@ def install_zip(
             deps_stderr=deps_result.deps_stderr if deps_result is not None else "",
             message=(
                 f"導入しました: {manifest.name} 版{manifest.version}"
-                f"（{len(rels)}件： manifestを除く）"
+                f"（{len(pack_rels)}件）"
                 + ("。上書き前の写しを残しました" if backed else "")
             ),
         )
 
 
 def uninstall_package(app_dir: str | Path, name: str) -> UninstallResult:
-    """導入記録に従って実体を消す。空になった配下フォルダだけ畳む。"""
+    """`Packs/<name>/` を丸ごと安全に削除する。"""
     app = Path(app_dir)
-    if not name or "/" in name or "\\" in name or ".." in name or ":" in name:
+    if not _is_safe_pack_name(name) or name == DRAFT_PACK_NAME:
         return UninstallResult(status="failed", message=f"不正な名前です: {name}")
-    rec = read_record(app, name)
-    if rec is None:
+    packs_root = _packs_dir(app)
+    pdir = packs_root / name
+    if not pdir.is_dir() or pdir.is_symlink():
         return UninstallResult(status="failed", message=f"導入記録がありません: {name}")
-    removed: list[str] = []
-    failed: list[str] = []
-    missing: list[str] = []
-    skipped: list[str] = []
-    for rel in rec.files:
-        path = _confined_path(app, rel)
-        if path is None:
-            logger.warning(f"不正な記録パスを無視します: {rel!r}")
-            skipped.append(rel)
-            continue
-        if path.is_file():
-            try:
-                path.unlink()
-            except OSError as e:
-                logger.warning(f"削除できません: {path}（{e}）")
-                failed.append(rel)
-            else:
-                removed.append(rel)
-        else:
-            missing.append(rel)
-    try:
-        base = app.resolve()
-        roots = {
-            (app / "Commands" / "PythonCommands").resolve(),
-            (app / "Template").resolve(),
-            (app / "Packs").resolve(),
-        }
-    except OSError:
-        base = app
-        roots = {app / "Commands" / "PythonCommands", app / "Template", app / "Packs"}
-    for rel in rec.files:
-        confined = _confined_path(app, rel)
-        if confined is None:
-            continue
-        folder = confined.parent
-        while folder != base and folder not in roots and folder.is_dir():
-            try:
-                next(folder.iterdir())
-                break
-            except StopIteration:
-                try:
-                    folder.rmdir()
-                except OSError as e:
-                    logger.warning(f"空フォルダを消せません: {folder}（{e}）")
-                    break
-                folder = folder.parent
-    record_failed = False
-    if failed:
-        # 実体が残っているのに記録だけ消すと、所有権が分からず再試行できない。
-        # 失敗したときは記録を残し、利用者が原因を直してから削除し直せるようにする。
-        logger.warning(f"削除に失敗したため導入記録を残します: {name}")
-    else:
-        try:
-            _record_path(app, name).unlink(missing_ok=True)
-        except OSError as e:
-            logger.warning(f"導入記録を消せません: {name}（{e}）")
-            record_failed = True
-    logger.info(f"削除: {name}（{len(removed)}件）")
-    if failed or record_failed:
-        message = (
-            f"削除できませんでした: {name}"
-            f"（削除 {len(removed)}件 / 失敗 {len(failed)}件）"
+    if not (pdir / pack_manifest.MANIFEST_FILENAME).is_file():
+        return UninstallResult(
+            status="failed",
+            message=f"pokecon.json が見つからないため削除しません: {name}",
         )
-        if failed:
-            message += f"。残ったもの: {', '.join(failed)}"
-        if record_failed:
-            message += "。導入記録を消せませんでした"
-    else:
-        message = f"削除しました: {name}（{len(removed)}件）"
-    if missing:
-        message += f"。見つからなかったもの: {', '.join(missing)}"
-    if skipped:
-        message += f"。無視したもの: {', '.join(skipped)}"
+    try:
+        resolved = pdir.resolve()
+        resolved.relative_to(packs_root.resolve())
+    except (OSError, ValueError):
+        return UninstallResult(status="failed", message=f"不正な配置です: {name}")
+
+    removed = sorted(
+        f"Packs/{name}/{fp.relative_to(pdir).as_posix()}"
+        for fp in pdir.rglob("*")
+        if fp.is_file()
+    )
+    try:
+        shutil.rmtree(pdir)
+    except OSError as e:
+        logger.warning(f"削除できません: {pdir}（{e}）")
+        return UninstallResult(
+            status="failed",
+            message=f"削除できませんでした: {name}（{e}）",
+            removed=[],
+        )
+    logger.info(f"削除: {name}（{len(removed)}件）")
     return UninstallResult(
-        status="failed" if failed or record_failed else "removed",
-        message=message,
+        status="removed",
+        message=f"削除しました: {name}（{len(removed)}件）",
         removed=removed,
     )

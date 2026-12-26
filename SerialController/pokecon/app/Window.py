@@ -581,9 +581,12 @@ class PokeControllerApp:
         """オプトイン Local Control API を起動する（累積階層: direct_input ⊃ write ⊃ readonly）。"""
         try:
             from pokecon.app.control_adapter import AppControlAdapter
+            from pokecon.runtime.blockly import get_shared_blockly_stack
             from pokecon.runtime.control_server import ControlServer
 
             adapter = AppControlAdapter(self, base_dir=BASE_DIR)
+            stack = get_shared_blockly_stack(BASE_DIR)
+            stack.trial_manager.set_bridge(adapter.make_blockly_trial_bridge())
             server = ControlServer(
                 adapter,
                 base_dir=BASE_DIR,
@@ -592,6 +595,7 @@ class PokeControllerApp:
                 if (enable_write or allow_direct_input)
                 else None,
                 allow_direct_input=bool(allow_direct_input),
+                blockly_stack=stack,
             )
             server.start()
             self._control_adapter = adapter
@@ -678,9 +682,9 @@ class PokeControllerApp:
         # 知らない。Window が両者をつなぐ）。
         def _recording_now() -> bool:
             try:
-                from pokecon.ui import blockly_editor
+                from pokecon.ui.blockly import launcher as blockly_launcher
 
-                return bool(blockly_editor.is_recording())
+                return bool(blockly_launcher.is_blockly_recording())
             except Exception:
                 return False
 

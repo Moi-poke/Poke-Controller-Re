@@ -10,7 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
-from pokecon.runtime import blockly_match
+from pokecon.runtime import vision_helpers
 
 
 def _frame() -> np.ndarray:
@@ -37,7 +37,7 @@ def _app_with_template(base: Path, frame: np.ndarray) -> Path:
 
 def test_upload_array_decodes_once() -> None:
     """uploadのbase64→画像はimdecode1回で済ませる。"""
-    decode_once = getattr(blockly_match, "decode_upload_array", None)
+    decode_once = getattr(vision_helpers, "decode_upload_array", None)
     assert callable(decode_once), "decode_upload_array がありません（二重復号のまま）"
     raw = _png(_frame())
     b64 = base64.b64encode(raw).decode()
@@ -63,18 +63,18 @@ def test_upload_array_decodes_once() -> None:
 
 def test_upload_array_messages_match_bytes_api() -> None:
     """検証文言は従来のbytes APIと同一（HTTP応答をずらさない）。"""
-    decode_once = getattr(blockly_match, "decode_upload_array", None)
+    decode_once = getattr(vision_helpers, "decode_upload_array", None)
     assert callable(decode_once)
     # 不正base64
     with pytest.raises(ValueError) as e1:
-        blockly_match.decode_upload_image("!!! not base64 !!!")
+        vision_helpers.decode_upload_image("!!! not base64 !!!")
     with pytest.raises(ValueError) as e2:
         decode_once("!!! not base64 !!!")
     assert str(e2.value) == str(e1.value)
     # 巨大申告
-    big = base64.b64encode(b"x" * (blockly_match.MAX_UPLOAD_BYTES + 1)).decode()
+    big = base64.b64encode(b"x" * (vision_helpers.MAX_UPLOAD_BYTES + 1)).decode()
     with pytest.raises(ValueError) as e3:
-        blockly_match.decode_upload_image(big)
+        vision_helpers.decode_upload_image(big)
     with pytest.raises(ValueError) as e4:
         decode_once(big)
     assert str(e4.value) == str(e3.value)
@@ -85,7 +85,7 @@ def test_match_accepts_ndarray_without_frame_redecode(tmp_path: Path) -> None:
     frame = _frame()
     app = _app_with_template(tmp_path, frame)
     # ndarray受付が無い現状は失敗（RED）するはず。
-    res = blockly_match.match_template(app, frame, "pack/part.png", 0.7)
+    res = vision_helpers.match_template(app, frame, "pack/part.png", 0.7)
     assert res.status == "ok"
     assert res.matched is True
     assert res.rect == {"x": 60, "y": 30, "width": 80, "height": 40}
@@ -105,7 +105,7 @@ def test_match_ndarray_skips_frame_imdecode(tmp_path: Path) -> None:
             return orig(arr, flags)  # type: ignore[call-overload]
 
         _cv2.imdecode = counting  # type: ignore[assignment]
-        res = blockly_match.match_template(app, frame, "pack/part.png", 0.7)
+        res = vision_helpers.match_template(app, frame, "pack/part.png", 0.7)
     finally:
         import cv2 as _cv2b
 

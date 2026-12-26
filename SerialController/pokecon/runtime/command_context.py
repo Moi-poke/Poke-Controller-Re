@@ -146,6 +146,7 @@ class ScreenHandle:
         active_pack: str | None = None,
         requires: tuple[str, ...] = (),
         check_alive: Callable[[], None] | None = None,
+        command: Any = None,
     ) -> None:
         self._run_id = run_id
         self._store = store
@@ -154,6 +155,8 @@ class ScreenHandle:
         self._active_pack = active_pack
         self._requires = tuple(requires)
         self._check_alive = check_alive
+        self._command = command
+        self._watch_coordinators: dict[tuple[str | None, str], Any] = {}
 
     def _get_frame(self) -> Any | None:
         if self._frame_getter is None:
@@ -350,6 +353,44 @@ class ScreenHandle:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+
+    def check_watch(
+        self,
+        rule: str = "",
+        *,
+        pack: str | None = None,
+        force: bool = True,
+    ) -> list[str]:
+        """同一コマンドスレッド上で `watch/*.yaml` ルールを協調評価・回復する。"""
+        from pokecon.paths import BASE_DIR
+        from pokecon.runtime.watch_runner import WatchCoordinator, load_watch_rules
+
+        key = (pack, str(rule or "").strip())
+        coord = self._watch_coordinators.get(key)
+        if coord is None:
+            app_dir = self._app_dir or BASE_DIR
+            roots = resolve_pack_roots(
+                app_dir,
+                pack=pack,
+                active_pack=self._active_pack,
+                requires=self._requires,
+            )
+            rules = load_watch_rules(roots)
+            if key[1]:
+                rules = [r for r in rules if r.name == key[1]]
+            if not rules:
+                return []
+            coord = WatchCoordinator(
+                rules,
+                app_dir=app_dir,
+                pack=pack,
+                active_pack=self._active_pack,
+                requires=self._requires,
+                frame_getter=self._get_frame,
+                command=self._command,
+            )
+            self._watch_coordinators[key] = coord
+        return list(coord.poll(force=force))
 
     def keep(self, name: str = "frame", *, quality: int = 85) -> str | None:
         if self._store is None:

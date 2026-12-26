@@ -1,6 +1,6 @@
 # Blockly エージェント authoring の検証計画
 
-[Blockly 共通手順](blockly-agent/README.md) と [CLI](../tools/blockly_agent.py) の検証範囲を、実機なしで確認できる範囲と、実機・GUI が必要な範囲に分ける。上から順に実行し、下へ行くほど人手とハードウェアが要る。導入は [外部 AI の利用手順](AI_AUTOMATION.md)、作例は [共通の examples](blockly-agent/examples/) を参照する。
+[Blockly 共通手順](blockly-agent/README.md) と [CLI](../tools/pokecon_ctl.py) の検証範囲を、実機なしで確認できる範囲と、実機・GUI が必要な範囲に分ける。上から順に実行し、下へ行くほど人手とハードウェアが要る。導入は [外部 AI の利用手順](AI_AUTOMATION.md)、作例は [共通の examples](blockly-agent/examples/) を参照する。
 
 以下の固定開発者パス、Orca、managed Chromium は過去の検証例であり、利用者の必須環境ではない。実測欄は記載日の記録であり、文書整理時の再検証結果を意味しない。
 

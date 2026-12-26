@@ -904,6 +904,79 @@ class AppControlAdapter:
             "invalid_request", f"未対応の action です: {action}", status=400
         )
 
+    def reload_commands(self) -> None:
+        """Blockly 保存・削除・リネーム後にコマンド一覧を安全に再読込する（busy 時はスキップ）。"""
+
+        def _do_reload() -> None:
+            runner = getattr(self._app, "runner", None)
+            panel = getattr(self._app, "command_panel", None)
+            if runner is None or panel is None:
+                return
+            if runner.is_busy():
+                return
+            panel.reloadCommands()
+
+        try:
+            self._call_on_gui(_do_reload)
+        except Exception as exc:
+            logger.debug(f"Blockly 後の reload_commands をスキップ: {exc}")
+
+    def make_blockly_trial_bridge(self) -> Any:
+        """Control API 経由の Blockly 試し実行を本体 GUI スレッドへ橋渡しする。"""
+        from pokecon.runtime.blockly.trial import TrialRunnerBridge
+
+        def _is_busy() -> bool:
+            runner = getattr(self._app, "runner", None)
+            return bool(runner.is_busy()) if runner is not None else False
+
+        def _start_cmd(cls: type, inputs: dict[str, Any]) -> str | None:
+            def _run() -> str | None:
+                panel = getattr(self._app, "command_panel", None) or self._app
+                fn = getattr(panel, "start_external_command", None)
+                if not callable(fn):
+                    return "本体が外部コマンド起動に対応していません。"
+                return fn(cls, inputs)
+
+            return self._call_on_gui(_run)
+
+        def _stop_cmd() -> None:
+            def _stop() -> None:
+                panel = getattr(self._app, "command_panel", None) or self._app
+                fn = getattr(panel, "stopPlay", None)
+                if callable(fn):
+                    fn()
+
+            try:
+                self._call_on_gui(_stop)
+            except Exception as exc:
+                logger.debug(f"Blockly stopPlay 呼び出し失敗: {exc}")
+
+        def _get_running() -> Any | None:
+            runner = getattr(self._app, "runner", None)
+            return (
+                getattr(runner, "running_command", None) if runner is not None else None
+            )
+
+        def _release_neutral() -> None:
+            def _neutral() -> None:
+                sender = self._get_sender_optional()
+                fn = getattr(sender, "sendNeutralAll", None)
+                if callable(fn):
+                    fn(source=AI_CONTROL_SOURCE)
+
+            try:
+                self._call_on_gui(_neutral)
+            except Exception as exc:
+                logger.debug(f"Blockly sendNeutralAll 呼び出し失敗: {exc}")
+
+        return TrialRunnerBridge(
+            is_busy=_is_busy,
+            start_command=_start_cmd,
+            stop_command=_stop_cmd,
+            get_running_command=_get_running,
+            release_neutral=_release_neutral,
+        )
+
     # -- 直接リアルタイム入力（source="ai_control"） ----------------------
 
     def _get_sender_optional(self) -> Any | None:

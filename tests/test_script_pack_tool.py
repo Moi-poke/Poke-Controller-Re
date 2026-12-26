@@ -1,4 +1,4 @@
-"""ScriptPackTool（CLI）の検証。実機・GUIなしで回す。"""
+"""ScriptPackTool（CLI / Packs/<name>/ 完結形式）の検証。"""
 
 from __future__ import annotations
 
@@ -10,23 +10,24 @@ from pokecon.app import ScriptPackTool
 
 def make_src(base: Path) -> Path:
     src = base / "src"
-    (src / "Commands" / "PythonCommands").mkdir(parents=True)
-    (src / "Template" / "my-pack").mkdir(parents=True)
+    (src / "commands").mkdir(parents=True)
+    (src / "templates").mkdir(parents=True)
     data = {
+        "format": 1,
         "name": "my-pack",
         "version": "1.0.0",
         "author": "alice",
         "description": "sample",
-        "entry": "MyPack.py",
+        "commands": ["MyPack.py"],
         "minAppVersion": "0.1.0",
-        "templates": ["my-pack/a.png"],
+        "templates": ["a.png"],
     }
     (src / "pokecon.json").write_text(json.dumps(data), encoding="utf-8")
-    (src / "Commands" / "PythonCommands" / "MyPack.py").write_text(
+    (src / "commands" / "MyPack.py").write_text(
         "from Commands.PythonCommandBase import PythonCommand\n",
         encoding="utf-8",
     )
-    (src / "Template" / "my-pack" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (src / "templates" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     return src
 
 

@@ -1,0 +1,47 @@
+{
+  "format": 2,
+  "meta": {
+    "stem": "ButtonMashSample",
+    "name": "Aボタン連打",
+    "tags": ["blockly", "sample"],
+    "scope": {"kind": "standalone", "pack": ""},
+    "updatedBy": "human"
+  },
+  "inputs": [],
+  "workspace": {
+    "blocks": {
+      "languageVersion": 0,
+      "blocks": [
+        {
+          "type": "pokecon_program",
+          "id": "tpl_prog_1",
+          "x": 40,
+          "y": 40,
+          "fields": {"NAME": "Aボタン連打"},
+          "inputs": {
+            "DO": {
+              "block": {
+                "type": "controls_repeat",
+                "id": "tpl_loop_1",
+                "fields": {"TIMES": 10},
+                "inputs": {
+                  "DO": {
+                    "block": {
+                      "type": "pokecon_press",
+                      "id": "tpl_press_1",
+                      "fields": {
+                        "TARGET": "Button.A",
+                        "DURATION": 0.1,
+                        "WAIT": 0.3
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

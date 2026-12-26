@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""pokecon.json v0 の読み込みと検証（GUI非依存）。
+"""pokecon.json（format: 1 / Packs/<name>/ 完結形式）の読み込みと検証（GUI非依存）。
 
-zip梱包・導入（次plan）の土台。ここでは検証だけを持ち、zip操作・
-GUI・CommandLoader への組み込みは行わない。
+旧 format: 0（SerialController 直下展開）は廃止済み。全パックを `Packs/<name>/`
+配下の統一構造で扱う:
+  pokecon.json / commands/*.py / templates/* / scenes.yaml / regions.yaml /
+  watch/*.yaml / blocks.yaml / lib/<slug>/*.py / SKILL.md
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ _VERSION_RE = re.compile(
     r"(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})"
 )
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp"}
+_YAML_SUFFIXES = {".yaml", ".yml"}
 #: Windows の予約名。拡張子の有無に依らず予約される（con.py も作れない）。
 _RESERVED_STEMS = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -33,19 +36,10 @@ _REQUIRED_FIELDS = (
     "version",
     "author",
     "description",
-    "entry",
     "minAppVersion",
     "templates",
 )
-_REQUIRED_FIELDS_V1 = (
-    "name",
-    "version",
-    "author",
-    "description",
-    "minAppVersion",
-    "templates",
-)
-VALID_PACK_FORMATS: frozenset[int] = frozenset({0, 1})
+VALID_PACK_FORMATS: frozenset[int] = frozenset({1})
 VALID_PACK_KINDS: frozenset[str] = frozenset({"core", "task", "script"})
 
 
@@ -56,37 +50,34 @@ def pack_slug(name: str) -> str:
 
 @dataclass(frozen=True)
 class PackManifest:
-    """検証済み manifest。未検証の dict はこの型に入れない。"""
+    """検証済み manifest（format: 1）。未検証の dict はこの型に入れない。"""
 
     name: str
     version: str
     author: str
     description: str
-    entry: str
     minAppVersion: str
     templates: list[str]
-    format: int = 0
-    kind: str = "script"
+    commands: tuple[str, ...] = ()
+    entry: str = ""
+    format: int = 1
+    kind: str = "task"
     requires: tuple[str, ...] = ()
     skill: str = ""
     scenes: str = ""
     regions: str = ""
+    blocks: str = ""
     watch: tuple[str, ...] = ()
     lib: tuple[str, ...] = ()
 
 
 def _rel_parts(value: str) -> list[str]:
-    """zip 内の相対パスを、区切りを統一してから分解する。"""
+    """zip / パック内の相対パスを、区切りを統一してから分解する。"""
     return [p for p in value.replace("\\", "/").split("/") if p not in ("", ".")]
 
 
 def _segment_problem(part: str) -> str | None:
-    """1 つの区切りとして不正なら理由、正常なら None を返す。
-
-    予約名・末尾のドットや空白・不正文字・制御文字・長さをここで見る。
-    zip 内パスの検査（`_is_bad_rel`）はここを使う。import 名の検査
-    （`validate_entry_segments`）は別規則（`_SEGMENT_RE`）である。
-    """
+    """1 つの区切りとして不正なら理由、正常なら None を返す。"""
     if part == "..":
         return "`..` は使えません"
     if not part:
@@ -100,8 +91,6 @@ def _segment_problem(part: str) -> str | None:
         return "制御文字は使えません"
     if len(part) > 255:
         return "1 つの区切りは 255 文字以内にしてください"
-    # Windows は予約名を見るときに末尾の空白・ドットを落とす（`NUL .txt` も
-    # NUL 扱い）。同じ落とし方をしてから照合する。
     stem = part.split(".")[0].rstrip(" .").upper()
     if stem in _RESERVED_STEMS:
         return f"`{part.split('.')[0]}` は Windows の予約名のため使えません"
@@ -109,11 +98,7 @@ def _segment_problem(part: str) -> str | None:
 
 
 def _is_bad_rel(value: str, *, need_py: bool = False) -> str | None:
-    """zip内相対パスとして不正なら理由、正常なら None を返す。
-
-    区切りは `/` と `\\` の両方を受け、同じ規則で検査する。片方だけを
-    見ると `..\\..\\x.py` のような書き方が素通りする。
-    """
+    """パック内相対パスとして不正なら理由、正常なら None を返す。"""
     if not value or not value.strip():
         return "空です"
     if value.startswith("/") or value.startswith("\\"):
@@ -134,11 +119,11 @@ def _is_bad_rel(value: str, *, need_py: bool = False) -> str | None:
     return None
 
 
-def _validate_v1_extras(data: dict[str, object]) -> list[str]:
-    """format: 1 固有の任意項目（kind/requires/skill/scenes/regions/watch/lib）を検査する。"""
+def _validate_extras(data: dict[str, object]) -> list[str]:
+    """format: 1 項目（kind/requires/skill/scenes/regions/blocks/watch/lib）を検査する。"""
     errors: list[str] = []
     name = str(data.get("name", ""))
-    kind = str(data.get("kind", "script")).strip().lower()
+    kind = str(data.get("kind", "task")).strip().lower()
     if kind not in VALID_PACK_KINDS:
         errors.append("`kind` は `core` / `task` / `script` のいずれかにしてください")
     raw_req = data.get("requires", [])
@@ -158,7 +143,7 @@ def _validate_v1_extras(data: dict[str, object]) -> list[str]:
                 or ":" in r_name
             ):
                 errors.append(f"`requires` のパック名が不正です: {req!r}")
-    for key in ("skill", "scenes", "regions"):
+    for key in ("skill", "scenes", "regions", "blocks"):
         val = data.get(key)
         if val is None or val == "":
             continue
@@ -168,6 +153,9 @@ def _validate_v1_extras(data: dict[str, object]) -> list[str]:
         reason = _is_bad_rel(val)
         if reason is not None:
             errors.append(f"`{key}` が不正です（{reason}）: {val!r}")
+            continue
+        if key == "blocks" and PurePosixPath(val).suffix.lower() not in _YAML_SUFFIXES:
+            errors.append(f"`blocks` は `.yaml` または `.yml` にしてください: {val!r}")
     raw_watch = data.get("watch", [])
     if not isinstance(raw_watch, list):
         errors.append("`watch` は相対パス配列にしてください")
@@ -205,15 +193,15 @@ def validate_manifest_data(data: object) -> list[str]:
     if not isinstance(data, dict):
         return ["manifest は JSON オブジェクトで書いてください"]
     errors: list[str] = []
-    raw_fmt = data.get("format", 0)
-    if isinstance(raw_fmt, bool) or raw_fmt not in (0, 1):
-        return ["`format` は 0 または 1（省略時は 0）にしてください"]
-    fmt = int(raw_fmt)
-    kind = str(data.get("kind", "script")).strip().lower() if fmt == 1 else "script"
-    req_fields = (
-        _REQUIRED_FIELDS_V1 if (fmt == 1 and kind == "core") else _REQUIRED_FIELDS
-    )
-    for field in req_fields:
+    raw_fmt = data.get("format")
+    if raw_fmt == 0 and not isinstance(raw_fmt, bool):
+        return [
+            "旧形式（format: 0）は廃止されました。format: 1（Packs/<name>/ 完結形式）へ移行してください"
+        ]
+    if isinstance(raw_fmt, bool) or raw_fmt != 1:
+        return ["`format` は 1 にしてください"]
+
+    for field in _REQUIRED_FIELDS:
         if field not in data:
             errors.append(f"`{field}` がありません")
     if errors:
@@ -225,7 +213,6 @@ def validate_manifest_data(data: object) -> list[str]:
             "`name` は英数始まりの `[A-Za-z0-9_-]`（最大64文字）にしてください"
         )
     else:
-        # 予約名は Windows でフォルダを作れない（Template/<name>/ に使う）。
         reason = _segment_problem(name)
         if reason is not None:
             errors.append(f"`name` が不正です（{reason}）: {name!r}")
@@ -242,17 +229,31 @@ def validate_manifest_data(data: object) -> list[str]:
             errors.append(f"`{field}` を1文字以上書いてください")
         elif len(value) > limit:
             errors.append(f"`{field}` は{limit}文字以内にしてください")
-    entry = data.get("entry", "")
-    if fmt == 1 and kind == "core" and (entry is None or entry == ""):
-        pass
-    elif not isinstance(entry, str):
-        errors.append(
-            "`entry` は `PythonCommands/` からの相対 `.py` パスで書いてください"
-        )
-    else:
-        reason = _is_bad_rel(entry, need_py=True)
+
+    raw_commands = data.get("commands")
+    raw_entry = data.get("entry")
+    resolved_commands: list[str] = []
+    if raw_commands is not None:
+        if not isinstance(raw_commands, list):
+            errors.append("`commands` は相対 `.py` パスの配列にしてください")
+        else:
+            for item in raw_commands:
+                if not isinstance(item, str):
+                    errors.append(f"`commands` の要素は文字にしてください: {item!r}")
+                    continue
+                reason = _is_bad_rel(item, need_py=True)
+                if reason is not None:
+                    errors.append(f"`commands` が不正です（{reason}）: {item!r}")
+                    continue
+                resolved_commands.append(item.replace("\\", "/"))
+    elif isinstance(raw_entry, str) and raw_entry.strip():
+        reason = _is_bad_rel(raw_entry, need_py=True)
         if reason is not None:
-            errors.append(f"`entry` が不正です（{reason}）: {entry!r}")
+            errors.append(f"`entry` が不正です（{reason}）: {raw_entry!r}")
+        else:
+            resolved_commands.append(raw_entry.replace("\\", "/"))
+    elif raw_entry is not None and raw_entry != "":
+        errors.append("`entry` は `commands/` からの相対 `.py` パスで書いてください")
 
     templates = data["templates"]
     if not isinstance(templates, list):
@@ -271,20 +272,8 @@ def validate_manifest_data(data: object) -> list[str]:
                     "`templates` は `.png`/`.jpg`/`.jpeg`/`.bmp` にしてください: "
                     f"{item!r}"
                 )
-            if "/" not in item.replace("\\", "/"):
-                pkg = data.get("name")
-                example = (
-                    f"Template/{pkg}/{item}"
-                    if isinstance(pkg, str) and pkg
-                    else "Template/<name>/..."
-                )
-                errors.append(
-                    "`templates` は `Template/<name>/...` の形にしてください "
-                    f"（例: {example}）。"
-                    "素の名前は既存配布との衝突のため新規では使えません"
-                )
-    if fmt == 1:
-        errors.extend(_validate_v1_extras(data))
+
+    errors.extend(_validate_extras(data))
     return errors
 
 
@@ -307,67 +296,69 @@ def load_manifest(path: str | Path) -> PackManifest:
     assert isinstance(data, dict)
     templates = data["templates"]
     assert isinstance(templates, list)
-    fmt = int(data.get("format", 0))
-    kind = str(data.get("kind", "script")).strip().lower() if fmt == 1 else "script"
-    raw_entry = data.get("entry")
-    entry = str(raw_entry) if isinstance(raw_entry, str) else ""
+    kind = str(data.get("kind", "task")).strip().lower()
+    raw_commands = data.get("commands")
+    if isinstance(raw_commands, list):
+        cmds = tuple(str(v).replace("\\", "/") for v in raw_commands)
+    else:
+        raw_entry = data.get("entry")
+        cmds = (
+            (str(raw_entry).replace("\\", "/"),)
+            if isinstance(raw_entry, str) and raw_entry.strip()
+            else ()
+        )
+    entry = cmds[0] if cmds else ""
     return PackManifest(
         name=data["name"],
         version=data["version"],
         author=data["author"],
         description=data["description"],
-        entry=entry,
         minAppVersion=data["minAppVersion"],
-        templates=[str(v) for v in templates],
-        format=fmt,
+        templates=[str(v).replace("\\", "/") for v in templates],
+        commands=cmds,
+        entry=entry,
+        format=1,
         kind=kind,
-        requires=tuple(str(v) for v in (data.get("requires") or ()))
-        if fmt == 1
-        else (),
-        skill=str(data.get("skill") or "") if fmt == 1 else "",
-        scenes=str(data.get("scenes") or "") if fmt == 1 else "",
-        regions=str(data.get("regions") or "") if fmt == 1 else "",
-        watch=tuple(str(v) for v in (data.get("watch") or ())) if fmt == 1 else (),
-        lib=tuple(str(v) for v in (data.get("lib") or ())) if fmt == 1 else (),
+        requires=tuple(str(v) for v in (data.get("requires") or ())),
+        skill=str(data.get("skill") or ""),
+        scenes=str(data.get("scenes") or ""),
+        regions=str(data.get("regions") or ""),
+        blocks=str(data.get("blocks") or ""),
+        watch=tuple(str(v) for v in (data.get("watch") or ())),
+        lib=tuple(str(v) for v in (data.get("lib") or ())),
     )
 
 
 def validate_package_layout(pkg_dir: str | Path) -> list[str]:
-    """展開済み配置（pokecon.json＋Commands/PythonCommands＋Template＋v1資産）を検査する。"""
+    """配置済み `Packs/<name>/` 構造を検査する。"""
     base = Path(pkg_dir)
     try:
         manifest = load_manifest(base / MANIFEST_FILENAME)
     except ValueError as e:
         return [str(e)]
     errors: list[str] = []
-    if manifest.entry:
-        entry = (
-            base
-            / "Commands"
-            / "PythonCommands"
-            / PurePosixPath(manifest.entry).as_posix()
-        )
-        if not entry.is_file():
-            errors.append(
-                f"`entry` の実体がありません: Commands/PythonCommands/{manifest.entry}"
-            )
+    for rel in manifest.commands:
+        cmd_path = base / "commands" / PurePosixPath(rel).as_posix()
+        if not cmd_path.is_file():
+            errors.append(f"`commands` の実体がありません: commands/{rel}")
     for item in manifest.templates:
-        if not (base / "Template" / PurePosixPath(item).as_posix()).is_file():
-            errors.append(f"`templates` の実体がありません: Template/{item}")
-    if manifest.format == 1:
-        for label, rel in (
-            ("skill", manifest.skill),
-            ("scenes", manifest.scenes),
-            ("regions", manifest.regions),
-        ):
-            if rel and not (base / PurePosixPath(rel).as_posix()).is_file():
-                errors.append(f"`{label}` の実体がありません: {rel}")
-        for rel in manifest.watch:
-            if not (base / PurePosixPath(rel).as_posix()).is_file():
-                errors.append(f"`watch` の実体がありません: {rel}")
-        for rel in manifest.lib:
-            if not (base / PurePosixPath(rel).as_posix()).is_file():
-                errors.append(f"`lib` の実体がありません: {rel}")
+        tpl_path = base / "templates" / PurePosixPath(item).as_posix()
+        if not tpl_path.is_file():
+            errors.append(f"`templates` の実体がありません: templates/{item}")
+    for label, rel in (
+        ("skill", manifest.skill),
+        ("scenes", manifest.scenes),
+        ("regions", manifest.regions),
+        ("blocks", manifest.blocks),
+    ):
+        if rel and not (base / PurePosixPath(rel).as_posix()).is_file():
+            errors.append(f"`{label}` の実体がありません: {rel}")
+    for rel in manifest.watch:
+        if not (base / PurePosixPath(rel).as_posix()).is_file():
+            errors.append(f"`watch` の実体がありません: {rel}")
+    for rel in manifest.lib:
+        if not (base / PurePosixPath(rel).as_posix()).is_file():
+            errors.append(f"`lib` の実体がありません: {rel}")
     return errors
 
 
@@ -375,27 +366,24 @@ _SEGMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def validate_entry_segments(entry: str) -> list[str]:
-    """entry の各区切りが import 可能な名前かを検査する。
-
-    CommandLoader は受け取った相対パスをそのまま import 名にするため、
-    `my-pack/MyPack.py` のような区切りは読み込み不能になる。配置前に
-    ここで断り、使える書き方（例: my_pack/）を案内する。
-    """
+    """コマンド相対パスの各区切りが import 可能な名前かを検査する。"""
     if not isinstance(entry, str) or not entry.strip():
-        return ["`entry` を書いてください"]
+        return ["`commands` のパスを書いてください"]
     parts = [p for p in entry.replace("\\", "/").split("/") if p not in ("", ".")]
     if not parts:
-        return ["`entry` が空です"]
+        return ["`commands` のパスが空です"]
     errors: list[str] = []
     for part in parts[:-1]:
         if _SEGMENT_RE.fullmatch(part) is None:
             errors.append(
-                f"`entry` のフォルダ名は英字・数字・`_`にしてください: {part!r}"
+                f"`commands` のフォルダ名は英字・数字・`_`にしてください: {part!r}"
                 "（例: my_pack/）"
             )
     stem = parts[-1]
     if not stem.lower().endswith(".py"):
-        errors.append("`entry` の末尾は `.py` にしてください")
+        errors.append("`commands` の末尾は `.py` にしてください")
     elif _SEGMENT_RE.fullmatch(stem[:-3]) is None:
-        errors.append(f"`entry` のファイル名は英字・数字・`_`にしてください: {stem!r}")
+        errors.append(
+            f"`commands` のファイル名は英字・数字・`_`にしてください: {stem!r}"
+        )
     return errors

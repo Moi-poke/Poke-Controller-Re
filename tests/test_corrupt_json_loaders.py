@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pokecon.domain import CommandHistory, CommandStats
-from pokecon.runtime import blockly_save
+from pokecon.runtime.blockly import BlocklyService
 
 #: UTF-8 として解釈できないバイト列。JSON の字面以前に復号で落ちる。
 BROKEN_BYTES = b'{"name": "\xff\xfe"}'
@@ -80,23 +80,36 @@ def test_history_load_reads_valid_json(tmp_path: Path) -> None:
 
 def test_load_blockly_returns_failed_for_invalid_utf8(tmp_path: Path) -> None:
     # Given: 不正な UTF-8 で書かれた `.blockly.json`
-    py_dir = tmp_path / blockly_save.PY_DIR_REL
+    import pytest
+
+    py_dir = tmp_path / "Commands" / "PythonCommands"
     py_dir.mkdir(parents=True)
     (py_dir / "Bad.blockly.json").write_bytes(BROKEN_BYTES)
-    # When: 開く
-    result = blockly_save.load_blockly(tmp_path, "Bad")
-    # Then: 例外を漏らさず failed で返す
-    assert result.status == "failed"
+    svc = BlocklyService(tmp_path)
+    # When / Then: ValueError で明確に拒否しクラッシュしない
+    with pytest.raises(ValueError):
+        svc.load_workspace("standalone", "Bad")
 
 
 def test_load_blockly_reads_valid_json(tmp_path: Path) -> None:
-    # Given: 正しい `.blockly.json`
-    py_dir = tmp_path / blockly_save.PY_DIR_REL
+    # Given: 正しい Blockly v2 `.blockly.json`
+    import json
+
+    py_dir = tmp_path / "Commands" / "PythonCommands"
     py_dir.mkdir(parents=True)
-    workspace = '{"blocks": {"languageVersion": 0, "blocks": []}}'
-    (py_dir / "Good.blockly.json").write_text(workspace, encoding="utf-8")
+    doc = {
+        "format": 2,
+        "meta": {
+            "stem": "Good",
+            "name": "Good",
+            "scope": {"kind": "standalone", "pack": ""},
+        },
+        "inputs": [],
+        "workspace": {"blocks": {"languageVersion": 0, "blocks": []}},
+    }
+    (py_dir / "Good.blockly.json").write_text(json.dumps(doc), encoding="utf-8")
     # When: 開く
-    result = blockly_save.load_blockly(tmp_path, "Good")
-    # Then: 従来どおり読める
-    assert result.status == "ok"
-    assert result.workspace_json == workspace
+    result = BlocklyService(tmp_path).load_workspace("standalone", "Good")
+    # Then: 正常に読める
+    assert result["format"] == 2
+    assert result["meta"]["stem"] == "Good"

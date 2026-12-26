@@ -22,12 +22,16 @@ from pokecon.runtime import script_pack
 
 def _summary_text(manifest: Any, warnings: list[str]) -> str:
     """確認ダイアログに出す要点。注意は最大5件まで出す。"""
+    cmds = getattr(manifest, "commands", ()) or (
+        (manifest.entry,) if getattr(manifest, "entry", "") else ()
+    )
+    cmd_label = ", ".join(cmds) if cmds else "（なし）"
     lines = [
         f"名前: {manifest.name}",
         f"版: {manifest.version}",
         f"作者: {manifest.author}",
         f"説明: {manifest.description}",
-        f"本体: PythonCommands/{manifest.entry}",
+        f"コマンド: {cmd_label}",
         f"画像: {len(manifest.templates)}件",
     ]
     for warning in warnings[:5]:

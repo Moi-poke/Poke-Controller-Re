@@ -402,6 +402,38 @@ def _read_tools() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "pokecon_blockly_read",
+            "description": "[read] Blockly ワークスペース・スキーマ・資産・プレビュー・試し実行状態を取得する（action: schema / list / get / preview / assets / trial_status）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "schema",
+                            "list",
+                            "get",
+                            "preview",
+                            "assets",
+                            "trial_status",
+                        ],
+                    },
+                    "scope": {"type": "string"},
+                    "stem": {"type": "string"},
+                    "requires": {"type": "array", "items": {"type": "string"}},
+                    "pack": {"type": "string"},
+                    "prefer_session": {"type": "boolean", "default": True},
+                    "document": {"type": "object"},
+                    "debug": {"type": "boolean", "default": False},
+                    "run_id": {"type": "integer", "minimum": 1},
+                    "since": {"type": "integer", "minimum": 0, "default": 0},
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
@@ -681,6 +713,80 @@ def _write_tools() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["stop", "pause", "resume", "reload"],
                     },
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_blockly_patch",
+            "description": "[write] Blockly ワークスペースへ差分パッチ・保存・削除・リネーム・拡張再読込を実行する（action: patch / save / delete / rename / reload_extensions）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "patch",
+                            "save",
+                            "delete",
+                            "rename",
+                            "reload_extensions",
+                        ],
+                    },
+                    "scope": {"type": "string", "default": "standalone"},
+                    "stem": {"type": "string"},
+                    "ops": {"type": "array", "items": {"type": "object"}},
+                    "base_revision": {"type": "integer", "minimum": 0},
+                    "summary": {"type": "string"},
+                    "document": {"type": "object"},
+                    "force_overwrite_external": {"type": "boolean", "default": False},
+                    "new_scope": {"type": "string"},
+                    "new_stem": {"type": "string"},
+                    "new_name": {"type": "string"},
+                    "timeout_s": _TIMEOUT_S_PROP,
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "pokecon_blockly_trial",
+            "description": "[write] Blockly の試し実行を開始・制御・状態確認する（既定 max_seconds=300、0 で無制限）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile": _PROFILE_PROP,
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "control", "status"],
+                    },
+                    "scope": {"type": "string", "default": "standalone"},
+                    "stem": {"type": "string"},
+                    "document": {"type": "object"},
+                    "inputs": {"type": "object"},
+                    "breakpoints": {"type": "array", "items": {"type": "string"}},
+                    "run_to": {"type": "string"},
+                    "max_seconds": {
+                        "type": "number",
+                        "minimum": 0,
+                        "default": 300,
+                    },
+                    "run_id": {"type": "integer", "minimum": 1},
+                    "control_action": {
+                        "type": "string",
+                        "enum": [
+                            "pause",
+                            "resume",
+                            "step",
+                            "stop",
+                            "breakpoints",
+                            "run_to",
+                        ],
+                    },
+                    "since": {"type": "integer", "minimum": 0, "default": 0},
                     "timeout_s": _TIMEOUT_S_PROP,
                 },
                 "required": ["action"],
@@ -1011,6 +1117,7 @@ class PokeConMcpServer:
             "pokecon_vision_template",
             "pokecon_vision_template_multi",
             "pokecon_vision_hsv",
+            "pokecon_blockly_read",
         }
         gemini_names = {"pokecon_vision_gemini"}
         write_names = {
@@ -1024,6 +1131,8 @@ class PokeConMcpServer:
             "pokecon_promote",
             "pokecon_run_command",
             "pokecon_control_command",
+            "pokecon_blockly_patch",
+            "pokecon_blockly_trial",
         }
         direct_input_names = {
             "pokecon_input_actions",
@@ -1265,6 +1374,73 @@ class PokeConMcpServer:
                 g_payload, timeout_s=float(args.get("timeout_s", 30.0))
             )
             return {"content": [_text_block(res_g)], "isError": False}
+        if name == "pokecon_blockly_read":
+            act = str(args["action"])
+            if act == "schema":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_schema(
+                                scope=args.get("scope"),
+                                requires=args.get("requires"),
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act == "list":
+                return {
+                    "content": [_text_block(client.blockly_list())],
+                    "isError": False,
+                }
+            if act == "get":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_get(
+                                str(args["stem"]),
+                                scope=str(args.get("scope", "standalone")),
+                                prefer_session=bool(args.get("prefer_session", True)),
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act == "assets":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_assets(
+                                pack=args.get("pack"),
+                                requires=args.get("requires"),
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act == "preview":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_preview(
+                                dict(args["document"]),
+                                debug=bool(args.get("debug", False)),
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            return {
+                "content": [
+                    _text_block(
+                        client.blockly_trial_status(
+                            run_id=args.get("run_id"),
+                            since=int(args.get("since", 0)),
+                        )
+                    )
+                ],
+                "isError": False,
+            }
         return None
 
     def _invoke_tool(
@@ -1503,6 +1679,126 @@ class PokeConMcpServer:
                 timeout_s=timeout_s,
             )
             return {"content": [_text_block(res_r)], "isError": False}
+        if name == "pokecon_blockly_patch":
+            act_p = str(args["action"])
+            if act_p == "patch":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_patch(
+                                str(args["stem"]),
+                                list(args.get("ops", [])),
+                                int(args.get("base_revision", 0)),
+                                scope=str(args.get("scope", "standalone")),
+                                summary=str(args.get("summary", "") or ""),
+                                timeout_s=timeout_s,
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act_p == "save":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_save(
+                                dict(args["document"]),
+                                force_overwrite_external=bool(
+                                    args.get("force_overwrite_external", False)
+                                ),
+                                timeout_s=timeout_s,
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act_p == "delete":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_delete(
+                                str(args["stem"]),
+                                scope=str(args.get("scope", "standalone")),
+                                timeout_s=timeout_s,
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act_p == "rename":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_rename(
+                                str(args["stem"]),
+                                str(args["new_stem"]),
+                                old_scope=str(args.get("scope", "standalone")),
+                                new_scope=str(
+                                    args.get("new_scope")
+                                    or args.get("scope", "standalone")
+                                ),
+                                new_name=args.get("new_name"),
+                                force_overwrite_external=bool(
+                                    args.get("force_overwrite_external", False)
+                                ),
+                                timeout_s=timeout_s,
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            return {
+                "content": [
+                    _text_block(client.blockly_reload_extensions(timeout_s=timeout_s))
+                ],
+                "isError": False,
+            }
+        if name == "pokecon_blockly_trial":
+            act_t = str(args["action"])
+            if act_t == "status":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_trial_status(
+                                run_id=args.get("run_id"),
+                                since=int(args.get("since", 0)),
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            if act_t == "control":
+                return {
+                    "content": [
+                        _text_block(
+                            client.blockly_trial_control(
+                                str(args.get("control_action", "stop")),
+                                run_id=args.get("run_id"),
+                                breakpoints=args.get("breakpoints"),
+                                run_to=args.get("run_to"),
+                                timeout_s=timeout_s,
+                            )
+                        )
+                    ],
+                    "isError": False,
+                }
+            return {
+                "content": [
+                    _text_block(
+                        client.blockly_trial_start(
+                            document=args.get("document"),
+                            scope=str(args.get("scope", "standalone")),
+                            stem=str(args.get("stem", "") or ""),
+                            inputs=args.get("inputs"),
+                            breakpoints=args.get("breakpoints"),
+                            run_to=str(args.get("run_to", "") or ""),
+                            max_seconds=float(args.get("max_seconds", 300.0)),
+                            timeout_s=timeout_s,
+                        )
+                    )
+                ],
+                "isError": False,
+            }
         res_c = client.control_command(str(args["action"]), timeout_s=timeout_s)
         return {"content": [_text_block(res_c)], "isError": False}
 

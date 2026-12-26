@@ -12,23 +12,24 @@ from pokecon.domain import pack_zip
 
 def make_staged(base: Path) -> dict:
     data = {
+        "format": 1,
         "name": "my-pack",
         "version": "1.0.0",
         "author": "alice",
         "description": "sample",
-        "entry": "MyPack.py",
+        "commands": ["MyPack.py"],
         "minAppVersion": "0.1.0",
-        "templates": ["my-pack/a.png"],
+        "templates": ["a.png"],
     }
-    (base / "Commands" / "PythonCommands").mkdir(parents=True)
-    (base / "Template" / "my-pack").mkdir(parents=True)
+    (base / "commands").mkdir(parents=True)
+    (base / "templates").mkdir(parents=True)
     (base / "pokecon.json").write_text(json.dumps(data), encoding="utf-8")
-    (base / "Commands" / "PythonCommands" / "MyPack.py").write_text(
+    (base / "commands" / "MyPack.py").write_text(
         "from Commands.Keys import Button\n"
         "from Commands.PythonCommandBase import PythonCommand\n",
         encoding="utf-8",
     )
-    (base / "Template" / "my-pack" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (base / "templates" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     return data
 
 
@@ -42,7 +43,8 @@ def test_roundtrip_create_extract_validate(tmp_path: Path) -> None:
     dest = tmp_path / "dest"
     dest.mkdir()
     files = pack_zip.safe_extract(out, dest)
-    assert "Commands/PythonCommands/MyPack.py" in files
+    assert "commands/MyPack.py" in files
+    assert "templates/a.png" in files
     report = pack_zip.validate_staged(dest)
     assert report.ok
     assert report.manifest is not None and report.manifest.name == "my-pack"
@@ -125,11 +127,10 @@ def test_staged_with_hyphen_dir_fails(tmp_path: Path) -> None:
     src = tmp_path / "src"
     src.mkdir()
     data = make_staged(src)
-    data["entry"] = "my-pack/MyPack.py"
-    data["templates"] = ["my-pack/a.png"]
+    data["commands"] = ["my-pack/MyPack.py"]
     (src / "pokecon.json").write_text(json.dumps(data), encoding="utf-8")
-    (src / "Commands" / "PythonCommands" / "my-pack").mkdir(parents=True, exist_ok=True)
-    (src / "Commands" / "PythonCommands" / "my-pack" / "MyPack.py").write_bytes(
+    (src / "commands" / "my-pack").mkdir(parents=True, exist_ok=True)
+    (src / "commands" / "my-pack" / "MyPack.py").write_bytes(
         "from Commands.Keys import Button\n".encode("utf-8")
     )
     report = pack_zip.validate_staged(src)
@@ -171,8 +172,8 @@ def test_valid_pack_still_extracts(tmp_path: Path) -> None:
     good = tmp_path / "good.zip"
     entries = {
         "pokecon.json": b"{}",
-        "Commands/PythonCommands/My.py": b"# my\n",
-        "Template/p/a.png": b"\x89PNG\r\n\x1a\n",
+        "commands/My.py": b"# my\n",
+        "templates/a.png": b"\x89PNG\r\n\x1a\n",
     }
     with zipfile.ZipFile(good, "w") as zf:
         for name, data in entries.items():

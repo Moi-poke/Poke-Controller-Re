@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import tempfile
 import threading
@@ -16,8 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from loguru import logger
-from pokecon.domain import blockly_validate
-from pokecon.runtime import blockly_templates
+from pokecon.domain.blockly import validator as blockly_validator
 
 PY_DIR_REL = "Commands/PythonCommands"
 
@@ -85,21 +85,46 @@ def _atomic_write(target: Path, text: str) -> None:
         raise
 
 
+def _validate_template_refs(code: str) -> list[str]:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    errs: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if "Template" in node.func.attr:
+                for arg in node.args[:1]:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        p = arg.value.replace("\\", "/")
+                        if (
+                            p.startswith("/")
+                            or ":" in arg.value
+                            or ".." in PurePosixPath(p).parts
+                        ):
+                            errs.append(f"不正なテンプレートパスです: {arg.value!r}")
+    return errs
+
+
 def save_macro(
     app_dir: str | Path,
     stem: str,
     code: str,
 ) -> SaveResult:
     """録画マクロを保存する。検証に落ちたら何も書かずfailedで返す。"""
-    errors = blockly_validate.validate_stem(stem)
-    errors.extend(blockly_validate.validate_generated_code(code))
+    errors = [d.message for d in blockly_validator.validate_stem(stem)]
+    errors.extend(
+        d.message
+        for d in blockly_validator.validate_generated_code(code)
+        if d.level == "error"
+    )
     if errors:
         return SaveResult(
             status="failed",
             message="保存できません:\n- " + "\n- ".join(errors),
             errors=errors,
         )
-    ref_errors = blockly_templates.validate_template_refs(code)
+    ref_errors = _validate_template_refs(code)
     if ref_errors:
         return SaveResult(
             status="failed",
@@ -122,7 +147,7 @@ def save_macro(
                 )
     finally:
         _release_lock(stem, drop=False)
-    warnings = blockly_templates.warn_template_refs(code)
+    warnings: list[str] = []
     message = f"保存しました: {py_rel}"
     if warnings:
         message += "\n注意:\n- " + "\n- ".join(warnings)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""pack_promote.py - _draft 資産の v1 パック昇格と Packs/ コマンド隔離ローダー（GUI 非依存）。"""
+"""pack_promote.py - _draft 資産のパック昇格と `Packs/<name>/commands/` 複数コマンド読込（GUI 非依存）。"""
 
 from __future__ import annotations
 
@@ -74,7 +74,6 @@ def _resolve_confined_entry(base: Path, entry_source: str, source_pack: str) -> 
             continue
         if resolved.is_file() and resolved.suffix.lower() == ".py":
             return resolved
-    # 絶対パスが許可ルート外だった場合は明示的に拒否する
     if cand.is_absolute():
         resolved_abs = cand.resolve()
         if not any(resolved_abs.is_relative_to(root) for root in allowed_roots):
@@ -98,10 +97,7 @@ def promote_pack(
     min_app_version: str = "0.1.0",
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """実験中資産（既定 Packs/_draft/）と任意スクリプトを Packs/<pack_name>/ へ昇格する。
-
-    ステージングディレクトリで全ファイルを組み立てて検証し、成功時のみ配置する。
-    """
+    """実験中資産（既定 Packs/_draft/）と任意スクリプトを `Packs/<pack_name>/` へ昇格する。"""
     base = Path(app_dir)
     safe_name = sanitize_pack_name(pack_name, allow_empty_as_draft=False)
     if safe_name == DRAFT_PACK_NAME:
@@ -124,22 +120,30 @@ def promote_pack(
     if staging_dir.exists():
         shutil.rmtree(staging_dir, ignore_errors=True)
     staging_dir.mkdir(parents=True, exist_ok=True)
-    slug = pack_manifest.pack_slug(safe_name)
     try:
-        entry_rel = ""
+        commands: list[str] = []
         if entry_source:
             src_entry = _resolve_confined_entry(base, entry_source, safe_src)
-            entry_rel = f"{slug}/{src_entry.name}"
-            dst_entry = staging_dir / "Commands" / "PythonCommands" / entry_rel
+            cmd_rel = src_entry.name
+            dst_entry = staging_dir / "commands" / cmd_rel
             dst_entry.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_entry, dst_entry)
+            # 隣接 .blockly.json があれば同梱する
+            src_blockly = src_entry.with_suffix(".blockly.json")
+            if src_blockly.is_file() and not src_blockly.is_symlink():
+                shutil.copy2(src_blockly, dst_entry.with_suffix(".blockly.json"))
+            commands.append(cmd_rel)
         elif clean_kind != "core":
             raise ValueError(f"kind={clean_kind!r} では entry_source が必要です")
 
         templates: list[str] = []
-        src_tpl_root = src_dir / "Template" / safe_src
+        src_tpl_root = src_dir / "templates"
+        if not src_tpl_root.is_dir():
+            legacy_tpl = src_dir / "Template" / safe_src
+            if legacy_tpl.is_dir():
+                src_tpl_root = legacy_tpl
         if src_tpl_root.is_dir():
-            dst_tpl_root = staging_dir / "Template" / safe_name
+            dst_tpl_root = staging_dir / "templates"
             dst_tpl_root.mkdir(parents=True, exist_ok=True)
             for fp in sorted(src_tpl_root.rglob("*")):
                 if not fp.is_file() or fp.is_symlink():
@@ -148,7 +152,7 @@ def promote_pack(
                 out_fp = dst_tpl_root / rel_sub
                 out_fp.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(fp, out_fp)
-                templates.append(f"{safe_name}/{rel_sub}")
+                templates.append(rel_sub)
 
         scenes_rel = ""
         if (src_dir / "scenes.yaml").is_file():
@@ -159,6 +163,11 @@ def promote_pack(
         if (src_dir / "regions.yaml").is_file():
             shutil.copy2(src_dir / "regions.yaml", staging_dir / "regions.yaml")
             regions_rel = "regions.yaml"
+
+        blocks_rel = ""
+        if (src_dir / "blocks.yaml").is_file():
+            shutil.copy2(src_dir / "blocks.yaml", staging_dir / "blocks.yaml")
+            blocks_rel = "blocks.yaml"
 
         watch_rels: list[str] = []
         src_watch = src_dir / "watch"
@@ -189,7 +198,7 @@ def promote_pack(
             "minAppVersion": str(min_app_version),
             "kind": clean_kind,
             "requires": list(requires),
-            "entry": entry_rel,
+            "commands": commands,
             "templates": templates,
             "skill": "SKILL.md",
         }
@@ -197,6 +206,8 @@ def promote_pack(
             manifest_data["scenes"] = scenes_rel
         if regions_rel:
             manifest_data["regions"] = regions_rel
+        if blocks_rel:
+            manifest_data["blocks"] = blocks_rel
         if watch_rels:
             manifest_data["watch"] = watch_rels
 
@@ -213,7 +224,6 @@ def promote_pack(
                 "errors": list(staged.errors),
                 "warnings": list(staged.warnings),
             }
-        # 検証通過後にのみ本番ディレクトリへ配置する（既存上書き時は置換）
         if dst_dir.exists():
             shutil.rmtree(dst_dir)
         shutil.move(str(staging_dir), str(dst_dir))
@@ -230,15 +240,73 @@ def promote_pack(
             shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+def _register_pack_libs(
+    packs_base: Path, pdir: Path, manifest: pack_manifest.PackManifest
+) -> None:
+    """自パックと requires 依存パックの名前空間付き lib/ を sys.path 末尾へ追加する。"""
+    lib_dirs: list[Path] = []
+    own_lib = pdir / "lib"
+    if own_lib.is_dir() and not own_lib.is_symlink():
+        lib_dirs.append(own_lib.resolve())
+    for req in manifest.requires:
+        req_name = str(req).strip().split(">=", 1)[0].split("==", 1)[0].strip()
+        if not req_name:
+            continue
+        try:
+            safe_req = sanitize_pack_name(req_name, allow_empty_as_draft=False)
+        except ValueError:
+            continue
+        dep_lib = packs_base / safe_req / "lib"
+        if dep_lib.is_dir() and not dep_lib.is_symlink():
+            lib_dirs.append(dep_lib.resolve())
+    for lib_path in lib_dirs:
+        lib_str = str(lib_path)
+        if lib_str not in sys.path:
+            sys.path.append(lib_str)
+
+
+def _collect_pack_command_files(
+    pdir: Path, manifest: pack_manifest.PackManifest
+) -> list[tuple[Path, PurePosixPath]]:
+    """`Packs/<name>/commands/` 配下の全 `.py` を安全な順序付き一覧で返す。"""
+    cmd_root = pdir / "commands"
+    if not cmd_root.is_dir() or cmd_root.is_symlink():
+        return []
+    resolved_root = cmd_root.resolve()
+    seen: set[Path] = set()
+    files: list[tuple[Path, PurePosixPath]] = []
+
+    def _add(fp: Path) -> None:
+        if fp.name.startswith("_") or fp.is_symlink() or not fp.is_file():
+            return
+        if fp.suffix.lower() != ".py":
+            return
+        try:
+            resolved = fp.resolve()
+            rel = PurePosixPath(resolved.relative_to(resolved_root).as_posix())
+        except (OSError, ValueError):
+            return
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        files.append((resolved, rel))
+
+    for declared in manifest.commands:
+        _add(cmd_root / PurePosixPath(declared).as_posix())
+    for fp in sorted(cmd_root.rglob("*.py")):
+        _add(fp)
+    return files
+
+
 def load_pack_command_classes(
     app_dir: str | Path,
     base_class: type,
     *,
     include_draft: bool = False,
 ) -> list[type]:
-    """Packs/<name>/Commands/PythonCommands/**/*.py を隔離モジュール名で安全ロードする。
+    """`Packs/<name>/commands/**/*.py` を隔離モジュール名で複数自動ロードする。
 
-    1 ファイルの失敗が他を止めないよう per-module で例外を捕捉し、
+    1 ファイルの失敗が他を止めないよう per-file で例外を捕捉し、
     パック間衝突を避けるため `pokecon_pack_<slug>_<rel>` をモジュール名にする。
     """
     packs_base = Path(app_dir) / PACKS_DIRNAME
@@ -249,7 +317,7 @@ def load_pack_command_classes(
     for pdir in sorted(
         p for p in packs_base.iterdir() if p.is_dir() and not p.is_symlink()
     ):
-        if pdir.name.startswith(".staging_"):
+        if pdir.name.startswith("."):
             continue
         if not include_draft and pdir.name == DRAFT_PACK_NAME:
             continue
@@ -263,46 +331,18 @@ def load_pack_command_classes(
                 f"パック manifest の検証に失敗したため読込をスキップします: {pdir.name} ({exc})"
             )
             continue
-        if not manifest.entry:
+
+        cmd_files = _collect_pack_command_files(pdir, manifest)
+        if not cmd_files:
             continue
-        cmd_root = pdir / "Commands" / "PythonCommands"
-        entry_file = (cmd_root / PurePosixPath(manifest.entry).as_posix()).resolve()
-        if (
-            not entry_file.is_file()
-            or entry_file.is_symlink()
-            or not entry_file.is_relative_to(cmd_root.resolve())
-        ):
-            logger.warning(
-                f"パック entry が見つからないか範囲外です: {pdir.name} ({manifest.entry})"
-            )
-            continue
+        _register_pack_libs(packs_base, pdir, manifest)
         slug = pack_manifest.pack_slug(pdir.name)
-        # 自パックと requires 依存パックの名前空間付き lib/ を sys.path に登録（遅延 import 対応）
-        lib_dirs: list[Path] = []
-        own_lib = pdir / "lib"
-        if own_lib.is_dir() and not own_lib.is_symlink():
-            lib_dirs.append(own_lib.resolve())
-        for req in manifest.requires:
-            req_name = str(req).strip().split(">=", 1)[0].split("==", 1)[0].strip()
-            if not req_name:
-                continue
+        for py_file, rel in cmd_files:
+            mod_name = f"pokecon_pack_{slug}_" + "_".join(rel.with_suffix("").parts)
             try:
-                safe_req = sanitize_pack_name(req_name, allow_empty_as_draft=False)
-            except ValueError:
-                continue
-            dep_lib = packs_base / safe_req / "lib"
-            if dep_lib.is_dir() and not dep_lib.is_symlink():
-                lib_dirs.append(dep_lib.resolve())
-        for lib_path in lib_dirs:
-            lib_str = str(lib_path)
-            if lib_str not in sys.path:
-                # 名前空間付き lib/<pack_slug>/ 前提。末尾追加で既存モジュールを覆わない。
-                sys.path.append(lib_str)
-        rel = PurePosixPath(entry_file.relative_to(cmd_root.resolve()).as_posix())
-        mod_name = f"pokecon_pack_{slug}_" + "_".join(rel.with_suffix("").parts)
-        try:
-            mod = _load_single_module(mod_name, entry_file)
-            if mod is not None:
+                mod = _load_single_module(mod_name, py_file)
+                if mod is None:
+                    continue
                 for _cname, obj in inspect.getmembers(mod, inspect.isclass):
                     if (
                         issubclass(obj, base_class)
@@ -313,10 +353,10 @@ def load_pack_command_classes(
                         setattr(obj, "_pokecon_pack_name", pdir.name)
                         setattr(obj, "_pokecon_pack_requires", tuple(manifest.requires))
                         found.append(obj)
-        except (Exception, SystemExit):
-            logger.error(
-                f"パックコマンドの読込に失敗しました: {entry_file}\n{traceback.format_exc()}"
-            )
+            except (Exception, SystemExit):
+                logger.error(
+                    f"パックコマンドの読込に失敗しました: {py_file}\n{traceback.format_exc()}"
+                )
     return found
 
 

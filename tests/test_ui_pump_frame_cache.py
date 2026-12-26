@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from pokecon.runtime import blockly_capture
+from pokecon.runtime import vision_helpers
 
 
 def _img() -> np.ndarray:
@@ -33,7 +33,7 @@ def test_rapid_polls_collapse_encodes() -> None:
             return orig(ext, img, *a, **k)  # type: ignore[call-overload]
 
         _cv2.imencode = counting  # type: ignore[assignment]
-        get_frame = blockly_capture.build_get_frame(lambda: FakeCam())
+        get_frame = vision_helpers.build_get_frame(lambda: FakeCam())
         outs = [get_frame() for _ in range(10)]
     finally:
         import cv2 as _cv2b
@@ -53,7 +53,7 @@ def test_cache_expires_and_stays_bounded() -> None:
         def readFrame(self, copy: bool = False) -> object:
             return frame
 
-    get_frame = blockly_capture.build_get_frame(lambda: FakeCam())
+    get_frame = vision_helpers.build_get_frame(lambda: FakeCam())
     first = get_frame()
     assert first is not None
     time.sleep(0.25)
@@ -68,5 +68,5 @@ def test_cache_expires_and_stays_bounded() -> None:
         def readFrame(self, copy: bool = False) -> object:
             return None
 
-    dead = blockly_capture.build_get_frame(lambda: DeadCam())()
+    dead = vision_helpers.build_get_frame(lambda: DeadCam())()
     assert dead is None

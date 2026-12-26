@@ -709,6 +709,64 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_return_frame_args(neu_p)
 
+    blk_p = sub.add_parser("blockly", help="Blockly ワークスペース・試し実行操作")
+    bsub = blk_p.add_subparsers(dest="blockly_cmd", required=True)
+    bs_schema = bsub.add_parser("schema", parents=[common], help="ブロック定義一覧")
+    bs_schema.add_argument("--scope", default="")
+    bs_schema.add_argument("--requires", default="")
+    bsub.add_parser("list", parents=[common], help="ワークスペース一覧")
+    bs_get = bsub.add_parser("get", parents=[common], help="ワークスペース読込")
+    bs_get.add_argument("stem")
+    bs_get.add_argument("--scope", default="standalone")
+    bs_get.add_argument(
+        "--disk", action="store_true", help="セッションを無視してディスクから読む"
+    )
+    bs_assets = bsub.add_parser("assets", parents=[common], help="Pack 資産一覧")
+    bs_assets.add_argument("--pack", default="")
+    bs_assets.add_argument("--requires", default="")
+    bs_prev = bsub.add_parser(
+        "preview", parents=[common], help="コード生成・診断プレビュー"
+    )
+    bs_prev.add_argument("--file", required=True)
+    bs_prev.add_argument("--debug", action="store_true")
+    bs_patch = bsub.add_parser("patch", parents=[common], help="差分パッチ適用")
+    bs_patch.add_argument("stem")
+    bs_patch.add_argument("--scope", default="standalone")
+    bs_patch.add_argument("--base-rev", type=int, required=True)
+    bs_patch.add_argument("--ops-file", required=True)
+    bs_patch.add_argument("--summary", default="")
+    bs_save = bsub.add_parser("save", parents=[common], help="ワークスペース保存")
+    bs_save.add_argument("--file", required=True)
+    bs_save.add_argument("--force", action="store_true")
+    bs_del = bsub.add_parser("delete", parents=[common], help="ワークスペース削除")
+    bs_del.add_argument("stem")
+    bs_del.add_argument("--scope", default="standalone")
+    bs_ren = bsub.add_parser("rename", parents=[common], help="名前・保存先変更")
+    bs_ren.add_argument("old_stem")
+    bs_ren.add_argument("new_stem")
+    bs_ren.add_argument("--old-scope", default="standalone")
+    bs_ren.add_argument("--new-scope", default="standalone")
+    bs_ren.add_argument("--new-name", default=None)
+    bsub.add_parser("reload-extensions", parents=[common], help="拡張ブロック再読込")
+    bs_trial = bsub.add_parser("trial", help="試し実行制御")
+    tsub = bs_trial.add_subparsers(dest="trial_cmd", required=True)
+    bt_start = tsub.add_parser("start", parents=[common], help="試し実行開始")
+    bt_start.add_argument("--stem", default="")
+    bt_start.add_argument("--file", default="")
+    bt_start.add_argument("--scope", default="standalone")
+    bt_start.add_argument("--max-seconds", type=float, default=300.0)
+    bt_start.add_argument("--run-to", default="")
+    bt_status = tsub.add_parser("status", parents=[common], help="試し実行状態")
+    bt_status.add_argument("--run-id", type=int, default=None)
+    bt_status.add_argument("--since", type=int, default=0)
+    bt_ctrl = tsub.add_parser("control", parents=[common], help="試し実行制御")
+    bt_ctrl.add_argument(
+        "action",
+        choices=["pause", "resume", "step", "stop", "breakpoints", "run_to"],
+    )
+    bt_ctrl.add_argument("--run-id", type=int, default=None)
+    bt_ctrl.add_argument("--run-to", default=None)
+
     return parser
 
 
@@ -1033,7 +1091,73 @@ def _dispatch(client: ControlClient, rec_profile: str, args: argparse.Namespace)
         )
         _save_inline_frame_if_needed(data, args.out)
         return data
+    if args.command == "blockly":
+        return _dispatch_blockly(client, args)
     raise LookupError(f"未対応コマンド: {args.command}")
+
+
+def _dispatch_blockly(client: ControlClient, args: argparse.Namespace) -> Any:
+    sub = args.blockly_cmd
+    if sub == "schema":
+        reqs = [r.strip() for r in str(args.requires).split(",") if r.strip()]
+        return client.blockly_schema(scope=args.scope or None, requires=reqs or None)
+    if sub == "list":
+        return client.blockly_list()
+    if sub == "get":
+        return client.blockly_get(
+            args.stem, scope=args.scope, prefer_session=not args.disk
+        )
+    if sub == "assets":
+        reqs = [r.strip() for r in str(args.requires).split(",") if r.strip()]
+        return client.blockly_assets(pack=args.pack or None, requires=reqs or None)
+    if sub == "preview":
+        doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        return client.blockly_preview(doc, debug=bool(args.debug))
+    if sub == "patch":
+        ops = json.loads(Path(args.ops_file).read_text(encoding="utf-8"))
+        return client.blockly_patch(
+            args.stem,
+            ops,
+            args.base_rev,
+            scope=args.scope,
+            summary=args.summary,
+        )
+    if sub == "save":
+        doc = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        return client.blockly_save(doc, force_overwrite_external=bool(args.force))
+    if sub == "delete":
+        return client.blockly_delete(args.stem, scope=args.scope)
+    if sub == "rename":
+        return client.blockly_rename(
+            args.old_stem,
+            args.new_stem,
+            old_scope=args.old_scope,
+            new_scope=args.new_scope,
+            new_name=args.new_name,
+        )
+    if sub == "reload-extensions":
+        return client.blockly_reload_extensions()
+    if sub == "trial":
+        tcmd = args.trial_cmd
+        if tcmd == "status":
+            return client.blockly_trial_status(run_id=args.run_id, since=args.since)
+        if tcmd == "control":
+            return client.blockly_trial_control(
+                args.action, run_id=args.run_id, run_to=args.run_to
+            )
+        doc_t = (
+            json.loads(Path(args.file).read_text(encoding="utf-8"))
+            if args.file
+            else None
+        )
+        return client.blockly_trial_start(
+            document=doc_t,
+            scope=args.scope,
+            stem=args.stem,
+            run_to=args.run_to,
+            max_seconds=float(args.max_seconds),
+        )
+    raise LookupError(f"未対応 blockly サブコマンド: {sub}")
 
 
 def main(argv: list[str] | None = None) -> int:

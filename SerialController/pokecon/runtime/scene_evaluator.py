@@ -37,7 +37,7 @@ from pokecon.domain.scene_spec import (
     sanitize_pack_name,
     scale_rect,
 )
-from pokecon.runtime import blockly_color, blockly_match
+from pokecon.runtime import vision_helpers
 from pokecon.runtime.ocr_engine import OcrEngine, get_ocr_engine
 from pokecon.runtime.recognizer_registry import run_recognizer
 
@@ -165,7 +165,7 @@ def match_template_result_in_roots(
     threshold: float,
     use_gray: bool,
     crop: tuple[int, int, int, int] | None,
-) -> blockly_match.MatchResult:
+) -> vision_helpers.MatchResult:
     """Packs/<name>/Template/ を先勝ち探索し、MatchResult（rect/count 含む）を返す。"""
     norm_frame = normalize_frame_for_templates(frame)
     fh, fw = frame.shape[:2]
@@ -178,41 +178,51 @@ def match_template_result_in_roots(
         else:
             norm_crop = list(crop)
 
-    search_bases: list[Path] = []
+    search_bases: list[tuple[Path, Path | None, list[str]]] = []
+    norm_tpl = str(template or "").strip().replace("\\", "/")
     for root in pack_roots:
-        if (root / "Template").is_dir():
-            search_bases.append(root)
-    search_bases.append(Path(app_dir))
+        tpl_dir = root / "templates"
+        if tpl_dir.is_dir():
+            cands = [norm_tpl]
+            prefix = f"{root.name}/"
+            if norm_tpl.startswith(prefix):
+                cands.append(norm_tpl[len(prefix) :])
+            search_bases.append((Path(app_dir), tpl_dir, cands))
+    search_bases.append((Path(app_dir), None, [norm_tpl]))
 
-    last_res = blockly_match.MatchResult(
+    last_res = vision_helpers.MatchResult(
         status="failed", message="テンプレートが見つかりません"
     )
-    for base in search_bases:
-        res = blockly_match.match_template(
-            str(base),
-            norm_frame,
-            template=template,
-            threshold=threshold,
-            use_gray=use_gray,
-            crop=norm_crop,
-        )
-        if res.status == "ok":
-            if scaled and res.rect:
-                sx = fw / float(nw)
-                sy = fh / float(nh)
-                res = blockly_match.MatchResult(
-                    status=res.status,
-                    message=res.message,
-                    score=res.score,
-                    matched=res.matched,
-                    count=res.count,
-                    rect={
-                        k: int(round(v * (sx if k in ("x", "w") else sy)))
-                        for k, v in res.rect.items()
-                    },
-                )
-            return res
-        last_res = res
+    for base, cand_tpl_dir, candidates in search_bases:
+        for cand in candidates:
+            if not cand:
+                continue
+            res = vision_helpers.match_template(
+                str(base),
+                norm_frame,
+                template=cand,
+                threshold=threshold,
+                use_gray=use_gray,
+                crop=norm_crop,
+                template_dir=cand_tpl_dir,
+            )
+            if res.status == "ok":
+                if scaled and res.rect:
+                    sx = fw / float(nw)
+                    sy = fh / float(nh)
+                    res = vision_helpers.MatchResult(
+                        status=res.status,
+                        message=res.message,
+                        score=res.score,
+                        matched=res.matched,
+                        count=res.count,
+                        rect={
+                            k: int(round(v * (sx if k in ("x", "w") else sy)))
+                            for k, v in res.rect.items()
+                        },
+                    )
+                return res
+            last_res = res
     return last_res
 
 
@@ -320,7 +330,7 @@ def _eval_condition(
         lower = cond.params["lower"]
         upper = cond.params["upper"]
         ratio_limit = float(cond.params.get("ratio", 0.6))
-        ratio, err = blockly_color.ratio_on_png(
+        ratio, err = vision_helpers.ratio_on_png(
             frame, lower, upper, list(crop) if crop is not None else None
         )
         if err is not None:
@@ -468,7 +478,7 @@ def save_template(
     frame: np.ndarray,
     crop: tuple[int, int, int, int] | None = None,
 ) -> dict[str, Any]:
-    """フレーム（または crop）を Packs/<pack>/Template/<pack>/<name>.png へ保存する。"""
+    """フレーム（または crop）を Packs/<pack>/templates/<name>.png へ保存する。"""
     safe_pack = sanitize_pack_name(pack, allow_empty_as_draft=True)
     safe_name = str(name or "").strip()
     if safe_name.lower().endswith(".png"):
@@ -484,7 +494,7 @@ def save_template(
         x1, y1, x2, y2 = scale_rect(crop, w, h)
         img = img[y1:y2, x1:x2]
 
-    target = pack_dir(base_dir, safe_pack) / "Template" / safe_pack / f"{safe_name}.png"
+    target = pack_dir(base_dir, safe_pack) / "templates" / f"{safe_name}.png"
     target.parent.mkdir(parents=True, exist_ok=True)
     ok, buf = cv2.imencode(".png", img)
     if not ok:
@@ -493,7 +503,7 @@ def save_template(
     return {
         "status": "ok",
         "pack": safe_pack,
-        "template": f"{safe_pack}/{safe_name}.png",
+        "template": f"{safe_name}.png",
         "path": str(target),
         "width": int(img.shape[1]),
         "height": int(img.shape[0]),

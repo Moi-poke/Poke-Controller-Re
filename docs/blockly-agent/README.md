@@ -117,4 +117,4 @@ dry-run が通っても、その後にブラウザで編集されれば版は変
 - [コンパクト仕様 v1](references/spec.md) / [CLI 契約](references/cli.md) / [画像認識](references/vision.md)
 - [ブロック一覧](references/blocks.md) は生成された参考スナップショットである。最新のブロック・テンプレートは対象 clone の `catalog` で確認し、手編集しない。
 - [6 作例](examples/) / [検証範囲](../BLOCKLY_AGENT_VERIFICATION.md) / [人向け GUI 操作](../BLOCKLY_EDITOR.md)
-- 実装: [CLI](../../tools/blockly_agent.py)、[authoring](../../SerialController/pokecon/runtime/blockly_author.py)
+- 実装: [CLI](../../tools/pokecon_ctl.py)、[Blockly 統合サービス](../../SerialController/pokecon/runtime/blockly/service.py)

@@ -1213,6 +1213,7 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
                 active_pack=getattr(self, "_pokecon_pack_name", None),
                 requires=tuple(getattr(self, "_pokecon_pack_requires", ()) or ()),
                 check_alive=self.checkIfAlive,
+                command=self,
             )
             self._screen_handle = screen
         return screen

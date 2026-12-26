@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""配布zipの生成と安全な展開（GUI非依存）。
+"""配布zipの生成と安全な展開（GUI非依存・Packs/<name>/ 完結形式）。
 
-zip配置 v0: ルート直下に `pokecon.json`＋`Commands/PythonCommands/<entry>`＋
-`Template/<name>/...` を持つ（実ツリーと同じ形）。展開・検証・梱包の順に使う。
+zip配置（format: 1）: ルート直下に `pokecon.json`＋`commands/*.py`（＋隣接
+`.blockly.json`）＋`templates/*`＋任意の `scenes.yaml` / `regions.yaml` /
+`blocks.yaml` / `watch/*.yaml` / `lib/<slug>/*.py` / `SKILL.md` を持つ。
 
 安全の考え方:
   zipは他人が作ったものとして扱う。絶対パス・`..`・ドライブ文字・
   シンボリックリンクは展開前に断り、件数と容量に上限を付ける。
-  entry の import 走査の許可集合は `core/user_api_allowlist.py` が正本。
-  深刻度（仕様）: 相対 import・公開API面外の Commands 経路は異常
-  （導入不可）、見知らぬトップレベルは注意（導入は通す）。保存時
-  （blockly_validate）の異常扱いとは違い、ここでは先方の環境差を
-  注意で残す。
+  commands / lib の import 走査の許可集合は `user_api_allowlist.py` が正本。
 """
 
 from __future__ import annotations
@@ -38,7 +35,6 @@ MAX_ZIP_FILES = 1000
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 
-# 正本は core/user_api_allowlist.py。後方互換のため旧名でも読める。
 _ALLOWED_COMMANDS_SUBS = ALLOWED_COMMANDS_SUBS
 _THIRD_PARTY = THIRD_PARTY
 
@@ -61,11 +57,7 @@ class StagedReport:
 
 
 def _unknown_top_levels(tree: ast.AST) -> list[str]:
-    """構文木から未知トップレベル（不足の第三者依存候補）を順序付きで返す。
-
-    標準ライブラリ・THIRD_PARTY 正本・Commands は除く。相対 import は
-    対象外（異常扱いのためここでは数えない）。重複は除く。
-    """
+    """構文木から未知トップレベル（不足の第三者依存候補）を順序付きで返す。"""
     allowed_top = set(sys.stdlib_module_names) | _THIRD_PARTY | {"Commands"}
     found: list[str] = []
     for node in ast.walk(tree):
@@ -85,11 +77,7 @@ def _unknown_top_levels(tree: ast.AST) -> list[str]:
 
 
 def missing_third_party(entry_file: str | Path) -> list[str]:
-    """entry の不足第三者依存（未知トップレベル）の一覧を返す。
-
-    THIRD_PARTY 正本と標準ライブラリを除き、import / from 両形式を見る。
-    読めない・壊れた entry は空を返す（異常は scan 側が落とす）。
-    """
+    """Python ファイルの不足第三者依存（未知トップレベル）の一覧を返す。"""
     try:
         tree = ast.parse(
             Path(entry_file).read_text(encoding="utf-8"),
@@ -101,9 +89,7 @@ def missing_third_party(entry_file: str | Path) -> list[str]:
 
 
 def _allowed_pack_slugs(manifest: PackManifest) -> tuple[str, ...]:
-    """v1 パック自身および requires 依存パックの名前空間 slug 一覧を返す。"""
-    if manifest.format != 1:
-        return ()
+    """パック自身および requires 依存パックの名前空間 slug 一覧を返す。"""
     ordered: list[str] = []
     own = pack_manifest.pack_slug(manifest.name)
     if own:
@@ -123,11 +109,7 @@ def scan_entry_imports(
     *,
     allowed_pack_slugs: Sequence[str] = (),
 ) -> tuple[list[str], list[str]]:
-    """entry の import を走査する。(異常, 注意) を返す。
-
-    異常（導入不可）: 相対 import・公開API面外の Commands 経路・アプリ内部モジュール。
-    注意（導入は通す）: 見知らぬトップレベル（導入先で動かない可能性）。
-    """
+    """Python ファイルの import を走査する。(異常, 注意) を返す。"""
     try:
         tree = ast.parse(
             Path(entry_file).read_text(encoding="utf-8"),
@@ -193,10 +175,7 @@ def scan_entry_imports(
 
 
 def _checked_rel(info: zipfile.ZipInfo) -> str | None:
-    """zip1件の配置先（posix相対）を返す。置けないものは PackError。
-
-    ディレクトリ項目は None を返す（作るだけで検証は要らない）。
-    """
+    """zip 1 件の配置先（posix 相対）を返す。置けないものは PackError。"""
     raw = info.filename.replace("\\", "/")
     if raw.endswith("/"):
         return None
@@ -242,8 +221,6 @@ def safe_extract(zip_path: str | Path, dest_dir: str | Path) -> list[str]:
                     f"合計が大きすぎます（上限 {MAX_TOTAL_BYTES // 1024 // 1024} MiB）"
                 )
             rels.append((info, rel))
-        # Windows は大文字小文字・末尾のドット/空白を区別しない。別名の
-        # 項目が同じファイルになるなら、書く前に断る（上書き・幽霊項目の防止）。
         seen: dict[str, str] = {}
         for _info, rel in rels:
             key = "/".join(
@@ -262,7 +239,7 @@ def safe_extract(zip_path: str | Path, dest_dir: str | Path) -> list[str]:
 
 
 def validate_staged(staged_dir: str | Path) -> StagedReport:
-    """展開済み配置を検証する。manifest・実体・区切り・import を見る。"""
+    """展開済み `Packs/<name>/` 配置を検証する。"""
     base = Path(staged_dir)
     try:
         manifest = pack_manifest.load_manifest(base / pack_manifest.MANIFEST_FILENAME)
@@ -271,53 +248,46 @@ def validate_staged(staged_dir: str | Path) -> StagedReport:
     errors = pack_manifest.validate_package_layout(base)
     warnings: list[str] = []
     slugs = _allowed_pack_slugs(manifest)
-    if manifest.entry:
-        errors.extend(pack_manifest.validate_entry_segments(manifest.entry))
-        entry_file = (
-            base
-            / "Commands"
-            / "PythonCommands"
-            / PurePosixPath(manifest.entry).as_posix()
-        )
-        if entry_file.is_file():
+    for rel in manifest.commands:
+        errors.extend(pack_manifest.validate_entry_segments(rel))
+        cmd_file = base / "commands" / PurePosixPath(rel).as_posix()
+        if cmd_file.is_file():
             import_errors, import_warnings = scan_entry_imports(
-                entry_file, allowed_pack_slugs=slugs
+                cmd_file, allowed_pack_slugs=slugs
             )
             errors.extend(import_errors)
             warnings.extend(import_warnings)
-    if manifest.format == 1:
-        for rel in manifest.lib:
-            lib_file = base / PurePosixPath(rel).as_posix()
-            if lib_file.is_file():
-                lib_errors, lib_warnings = scan_entry_imports(
-                    lib_file, allowed_pack_slugs=slugs
-                )
-                errors.extend(lib_errors)
-                warnings.extend(lib_warnings)
+    for rel in manifest.lib:
+        lib_file = base / PurePosixPath(rel).as_posix()
+        if lib_file.is_file():
+            lib_errors, lib_warnings = scan_entry_imports(
+                lib_file, allowed_pack_slugs=slugs
+            )
+            errors.extend(lib_errors)
+            warnings.extend(lib_warnings)
     return StagedReport(manifest=manifest, errors=errors, warnings=warnings)
 
 
 def create_pack(src_dir: str | Path, out_zip: str | Path) -> list[str]:
-    """配置済みフォルダから配布zipを作り、収録名の一覧を返す。"""
+    """配置済み `Packs/<name>/` フォルダから配布zipを作り、収録名の一覧を返す。"""
     report = validate_staged(src_dir)
     if not report.ok or report.manifest is None:
         raise PackError("梱包できません:\n- " + "\n- ".join(report.errors))
     manifest = report.manifest
     base = Path(src_dir)
     targets: list[PurePosixPath] = []
-    if manifest.entry:
-        entry_rel = PurePosixPath("Commands/PythonCommands") / manifest.entry
-        targets.append(entry_rel)
-        json_rel = entry_rel.with_suffix(".blockly.json")
+    for rel in manifest.commands:
+        cmd_rel = PurePosixPath("commands") / PurePosixPath(rel)
+        targets.append(cmd_rel)
+        json_rel = cmd_rel.with_suffix(".blockly.json")
         if (base / json_rel.as_posix()).is_file():
             targets.append(json_rel)
-    targets.extend(PurePosixPath("Template") / t for t in manifest.templates)
-    if manifest.format == 1:
-        for rel in (manifest.skill, manifest.scenes, manifest.regions):
-            if rel:
-                targets.append(PurePosixPath(rel))
-        targets.extend(PurePosixPath(r) for r in manifest.watch)
-        targets.extend(PurePosixPath(r) for r in manifest.lib)
+    targets.extend(PurePosixPath("templates") / t for t in manifest.templates)
+    for opt_rel in (manifest.skill, manifest.scenes, manifest.regions, manifest.blocks):
+        if opt_rel:
+            targets.append(PurePosixPath(opt_rel))
+    targets.extend(PurePosixPath(r) for r in manifest.watch)
+    targets.extend(PurePosixPath(r) for r in manifest.lib)
     seen: set[str] = {ZIP_MANIFEST}
     names: list[str] = [ZIP_MANIFEST]
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:

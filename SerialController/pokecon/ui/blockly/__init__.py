@@ -1,21 +1,24 @@
-"""Blockly HTTP サーバ・ルートハンドラ UI サブパッケージ。"""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Blockly v2 UI 層（単一オリジン HTTP + SSE サーバ & バックグラウンドランチャー）。"""
 
 from __future__ import annotations
 
-from pokecon.ui.blockly.gyro_export import save_blockly_gyro as save_blockly_gyro
-from pokecon.ui.blockly.routes_live import (
-    BlocklyLiveRoutesMixin as BlocklyLiveRoutesMixin,
+from pokecon.ui.blockly.launcher import (
+    get_blockly_service,
+    get_blockly_url,
+    is_blockly_running,
+    open_blockly,
+    stop_blockly,
 )
-from pokecon.ui.blockly.routes_media import (
-    BlocklyMediaRoutesMixin as BlocklyMediaRoutesMixin,
-)
-from pokecon.ui.blockly.routes_workspace import (
-    BlocklyWorkspaceRoutesMixin as BlocklyWorkspaceRoutesMixin,
-)
+from pokecon.ui.blockly.server import PREFERRED_PORT, BlocklyServer
 
 __all__ = [
-    "BlocklyLiveRoutesMixin",
-    "BlocklyMediaRoutesMixin",
-    "BlocklyWorkspaceRoutesMixin",
-    "save_blockly_gyro",
+    "PREFERRED_PORT",
+    "BlocklyServer",
+    "get_blockly_service",
+    "get_blockly_url",
+    "is_blockly_running",
+    "open_blockly",
+    "stop_blockly",
 ]

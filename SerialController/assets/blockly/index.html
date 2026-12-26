@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="ja" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="pokecon-token" content="{{POKECON_TOKEN}}">
+  <title>Blockly エディタ v2</title>
+  <link rel="icon" type="image/png" href="./icons/gamepad.png">
+  <link rel="stylesheet" href="./styles/tokens.css">
+  <link rel="stylesheet" href="./styles/layout.css">
+  <script src="/vendor/blockly/blockly_compressed.js"></script>
+  <script src="/vendor/blockly/blocks_compressed.js"></script>
+  <script src="/vendor/blockly/msg/ja.js"></script>
+</head>
+<body>
+  <header id="topbar" role="banner">
+    <div class="tb-group">
+      <span id="conn-dot" class="conn-dot is-offline" title="本体接続を確認中" aria-label="本体接続状態"></span>
+      <div class="menu-wrap">
+        <button id="file-picker-btn" class="picker-btn" type="button" aria-haspopup="menu" aria-expanded="false">
+          <img class="px-ico" src="./icons/folder.png" alt="">
+          <span id="picker-scope" class="picker-scope">単独</span>
+          <span class="picker-sep">/</span>
+          <span id="picker-title" class="picker-title">新しいコマンド</span>
+          <span class="caret">▾</span>
+        </button>
+        <div id="file-menu" class="popover-menu file-menu" role="menu" hidden></div>
+      </div>
+      <button id="btn-rename" class="btn btn-icon" type="button" title="名前・保存先を変更" aria-label="名前・保存先を変更">✎</button>
+      <button id="btn-save" class="btn btn-primary" type="button" title="保存 (Ctrl+S)">
+        <img class="px-ico" src="./icons/save.png" alt=""><span class="lbl">保存</span>
+      </button>
+      <span id="dirty-badge" class="badge badge-warn" hidden>● 未保存</span>
+    </div>
+
+    <div class="tb-group tb-run" role="group" aria-label="試し実行と記録">
+      <div id="run-idle-controls" class="run-mode">
+        <button id="btn-run" class="btn btn-run" type="button" title="保存せずに試し実行 (Ctrl+Enter)">
+          <img class="px-ico" src="./icons/play.png" alt=""><span class="lbl">試し実行</span>
+        </button>
+        <button id="btn-record" class="btn" type="button" title="操作やスティックの動きを記録してブロック化">
+          <img class="px-ico" src="./icons/record.png" alt=""><span class="lbl">操作を記録</span>
+        </button>
+      </div>
+      <div id="run-active-controls" class="run-mode" hidden>
+        <button id="btn-pause" class="btn btn-pause" type="button" title="一時停止 / 再開">
+          <span id="pause-ico" class="ico">⏸</span><span id="pause-lbl" class="lbl">一時停止</span>
+        </button>
+        <button id="btn-step" class="btn" type="button" title="次の 1 ブロックだけ進む (F10)">
+          <span class="ico">⏭</span><span class="lbl">1ブロック進む</span>
+        </button>
+        <button id="btn-stop" class="btn btn-stop" type="button" title="実行を止める (Shift+F5)">
+          <span class="ico">⏹</span><span class="lbl">停止</span>
+        </button>
+      </div>
+      <div id="record-active-controls" class="run-mode" hidden>
+        <span class="rec-badge">● 記録中</span>
+        <div class="rec-mode-toggle" role="group" aria-label="記録後の挿入方式">
+          <button type="button" class="rec-mode-btn is-active" data-rec-mode="inline">そのまま挿入</button>
+          <button type="button" class="rec-mode-btn" data-rec-mode="subroutine">部品にまとめる</button>
+        </div>
+        <div class="rec-mode-toggle" role="group" aria-label="記録の細かさ">
+          <button type="button" class="rec-prec-btn is-active" data-rec-prec="simple" title="ボタン・スティック・待機のみで記録（.pgyro なし）">シンプル</button>
+          <button type="button" class="rec-prec-btn" data-rec-prec="precision" title="軌跡とジャイロを含めて精密記録">精密・ジャイロ</button>
+        </div>
+        <button id="btn-record-stop" class="btn btn-stop" type="button">■ 記録終了</button>
+      </div>
+    </div>
+
+    <div class="tb-group tb-right">
+      <button id="btn-undo" class="btn btn-icon" type="button" title="元に戻す (Ctrl+Z)" aria-label="元に戻す">↶</button>
+      <button id="btn-redo" class="btn btn-icon" type="button" title="やり直し (Ctrl+Y)" aria-label="やり直し">↷</button>
+      <button id="btn-quick" class="btn" type="button" title="ブロックを探す (Ctrl+K)">
+        <img class="px-ico" src="./icons/search.png" alt=""><span class="lbl">検索</span>
+      </button>
+      <button id="btn-vision" class="btn" type="button" title="ゲーム画面を見ながら画像・色・文字を設定">
+        <img class="px-ico" src="./icons/camera.png" alt=""><span class="lbl">実画面</span>
+      </button>
+      <button id="btn-theme" class="btn btn-icon" type="button" title="ライト / ダーク切替" aria-label="テーマ切替">☾</button>
+      <button id="btn-toggle-panel" class="btn btn-icon" type="button" title="右パネルを開閉" aria-label="右パネルを開閉" aria-expanded="true">⇥</button>
+      <div class="menu-wrap">
+        <button id="btn-more" class="btn btn-icon" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="その他">⋯</button>
+        <div id="more-menu" class="popover-menu" role="menu" hidden>
+          <button id="btn-clean" type="button" role="menuitem">ブロックを整列</button>
+          <button id="btn-fit" type="button" role="menuitem">全体を表示</button>
+          <button id="btn-reload-ext" type="button" role="menuitem">拡張ブロックを再読込</button>
+          <div class="menu-divider"></div>
+          <button id="btn-delete" class="menu-danger" type="button" role="menuitem">このコマンドを削除...</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div id="external-edit-banner" class="external-edit-banner" role="alert" hidden>
+    <span class="banner-msg">⚠ このコマンドの .py は外部で直接編集されています。Blockly から保存すると上書きされます。</span>
+    <button id="btn-banner-reload" class="btn btn-sm" type="button">読み直す</button>
+    <button id="btn-banner-dismiss" class="btn btn-sm" type="button">閉じる</button>
+  </div>
+
+  <main id="workspace-shell">
+    <section id="ws-pane" aria-label="ブロック編集領域">
+      <div id="blockly-host"></div>
+      <div id="canvas-badges" class="canvas-badges" aria-hidden="true"></div>
+
+      <div id="stick-popover" class="stick-popover" hidden role="dialog" aria-label="スティックの向きと倒し量">
+        <div class="stick-pad-wrap">
+          <svg id="stick-pad-svg" width="184" height="184" viewBox="-92 -92 184 184" aria-label="スティック操作円盤">
+            <circle cx="0" cy="0" r="68" class="sp-ring-outer"></circle>
+            <circle cx="0" cy="0" r="34" class="sp-ring-inner"></circle>
+            <line x1="-68" y1="0" x2="68" y2="0" class="sp-cross"></line>
+            <line x1="0" y1="-68" x2="0" y2="68" class="sp-cross"></line>
+            <text x="0" y="-76" text-anchor="middle" class="sp-arrow">▲</text>
+            <text x="0" y="84" text-anchor="middle" class="sp-arrow">▼</text>
+            <text x="-79" y="4" text-anchor="middle" class="sp-arrow">◀</text>
+            <text x="79" y="4" text-anchor="middle" class="sp-arrow">▶</text>
+            <line id="sp-vec" x1="0" y1="0" x2="48" y2="-48" class="sp-vec"></line>
+            <circle id="sp-knob" cx="48" cy="-48" r="14" class="sp-knob"></circle>
+            <circle id="sp-knob-core" cx="48" cy="-48" r="5" class="sp-knob-core"></circle>
+          </svg>
+        </div>
+        <div id="sp-readout" class="sp-readout">↗ 右上・100%</div>
+        <div class="sp-presets" role="group" aria-label="強さプリセット">
+          <button type="button" class="sp-preset" data-mag="0">○ 0%</button>
+          <button type="button" class="sp-preset" data-mag="50">🚶 50%</button>
+          <button type="button" class="sp-preset is-active" data-mag="100">🏃 100%</button>
+        </div>
+        <label class="sp-slider-row">
+          <span>強さ</span>
+          <input id="sp-mag-slider" type="range" min="0" max="100" step="1" value="100">
+          <span id="sp-mag-val" class="sp-mag-val">100%</span>
+        </label>
+        <details class="sp-details">
+          <summary>詳細角度</summary>
+          <label class="sp-angle-row">
+            <span>角度</span>
+            <input id="sp-angle-input" type="number" min="0" max="359" value="45">
+            <span>°</span>
+          </label>
+        </details>
+      </div>
+
+      <div id="ai-toast" class="ai-toast" hidden role="alert">
+        <span id="ai-toast-text"></span>
+        <button id="ai-toast-undo" class="btn btn-sm" type="button">元に戻す</button>
+      </div>
+    </section>
+
+    <div id="splitter" role="separator" aria-orientation="vertical" aria-label="右パネルの幅を調整" tabindex="0"></div>
+
+    <aside id="inspector" aria-label="右パネル">
+      <div class="tab-bar" role="tablist" aria-label="パネル切替">
+        <button class="tab-btn is-active" role="tab" aria-selected="true" data-tab="debug" type="button"><img class="px-ico-sm" src="./icons/play.png" alt="">実行・変数</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="problems" type="button"><img class="px-ico-sm" src="./icons/warning.png" alt="">問題 <span id="problems-count" class="tab-count" hidden>0</span></button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="ai" type="button"><img class="px-ico-sm" src="./icons/aisparkle.png" alt="">AI履歴 <span id="ai-count" class="tab-count count-ai" hidden>0</span></button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="code" type="button"><img class="px-ico-sm" src="./icons/codebrackets.png" alt="">コード</button>
+      </div>
+
+      <div id="tab-debug" class="tab-panel is-active" role="tabpanel">
+        <div class="panel-section input-card-section">
+          <div class="section-head">
+            <span class="input-card-title"><img class="px-ico-sm" src="./icons/settings.png" alt=""> 実行前の設定</span>
+            <label class="inline-check" title="ON にすると試し実行の前に値を確認できます">
+              <input id="chk-confirm-inputs" type="checkbox">
+              <span>実行前に確認</span>
+            </label>
+            <button id="btn-add-input" class="btn btn-sm btn-input-add" type="button">＋ 追加</button>
+          </div>
+          <div id="inputs-card-list"></div>
+        </div>
+        <div id="block-adv-section" class="panel-section" hidden>
+          <div class="section-head">
+            <span id="block-adv-title">選択ブロックの詳細設定</span>
+          </div>
+          <div id="block-adv-body" class="adv-card"></div>
+        </div>
+        <div class="panel-section">
+          <div class="section-head">
+            <span>変数ウォッチ</span>
+            <span id="debug-state-chip" class="status-chip chip-ok">待機中</span>
+          </div>
+          <table class="watch-table">
+            <thead><tr><th>名前</th><th>いまの値</th></tr></thead>
+            <tbody id="watch-body"></tbody>
+          </table>
+        </div>
+        <div class="panel-section grow">
+          <div class="section-head"><span>動きの記録</span></div>
+          <div id="debug-log" class="log-view"></div>
+        </div>
+      </div>
+
+      <div id="tab-problems" class="tab-panel" role="tabpanel" hidden>
+        <div class="problems-list" id="problems-list"></div>
+      </div>
+
+      <div id="tab-ai" class="tab-panel" role="tabpanel" hidden>
+        <div class="panel-toolbar">
+          <span class="panel-meta">AI との共同編集履歴</span>
+        </div>
+        <div id="ai-history" class="ai-history"></div>
+      </div>
+
+      <div id="tab-code" class="tab-panel" role="tabpanel" hidden>
+        <div class="panel-toolbar">
+          <span class="panel-meta">行クリックでブロックへ移動</span>
+          <button id="btn-copy-code" class="btn btn-sm" type="button">コピー</button>
+        </div>
+        <div id="code-view" class="code-view" tabindex="0" aria-label="生成された Python コード"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 統合実画面調整モーダル -->
+  <div id="vision-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="vision-title">
+    <div class="modal-box modal-xl">
+      <div class="modal-head">
+        <h2 id="vision-title">実画面で条件を設定</h2>
+        <button class="btn btn-icon modal-close" data-close="vision-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-tabs" role="tablist" aria-label="やりたいこと">
+        <button class="mtab-btn" data-vtab="template" role="tab" aria-selected="false" type="button"><img class="px-ico-sm" src="./icons/crop.png" alt="">画像を探す</button>
+        <button class="mtab-btn" data-vtab="hsv" role="tab" aria-selected="false" type="button"><img class="px-ico-sm" src="./icons/colorwheel.png" alt="">色を調べる</button>
+        <button class="mtab-btn is-active" data-vtab="ocr" role="tab" aria-selected="true" type="button"><img class="px-ico-sm" src="./icons/boldtext.png" alt="">文字を読む</button>
+      </div>
+      <div class="vision-body">
+        <div class="canvas-stage">
+          <div class="canvas-wrap">
+            <canvas id="vision-canvas" width="960" height="540" aria-label="ゲーム画面プレビュー"></canvas>
+            <button id="btn-freeze" class="freeze-btn" type="button">
+              <span>🔴 LIVE · 画面を止めて選択</span>
+            </button>
+          </div>
+          <div class="canvas-coord">選択範囲: <span id="crop-readout">未選択（ドラッグして範囲指定）</span></div>
+        </div>
+        <div class="vision-side">
+          <div id="vpanel-template" class="vpanel" hidden>
+            <label class="field-row">テンプレート名 <input id="vis-tpl-name" type="text" placeholder="例: battle_anchor"></label>
+            <label class="field-row">似ていれば OK の基準 <span id="vis-tpl-th-val" class="metric-inline">80%</span>
+              <input id="vis-tpl-th" type="range" min="0.5" max="0.99" step="0.01" value="0.80">
+            </label>
+            <div class="vision-metric-card">
+              <div class="metric-row">
+                <span class="metric-label">一致度</span>
+                <span id="vis-tpl-score" class="metric-value">—</span>
+              </div>
+              <div class="score-meter"><div id="vis-tpl-meter-bar" class="score-meter-bar" style="width:0%"></div></div>
+              <div id="vis-tpl-detail" class="metric-sub">範囲を選ぶかテンプレート名を入力してテストできます</div>
+            </div>
+            <details class="adv-details">
+              <summary>詳細調整</summary>
+              <label class="check-row"><input id="vis-tpl-gray" type="checkbox"> 白黒で比較する</label>
+            </details>
+            <button id="btn-vis-test-tpl" class="btn btn-sm" type="button">照合をテスト</button>
+          </div>
+
+          <div id="vpanel-hsv" class="vpanel" hidden>
+            <label class="field-row">範囲内の割合しきい値 <input id="vis-hsv-ratio" type="number" min="0.01" max="1" step="0.05" value="0.6"></label>
+            <div class="vision-metric-card">
+              <div class="metric-row">
+                <span class="metric-label">色の一致割合</span>
+                <span id="vis-hsv-score" class="metric-value">—</span>
+              </div>
+              <div class="score-meter"><div id="vis-hsv-meter-bar" class="score-meter-bar" style="width:0%"></div></div>
+              <div class="hsv-mode-row">
+                <label class="inline-check"><input type="radio" name="vis-hsv-mode" value="mask" checked> マスク表示</label>
+                <label class="inline-check"><input type="radio" name="vis-hsv-mode" value="gray_out"> 対象外グレー</label>
+              </div>
+              <img id="vis-hsv-preview" class="hsv-preview-img" alt="色フィルタプレビュー" hidden>
+            </div>
+            <details class="adv-details">
+              <summary>詳細調整</summary>
+              <label class="field-row">色相 (H) 下限–上限 <input id="vis-hsv-h" type="text" value="18-34"></label>
+              <label class="field-row">彩度 (S) 下限–上限 <input id="vis-hsv-s" type="text" value="120-255"></label>
+              <label class="field-row">明るさ (V) 下限–上限 <input id="vis-hsv-v" type="text" value="180-255"></label>
+            </details>
+            <button id="btn-vis-test-hsv" class="btn btn-sm" type="button">色をテスト</button>
+          </div>
+
+          <div id="vpanel-ocr" class="vpanel">
+            <label class="field-row">期待する文字（任意） <input id="vis-ocr-expect" type="text" placeholder="例: うまれそうだ"></label>
+            <div class="ocr-result-card">
+              <div class="metric-row">
+                <span class="metric-label">読み取り結果</span>
+                <span id="vis-ocr-badge" class="status-chip chip-ok" hidden>—</span>
+              </div>
+              <div id="vis-ocr-crop-note" class="ocr-text">ドラッグで範囲を指定してください</div>
+            </div>
+            <details class="adv-details">
+              <summary>詳細調整</summary>
+              <label class="check-row"><input id="vis-ocr-binarize" type="checkbox"> 二値化して読む</label>
+            </details>
+            <button id="btn-vis-test-ocr" class="btn btn-sm" type="button">文字をテスト</button>
+          </div>
+
+          <label class="check-row">
+            <input id="vis-save-region" type="checkbox">
+            <span>名前を付けて再利用する（regions.yaml へ保存）</span>
+          </label>
+          <label id="vis-region-name-row" class="field-row" hidden>
+            領域名 <input id="vis-region-name" type="text" placeholder="例: dialog_box">
+          </label>
+
+          <div class="vision-actions">
+            <button class="btn" data-close="vision-modal" type="button">キャンセル</button>
+            <button id="btn-vision-apply" class="btn btn-primary" type="button">＋ この条件のブロックを追加</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新規作成 / 名前・保存先変更モーダル -->
+  <div id="doc-meta-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="doc-meta-title">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h2 id="doc-meta-title">新しく作る</h2>
+        <button class="btn btn-icon modal-close" data-close="doc-meta-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-row">表示名（日本語OK） <input id="meta-name" type="text" placeholder="例: タマゴ孵化ループ"></label>
+        <label class="field-row">ファイル ID（英数字・_） <input id="meta-stem" type="text" placeholder="例: EggHatchLoop"></label>
+        <label class="field-row">保存先
+          <select id="meta-scope">
+            <option value="standalone">単独コマンド</option>
+          </select>
+        </label>
+        <div id="meta-error" class="form-error" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-close="doc-meta-modal" type="button">キャンセル</button>
+        <button id="btn-meta-submit" class="btn btn-primary" type="button">決定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- お手本ギャラリーモーダル -->
+  <div id="gallery-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="gallery-title">
+    <div class="modal-box modal-md">
+      <div class="modal-head">
+        <h2 id="gallery-title">📖 お手本から作る</h2>
+        <button class="btn btn-icon modal-close" data-close="gallery-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="gallery-grid" class="gallery-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 実行前の設定追加モーダル -->
+  <div id="input-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="input-modal-title">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h2 id="input-modal-title">実行前の設定を追加</h2>
+        <button class="btn btn-icon modal-close" data-close="input-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-row">表示名 <input id="inp-title" type="text" placeholder="例: 上限周回"></label>
+        <label class="field-row">キー（英数字・_） <input id="inp-key" type="text" placeholder="例: max_loops"></label>
+        <label class="field-row">種類
+          <select id="inp-kind">
+            <option value="int">整数</option>
+            <option value="float">小数</option>
+            <option value="str">文字</option>
+            <option value="bool">はい / いいえ</option>
+          </select>
+        </label>
+        <label class="field-row">初期値 <input id="inp-default" type="text" value="10"></label>
+        <div id="inp-error" class="form-error" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-close="input-modal" type="button">キャンセル</button>
+        <button id="btn-inp-submit" class="btn btn-primary" type="button">追加</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 実行前設定の確認モーダル -->
+  <div id="run-inputs-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="run-inputs-title">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h2 id="run-inputs-title">実行前の設定を確認</h2>
+        <button class="btn btn-icon modal-close" data-close="run-inputs-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div id="run-inputs-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <button class="btn" data-close="run-inputs-modal" type="button">キャンセル</button>
+        <button id="btn-run-inputs-confirm" class="btn btn-primary" type="button">この値で実行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 外部 .py 上書き確認モーダル -->
+  <div id="external-confirm-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ext-confirm-title">
+    <div class="modal-box modal-sm">
+      <div class="modal-head">
+        <h2 id="ext-confirm-title">外部編集された .py の確認</h2>
+        <button class="btn btn-icon modal-close" data-close="external-confirm-modal" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0; font-size:13px;">このコマンドの <code>.py</code> は外部で直接編集されています。このまま保存すると手編集の内容が上書きされます。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-close="external-confirm-modal" type="button">キャンセル</button>
+        <button id="btn-ext-save-as" class="btn" type="button">別名で保存</button>
+        <button id="btn-ext-overwrite" class="btn btn-danger" type="button">上書き保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- クイック検索モーダル -->
+  <div id="quick-modal" class="modal-backdrop modal-top" hidden role="dialog" aria-modal="true" aria-labelledby="quick-label">
+    <div class="modal-box modal-sm">
+      <label id="quick-label" class="sr-only" for="quick-input">ブロック検索</label>
+      <input id="quick-input" class="quick-input" type="text" placeholder="やりたいことを検索... (例: 押す, スティック, 文字, AI)" autocomplete="off">
+      <div id="quick-list" class="quick-list" role="listbox" aria-label="検索結果"></div>
+      <div class="quick-foot">↑↓ 選択 · Enter 追加 · Esc 閉じる</div>
+    </div>
+  </div>
+
+  <script type="module" src="./app/main.mjs"></script>
+</body>
+</html>

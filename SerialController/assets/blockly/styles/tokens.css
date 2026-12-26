@@ -1,0 +1,87 @@
+@font-face {
+  font-family: "UDEV Gothic";
+  src: url("/vendor/fonts/UDEVGothic-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Poke-Controller-Re SerialController/pokecon/ui/theme.py と 1:1 同期したトークン */
+:root,
+html[data-theme="light"] {
+  --bg-root: #E9EEF5;
+  --bg-panel: #F4F6FA;
+  --bg-card: #FFFFFF;
+  --bg-card-alt: #EBF0F6;
+  --bg-input: #FFFFFF;
+  --bg-inset: #F1F5F9;
+  --bg-hover: #DCE4EE;
+  --bg-selected: #DBEAFE;
+  --fg-selected: #1E3A8A;
+  --border: #CFD8E3;
+  --border-strong: #B2C0D2;
+  --text-primary: #1B2330;
+  --text-secondary: #4B586B;
+  --text-muted: #64748B;
+  --accent: #2563EB;
+  --accent-hover: #1D4ED8;
+  --accent-ink: #FFFFFF;
+  --success: #15803D;
+  --success-bg: #DCFCE7;
+  --success-fg: #166534;
+  --warn: #B45309;
+  --warn-bg: #FEF3C7;
+  --warn-fg: #92400E;
+  --danger: #DC2626;
+  --danger-bg: #FEE2E2;
+  --danger-fg: #991B1B;
+  --filter: #7C3AED;
+  --filter-bg: #F3E8FF;
+  --filter-fg: #5B21B6;
+  --info: #0369A1;
+  --info-bg: #E0F2FE;
+  --code-bg: #FFFFFF;
+  --code-line-hi: #DBEAFE;
+  --code-debug-bg: #FEF3C7;
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.16);
+  --font-ui: "Yu Gothic UI", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "UDEV Gothic", "Consolas", monospace;
+}
+
+html[data-theme="dark"] {
+  --bg-root: #14171D;
+  --bg-panel: #1B2028;
+  --bg-card: #232934;
+  --bg-card-alt: #2A3240;
+  --bg-input: #151921;
+  --bg-inset: #171C24;
+  --bg-hover: #323C4C;
+  --bg-selected: #263B59;
+  --fg-selected: #FFFFFF;
+  --border: #313A49;
+  --border-strong: #435066;
+  --text-primary: #EEF2F7;
+  --text-secondary: #A0AEC0;
+  --text-muted: #7A879C;
+  --accent: #3B82F6;
+  --accent-hover: #5294FF;
+  --accent-ink: #FFFFFF;
+  --success: #10B981;
+  --success-bg: #113229;
+  --success-fg: #A7F3D0;
+  --warn: #F59E0B;
+  --warn-bg: #382A12;
+  --warn-fg: #FDE68A;
+  --danger: #EF4444;
+  --danger-bg: #3B181C;
+  --danger-fg: #FECACA;
+  --filter: #9333EA;
+  --filter-bg: #2E1A47;
+  --filter-fg: #F3E8FF;
+  --info: #38BDF8;
+  --info-bg: #152C40;
+  --code-bg: #151921;
+  --code-line-hi: #263B59;
+  --code-debug-bg: #382A12;
+  --shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.5);
+}

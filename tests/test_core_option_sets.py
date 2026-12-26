@@ -117,22 +117,14 @@ def test_pokecon_list_helpers() -> None:
         cmd.pokecon_list("abc")
 
 
-def test_list_image_templates_excludes_set_icons_only(tmp_path: Path) -> None:
-    """セット直下の icons だけを候補から外し、他の icons は残す。"""
-    from pokecon.runtime import blockly_templates
+def test_list_image_templates_via_blockly_service(tmp_path: Path) -> None:
+    """Packs 配下のテンプレートが BlocklyService.list_pack_assets で列挙される。"""
+    from pokecon.runtime.blockly import BlocklyService
 
     root = Path(tmp_path) / "SerialController"
-    for rel in (
-        "Template/pkg/set/a.png",
-        "Template/pkg/set/icons/a.png",
-        "Template/icons/keep.png",
-        "Template/pkg/icons/b.png",
-    ):
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"image")
-    names = blockly_templates.list_image_templates(root)
-    assert "pkg/set/a.png" in names
-    assert "pkg/set/icons/a.png" not in names
-    assert "icons/keep.png" in names
-    assert "pkg/icons/b.png" in names
+    tpl_dir = root / "Packs" / "pkg" / "templates"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    (tpl_dir / "a.png").write_bytes(b"image")
+    assets = BlocklyService(root).list_pack_assets(pack="pkg")
+    vals = [item["value"] for item in assets["templates"]]
+    assert "a.png" in vals

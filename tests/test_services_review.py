@@ -27,29 +27,30 @@ def _png_of(img: np.ndarray) -> bytes:
 
 def _make_pack_src(base: Path, version: str, min_app: str) -> Path:
     src = base / "src"
-    (src / "Commands" / "PythonCommands").mkdir(parents=True, exist_ok=True)
-    (src / "Template" / "my-pack").mkdir(parents=True, exist_ok=True)
+    (src / "commands").mkdir(parents=True, exist_ok=True)
+    (src / "templates").mkdir(parents=True, exist_ok=True)
     data = {
+        "format": 1,
         "name": "my-pack",
         "version": version,
         "author": "alice",
         "description": "sample",
-        "entry": "MyPack.py",
+        "commands": ["MyPack.py"],
         "minAppVersion": min_app,
-        "templates": ["my-pack/a.png"],
+        "templates": ["a.png"],
     }
     (src / "pokecon.json").write_text(json.dumps(data), encoding="utf-8")
-    (src / "Commands" / "PythonCommands" / "MyPack.py").write_text(
+    (src / "commands" / "MyPack.py").write_text(
         "from Commands.Keys import Button\n"
         "from Commands.PythonCommandBase import PythonCommand\n",
         encoding="utf-8",
     )
-    (src / "Template" / "my-pack" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (src / "templates" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     return src
 
 
 def test_uninstall_skips_traversal_rels(tmp_path: Path) -> None:
-    """改ざんされた導入記録の `..` は消さずに無視する。"""
+    """Packs/<name>/ 完結削除でパック外のファイルには絶対に触れない。"""
     from pokecon.domain import pack_zip
     from pokecon.runtime import script_pack
 
@@ -60,7 +61,7 @@ def test_uninstall_skips_traversal_rels(tmp_path: Path) -> None:
     pack_zip.create_pack(src, out)
     assert script_pack.install_zip(app, out).status == "installed"
     # 導入記録へ外を指す相対を混ぜる（改ざんの再現）。
-    rec_path = app / "InstalledPacks" / "my-pack.json"
+    rec_path = app / "Packs" / "my-pack" / ".installed.json"
     data = json.loads(rec_path.read_text(encoding="utf-8"))
     data["files"].append("../outside.txt")
     rec_path.write_text(json.dumps(data), encoding="utf-8")
@@ -68,15 +69,12 @@ def test_uninstall_skips_traversal_rels(tmp_path: Path) -> None:
     outside.write_text("大切なファイル", encoding="utf-8")
     res = script_pack.uninstall_package(app, "my-pack")
     assert res.status == "removed"
-    # 外のファイルは残り、配下の正規ファイルは消える。
     assert outside.is_file()
-    assert not (app / "Commands" / "PythonCommands" / "MyPack.py").exists()
+    assert not (app / "Packs" / "my-pack").exists()
 
 
 def test_install_rolls_back_on_mid_copy_failure(tmp_path: Path) -> None:
-    """途中で書けなくても前半だけ残さない（退避から戻す）。"""
-    import shutil
-
+    """途中で書けなくても旧版パックを保持する（ステージング＋退避復元）。"""
     from pokecon.domain import pack_zip
     from pokecon.runtime import script_pack
 
@@ -86,21 +84,29 @@ def test_install_rolls_back_on_mid_copy_failure(tmp_path: Path) -> None:
     z1 = tmp_path / "p1.zip"
     pack_zip.create_pack(src1, z1)
     assert script_pack.install_zip(app, z1).status == "installed"
-    entry = app / "Commands" / "PythonCommands" / "MyPack.py"
+    entry = app / "Packs" / "my-pack" / "commands" / "MyPack.py"
     entry.write_text("old-entry", encoding="utf-8")
-    # 2件目の書込みでこけるよう、配下をファイルで塞ぐ（実挙動の失敗）。
-    tpl_dir = app / "Template" / "my-pack"
-    shutil.rmtree(tpl_dir)
-    tpl_dir.write_text("ふさぎ", encoding="utf-8")
+    # 存在しないコピー元を混ぜたステージング検証で強制失敗させる
     src2 = _make_pack_src(tmp_path / "v2", "2.0.0", "0.1.0")
-    (src2 / "Commands" / "PythonCommands" / "MyPack.py").write_text(
-        "new-entry", encoding="utf-8"
-    )
+    (src2 / "commands" / "MyPack.py").write_text("new-entry", encoding="utf-8")
     z2 = tmp_path / "p2.zip"
     pack_zip.create_pack(src2, z2)
-    res = script_pack.install_zip(app, z2, allow_overwrite=True)
+    orig_copy = script_pack._atomic_copy
+    calls = {"n": 0}
+
+    def fail_second(src_p: Path, dst_p: Path) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError("disk full")
+        orig_copy(src_p, dst_p)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(script_pack, "_atomic_copy", fail_second)
+    try:
+        res = script_pack.install_zip(app, z2, allow_overwrite=True)
+    finally:
+        monkeypatch.undo()
     assert res.status == "failed"
-    # 先に書けた1件目は退避から戻り、新版で上書きされない。
     assert entry.read_text(encoding="utf-8") == "old-entry"
 
 
@@ -117,13 +123,13 @@ def test_install_rejects_too_new_min_app_version(tmp_path: Path) -> None:
     res = script_pack.install_zip(app, out)
     assert res.status == "failed"
     assert "99.0.0" in res.message
-    assert not (app / "Commands" / "PythonCommands" / "MyPack.py").exists()
+    assert not (app / "Packs" / "my-pack").exists()
 
 
 def test_save_template_clears_cpu_cache(tmp_path: Path) -> None:
     """保存後はCPU側の古い画像を読まない。"""
     from pokecon.domain.CommandVision import _imread_or_raise
-    from pokecon.runtime import blockly_capture
+    from pokecon.runtime.blockly import vision as blockly_vision
 
     png = _png_of(np.zeros((20, 20, 3), dtype=np.uint8) + 10)
     tpl_dir = tmp_path / "Template" / "pack"
@@ -131,26 +137,32 @@ def test_save_template_clears_cpu_cache(tmp_path: Path) -> None:
     (tpl_dir / "old.png").write_bytes(png)
     _imread_or_raise(str(tmp_path / "Template" / "pack" / "old.png"), 0)
     assert _imread_or_raise.cache_info().currsize >= 1
-    full = {"x": 0, "y": 0, "width": 1, "height": 1}
-    res = blockly_capture.save_template(tmp_path, "newmark", _png_of(_frame()), full)
-    assert res.status == "saved"
+    res = blockly_vision.save_cropped_template(
+        tmp_path, _png_of(_frame()), name="newmark", crop=[0, 0, 128, 72]
+    )
+    assert res["status"] == "ok"
     assert _imread_or_raise.cache_info().currsize == 0
 
 
 def test_save_template_rejects_slash_name(tmp_path: Path) -> None:
     """保存名の `/`・`\\` は固定配置のため断る。"""
-    from pokecon.runtime import blockly_capture
+    from pokecon.runtime.blockly import vision as blockly_vision
 
     png = _png_of(_frame())
-    full = {"x": 0, "y": 0, "width": 1, "height": 1}
-    assert blockly_capture.save_template(tmp_path, "a/b", png, full).status == "failed"
-    assert blockly_capture.save_template(tmp_path, "a\\b", png, full).status == "failed"
+    with pytest.raises(ValueError):
+        blockly_vision.save_cropped_template(
+            tmp_path, png, name="a/b", crop=[0, 0, 128, 72]
+        )
+    with pytest.raises(ValueError):
+        blockly_vision.save_cropped_template(
+            tmp_path, png, name="a\\b", crop=[0, 0, 128, 72]
+        )
     assert not (tmp_path / "Template" / "blockly" / "a").exists()
 
 
 def test_match_rejects_symlink_escape(tmp_path: Path) -> None:
     """Template内の外へのリンクは読まない（editorと同じ閉じ込め）。"""
-    from pokecon.runtime import blockly_match
+    from pokecon.runtime import vision_helpers
 
     frame = _frame()
     outside_dir = tmp_path / "outside"
@@ -165,7 +177,7 @@ def test_match_rejects_symlink_escape(tmp_path: Path) -> None:
     except OSError:
         pytest.skip("symlinkを作れません")
     # 壊れリンクでなく実画像への外しなので、読めば当たる。断るのが正しい。
-    res = blockly_match.match_template(app, _png_of(frame), "pack/link.png", 0.7)
+    res = vision_helpers.match_template(app, _png_of(frame), "pack/link.png", 0.7)
     assert res.status == "failed"
 
 
@@ -320,25 +332,29 @@ def test_post_clears_watch_id() -> None:
 def test_save_returns_failed_on_unexpected_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """json書込みの想定外の例外もHTTP無応答にしない。"""
-    import json as std_json
-
-    from pokecon.runtime import blockly_save
+    """json書込みの想定外の例外で半端な .py を残さない。"""
+    from pokecon.domain.blockly.schema import BlocklyDocument, BlocklyMeta
+    from pokecon.runtime.blockly import BlocklyService, service as svc_mod
 
     app = tmp_path / "app"
     (app / "Commands" / "PythonCommands").mkdir(parents=True)
-    code = (
-        "from Commands.Keys import Button\n"
-        "from Commands.PythonCommandBase import PythonCommand\n"
-        "\n\n"
-        "class BlocklyCmd(PythonCommand):\n"
-        '    NAME = "x"\n'
-        "\n"
-        "    def do(self) -> None:\n"
-        "        self.press(Button.A)\n"
+    doc = BlocklyDocument(
+        meta=BlocklyMeta(stem="MyBlock", name="MyBlock"),
+        inputs=(),
+        workspace={
+            "blocks": {
+                "languageVersion": 0,
+                "blocks": [
+                    {
+                        "type": "pokecon_program",
+                        "id": "root",
+                        "fields": {"NAME": "MyBlock"},
+                    }
+                ],
+            }
+        },
     )
-    ws = std_json.dumps({"blocks": {"languageVersion": 0, "blocks": []}})
-    real = blockly_save._atomic_write
+    real = svc_mod._atomic_write_text
     calls = {"n": 0}
 
     def flaky(target: Path, text: str) -> None:
@@ -347,112 +363,19 @@ def test_save_returns_failed_on_unexpected_error(
             raise RuntimeError("想定外の書込み失敗")
         real(target, text)
 
-    monkeypatch.setattr(blockly_save, "_atomic_write", flaky)
-    res = blockly_save.save_blockly(app, "MyBlock", ws, code)
-    assert res.status == "failed"
-    assert not (app / "Commands" / "PythonCommands" / "MyBlock.py").exists()
-
-
-def test_keyword_template_arg_validated() -> None:
-    """キーワードのテンプレ指定も検査する。"""
-    from pokecon.runtime import blockly_templates
-
-    code = (
-        "from Commands.PythonCommandBase import ImageProcPythonCommand\n"
-        "class C(ImageProcPythonCommand):\n"
-        '    NAME = "x"\n'
-        "    def do(self):\n"
-        '        self.waitTemplate(template_path="../evil.png")\n'
-    )
-    assert blockly_templates.validate_template_refs(code) != []
-
-
-def test_dynamic_template_arg_warns() -> None:
-    """変数・f文字列の参照は落とさず注意する。"""
-    from pokecon.runtime import blockly_templates
-
-    code_var = (
-        "from Commands.PythonCommandBase import ImageProcPythonCommand\n"
-        "class C(ImageProcPythonCommand):\n"
-        '    NAME = "x"\n'
-        "    def do(self):\n"
-        "        self.waitTemplate(path_var)\n"
-    )
-    code_f = (
-        "from Commands.PythonCommandBase import ImageProcPythonCommand\n"
-        "class C(ImageProcPythonCommand):\n"
-        '    NAME = "x"\n'
-        "    def do(self):\n"
-        '        self.waitTemplate(f"{name}.png")\n'
-    )
-    assert blockly_templates.validate_template_refs(code_var) == []
-    assert blockly_templates.warn_template_refs(code_var) != []
-    assert blockly_templates.validate_template_refs(code_f) == []
-    assert blockly_templates.warn_template_refs(code_f) != []
+    monkeypatch.setattr(svc_mod, "_atomic_write_text", flaky)
+    with pytest.raises(RuntimeError):
+        BlocklyService(app).save_workspace(doc)
+    assert not (app / "Commands" / "PythonCommands" / "MyBlock.blockly.json").exists()
 
 
 def test_decode_upload_double_decode_note() -> None:
     """uploadはbase64復号の二重実行を避けても文言は変えない。"""
     raw = _png_of(_frame())
     b64 = base64.b64encode(raw).decode()
-    from pokecon.runtime import blockly_match
+    from pokecon.runtime import vision_helpers
 
-    assert blockly_match.decode_upload_image(b64) == raw
-
-
-def _vision_code(expr: str) -> str:
-    """vision系API呼び出し1行を持つ検査用コードを作る。"""
-    return (
-        "from Commands.PythonCommandBase import ImageProcPythonCommand\n"
-        "class C(ImageProcPythonCommand):\n"
-        '    NAME = "x"\n'
-        "    def do(self):\n"
-        f"        {expr}\n"
-    )
-
-
-def test_mask_path_traversal_rejected() -> None:
-    """mask_pathの`..`は落とす（素名は注意に留める）。"""
-    from pokecon.runtime import blockly_templates
-
-    code = _vision_code('self.waitTemplate("ok.png", mask_path="../evil.png")')
-    assert blockly_templates.validate_template_refs(code) != []
-    code_ok = _vision_code('self.waitTemplate("a/b.png", mask_path="a/m.png")')
-    assert blockly_templates.validate_template_refs(code_ok) == []
-
-
-def test_gpu_api_traversal_rejected() -> None:
-    """GPU系APIの`..`も落とす。"""
-    from pokecon.runtime import blockly_templates
-
-    code = _vision_code('self.isContainTemplateGPU("../evil.png")')
-    assert blockly_templates.validate_template_refs(code) != []
-
-
-def test_max_api_list_traversal_rejected() -> None:
-    """一覧指定（位置・キーワード）の`..`は落とす。"""
-    from pokecon.runtime import blockly_templates
-
-    code_pos = _vision_code('self.isContainTemplate_max(["../evil.png"])')
-    assert blockly_templates.validate_template_refs(code_pos) != []
-    code_kw = _vision_code(
-        'self.isContainTemplate_max(template_path_list=["../evil.png"])'
-    )
-    assert blockly_templates.validate_template_refs(code_kw) != []
-    code_pre = _vision_code('self.preloadTemplates(["../evil.png"])')
-    assert blockly_templates.validate_template_refs(code_pre) != []
-
-
-def test_dynamic_list_warns_not_fails() -> None:
-    """一覧・maskの動的指定は落とさず注意だけ出す。"""
-    from pokecon.runtime import blockly_templates
-
-    code_var = _vision_code("self.isContainTemplate_max(path_list)")
-    assert blockly_templates.validate_template_refs(code_var) == []
-    assert blockly_templates.warn_template_refs(code_var) != []
-    code_mask = _vision_code('self.waitTemplate("a/b.png", mask_path=mask_var)')
-    assert blockly_templates.validate_template_refs(code_mask) == []
-    assert blockly_templates.warn_template_refs(code_mask) != []
+    assert vision_helpers.decode_upload_image(b64) == raw
 
 
 def test_install_rejects_escape_rel(

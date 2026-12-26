@@ -1,4 +1,4 @@
-"""配布導入の依存確認（UI・CLI）の検証。実機・表示なしで回す。"""
+"""配布導入の依存確認（UI・CLI / Packs/<name>/ 完結形式）の検証。"""
 
 from __future__ import annotations
 
@@ -17,8 +17,6 @@ from pokecon.ui import script_pack_dialogs  # noqa: E402
 
 
 def _stub_install_deps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """pip/uv を実行せず承認済み扱いにする（配管のみの検証）。"""
-
     def _fake(packages: list[str], **kwargs: Any) -> _script_pack.InstallResult:
         names = list(packages)
         return _script_pack.InstallResult(
@@ -32,26 +30,24 @@ def _stub_install_deps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _make_zip(base: Path, entry_source: str, version: str = "1.0.0") -> Path:
-    """指定の entry 本文を持つ配布 zip を作る（tmp 配下のみ）。"""
     src = base / "src"
-    (src / "Commands" / "PythonCommands").mkdir(parents=True)
-    (src / "Template" / "my-pack").mkdir(parents=True)
+    (src / "commands").mkdir(parents=True)
+    (src / "templates").mkdir(parents=True)
     data = {
+        "format": 1,
         "name": "my-pack",
         "version": version,
         "author": "tester",
         "description": "依存確認の検証",
-        "entry": "MyPack.py",
+        "commands": ["MyPack.py"],
         "minAppVersion": "0.1.0",
-        "templates": ["my-pack/a.png"],
+        "templates": ["a.png"],
     }
     (src / "pokecon.json").write_text(
         json.dumps(data, ensure_ascii=False), encoding="utf-8"
     )
-    (src / "Commands" / "PythonCommands" / "MyPack.py").write_text(
-        entry_source, encoding="utf-8"
-    )
-    (src / "Template" / "my-pack" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (src / "commands" / "MyPack.py").write_text(entry_source, encoding="utf-8")
+    (src / "templates" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     out = base / f"my-pack-{version}.zip"
     pack_zip.create_pack(src, out)
     return out
@@ -62,8 +58,6 @@ DEPS_ENTRY = "from Commands.Keys import Button\nimport somelib_xyz_unknown_aaa\n
 
 
 class _MsgBox:
-    """messagebox の偽物。askyesno の答えを順に返す。"""
-
     def __init__(self, answers: list[bool]) -> None:
         self.answers = list(answers)
         self.calls: list[tuple[str, str, Any]] = []
@@ -89,7 +83,6 @@ def _run_dialog(
     app: Path,
     answers: list[bool],
 ) -> tuple[_MsgBox, dict[str, bool], Any]:
-    """ダイアログを偽物に差し替えて実行する。"""
     _stub_install_deps(monkeypatch)
     fake = _MsgBox(answers)
     root = object()
@@ -119,12 +112,11 @@ def _run_dialog(
 def test_deps_confirm_yes_installs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """依存確認で「はい」なら導入する。"""
     app = tmp_path / "app"
     app.mkdir()
     zip_path = _make_zip(tmp_path / "pack", DEPS_ENTRY)
     fake, state, _root = _run_dialog(monkeypatch, zip_path, app, [True])
-    assert (app / "Commands" / "PythonCommands" / "MyPack.py").is_file()
+    assert (app / "Packs" / "my-pack" / "commands" / "MyPack.py").is_file()
     assert state["reloaded"] is True
     assert fake.calls[0][0] == "依存確認"
     assert "somelib_xyz_unknown_aaa" in fake.calls[0][1]
@@ -133,12 +125,11 @@ def test_deps_confirm_yes_installs(
 def test_deps_confirm_no_cancels(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """依存確認で「いいえ」なら置かずに終える。"""
     app = tmp_path / "app"
     app.mkdir()
     zip_path = _make_zip(tmp_path / "pack", DEPS_ENTRY)
     fake, state, _root = _run_dialog(monkeypatch, zip_path, app, [False])
-    assert not (app / "Commands" / "PythonCommands" / "MyPack.py").is_file()
+    assert not (app / "Packs" / "my-pack" / "commands" / "MyPack.py").is_file()
     assert state["reloaded"] is False
     assert fake.calls[0][0] == "依存確認"
 
@@ -146,7 +137,6 @@ def test_deps_confirm_no_cancels(
 def test_deps_confirm_overflow_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """不足が6件なら5件＋残り件数で出す（注意と同じ形）。"""
     app = tmp_path / "app"
     app.mkdir()
     imports = "".join(f"import somelib_xyz_unknown_{i:02d}\n" for i in range(6))
@@ -160,7 +150,6 @@ def test_deps_confirm_overflow_line(
 
 
 def test_overwrite_still_works(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """依存なしの上書きは従来どおり動く（振る舞いを変えない）。"""
     app = tmp_path / "app"
     app.mkdir()
     zip_v1 = _make_zip(tmp_path / "v1", CLEAN_ENTRY, "1.0.0")
@@ -179,7 +168,6 @@ def test_overwrite_still_works(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 def test_deps_then_overwrite_sequential(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """依存承認のあと上書き確認が出て、両方「はい」で入る。"""
     from pokecon.runtime import script_pack
 
     app = tmp_path / "app"
@@ -196,13 +184,12 @@ def test_deps_then_overwrite_sequential(
 def test_cli_deps_needs_yes_then_installs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: Any
 ) -> None:
-    """CLI は素では止め、--yes で入れる（非対話の承認経路）。"""
     _stub_install_deps(monkeypatch)
     app = tmp_path / "app"
     app.mkdir()
     zip_path = _make_zip(tmp_path / "pack", DEPS_ENTRY)
     assert ScriptPackTool.main(["install", str(zip_path), "--app-dir", str(app)]) == 1
-    assert not (app / "Commands" / "PythonCommands" / "MyPack.py").is_file()
+    assert not (app / "Packs" / "my-pack" / "commands" / "MyPack.py").is_file()
     out = capsys.readouterr().out
     assert "--yes" in out
     assert "somelib_xyz_unknown_aaa" in out
@@ -210,4 +197,4 @@ def test_cli_deps_needs_yes_then_installs(
         ScriptPackTool.main(["install", str(zip_path), "--app-dir", str(app), "--yes"])
         == 0
     )
-    assert (app / "Commands" / "PythonCommands" / "MyPack.py").is_file()
+    assert (app / "Packs" / "my-pack" / "commands" / "MyPack.py").is_file()

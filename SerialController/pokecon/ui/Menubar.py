@@ -346,9 +346,9 @@ class PokeController_Menubar(tk.Menu):
         ウィジェットを after 予約が触って TclError になる。
         """
         try:
-            from pokecon.ui import blockly_editor
+            from pokecon.ui.blockly import launcher as blockly_launcher
 
-            blockly_editor.stop_blockly_editor()
+            blockly_launcher.stop_blockly()
         except Exception:
             pass
         try:
@@ -505,17 +505,19 @@ class PokeController_Menubar(tk.Menu):
         )
 
     def OpenBlocklyEditor(self) -> None:
-        """Blocklyエディタを開く。実手順は ui.blockly_editor。"""
-        from pokecon.runtime import blockly_capture
-        from pokecon.ui import blockly_editor
+        """Blockly エディタを開く。実手順は ui.blockly.launcher。"""
+        from pokecon.runtime import vision_helpers
+        from pokecon.ui.blockly import launcher as blockly_launcher
 
-        blockly_editor.open_blockly_editor(
+        blockly_launcher.open_blockly(
             self.root,
+            app_dir=WindowUtils.APP_DIR,
             is_busy=lambda: self.app.runner.is_busy(),
             reload_commands=self.actions.reload_commands,
-            get_frame=blockly_capture.build_get_frame(lambda: self.camera),
+            get_frame=vision_helpers.build_get_frame(lambda: self.camera),
+            is_connected=lambda: bool(self.app.serial.isOpened()),
             run_host=self.app,
-            record_blocked=lambda: (
+            is_record_blocked=lambda: (
                 "実行中は記録できません（止めてから始めてください）"
                 if self.app.runner.is_busy()
                 else None
