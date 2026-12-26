@@ -472,14 +472,29 @@ export function createBlocklyTheme(mode) {
 export function buildQuickIndex(catalog) {
   const catColors = new Map((catalog.categories || []).map((c) => [c.id, c.colour]));
   const catNames = new Map((catalog.categories || []).map((c) => [c.id, c.name]));
+  const sectionLabels = new Map();
+  for (const cat of catalog.categories || []) {
+    for (const sec of cat.sections || []) {
+      const secLabel = String(sec.label || "").trim();
+      if (!secLabel) continue;
+      for (const btype of sec.blocks || []) {
+        if (!sectionLabels.has(btype)) sectionLabels.set(btype, []);
+        sectionLabels.get(btype).push(secLabel);
+      }
+    }
+  }
   const all = [...(catalog.blocks || []), ...(catalog.extensions || [])];
   return all
     .filter((b) => b.type !== "pokecon_program" && b.type !== "pokecon_unknown_block")
-    .map((b) => ({
-      type: b.type,
-      title: String(b.label || b.type).replace(/%[1-9]/g, "").replace(/\s+/g, " ").trim(),
-      category: b.categoryLabel || catNames.get(b.category) || "",
-      colour: b.colour || catColors.get(b.category) || "#2563EB",
-      search: `${b.label || ""} ${b.type} ${b.tooltip || ""} ${b.categoryLabel || ""}`.toLowerCase(),
-    }));
+    .map((b) => {
+      const catName = catNames.get(b.category) || "";
+      const secText = (sectionLabels.get(b.type) || []).join(" ");
+      return {
+        type: b.type,
+        title: String(b.label || b.type).replace(/%[1-9]/g, "").replace(/\s+/g, " ").trim(),
+        category: b.categoryLabel || catName,
+        colour: b.colour || catColors.get(b.category) || "#2563EB",
+        search: `${b.label || ""} ${b.type} ${b.tooltip || ""} ${b.categoryLabel || ""} ${catName} ${secText}`.toLowerCase(),
+      };
+    });
 }

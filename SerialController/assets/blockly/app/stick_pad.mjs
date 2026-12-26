@@ -82,6 +82,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
     initView() {
       this.fieldGroup_.innerHTML = "";
       const bg = document.createElementNS(SVG_NS, "rect");
+      bg.setAttribute("class", "stick-pad-pill-bg");
       bg.setAttribute("x", "0");
       bg.setAttribute("y", "0");
       bg.setAttribute("width", String(W));
@@ -96,6 +97,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
       const cx = 14;
       const cy = H / 2;
       const ring = document.createElementNS(SVG_NS, "circle");
+      ring.setAttribute("class", "stick-pad-pill-ring");
       ring.setAttribute("cx", String(cx));
       ring.setAttribute("cy", String(cy));
       ring.setAttribute("r", "9");
@@ -118,6 +120,7 @@ export function registerStickPadField(Blockly, onOpenPopover) {
       this.fieldGroup_.appendChild(this.knobEl_);
 
       this.labelEl_ = document.createElementNS(SVG_NS, "text");
+      this.labelEl_.setAttribute("class", "stick-pad-pill-label");
       this.labelEl_.setAttribute("x", "33");
       this.labelEl_.setAttribute("y", "17.5");
       this.labelEl_.setAttribute("fill", "#1B2330");

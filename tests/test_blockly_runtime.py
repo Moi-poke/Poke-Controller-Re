@@ -659,3 +659,61 @@ def test_rename_workspace_legacy_entry_preservation_and_per_workspace_sse(
         assert "self.wait(5)" in Path(saved_b["pyPath"]).read_text(encoding="utf-8")
     finally:
         hub.unsubscribe(sub_id)
+
+
+def test_load_workspace_cached_session_detects_external_py_modification(
+    tmp_path: Path,
+) -> None:
+    # Given: 保存済みワークスペースを一度ロードしてセッションキャッシュに載せる
+    svc = BlocklyService(tmp_path)
+    doc = _make_minimal_doc(
+        stem="ExtCheck",
+        do_block={"type": "pokecon_wait", "id": "w1", "fields": {"SEC": 1.0}},
+    )
+    saved = svc.save_workspace(doc)
+    first = svc.load_workspace("standalone", "ExtCheck", prefer_session=True)
+    assert first["externalPyModified"] is False
+
+    # When: ディスク上の .py を外部編集して prefer_session=True で再読込する
+    py_path = Path(saved["pyPath"])
+    py_path.write_text(
+        py_path.read_text(encoding="utf-8") + "\n# external edit\n",
+        encoding="utf-8",
+    )
+    reloaded = svc.load_workspace("standalone", "ExtCheck", prefer_session=True)
+
+    # Then: キャッシュ経由でも外部編集フラグが即座に True になる
+    assert reloaded["externalPyModified"] is True
+
+
+def test_rename_workspace_blocks_when_source_py_externally_modified(
+    tmp_path: Path,
+) -> None:
+    # Given: 保存後に .py が外部で直接編集されたワークスペース
+    svc = BlocklyService(tmp_path)
+    doc = _make_minimal_doc(
+        stem="ExtOrig",
+        do_block={"type": "pokecon_wait", "id": "w1", "fields": {"SEC": 1.0}},
+    )
+    saved = svc.save_workspace(doc)
+    orig_py = Path(saved["pyPath"])
+    edited_text = orig_py.read_text(encoding="utf-8") + "\n# keep my edit\n"
+    orig_py.write_text(edited_text, encoding="utf-8")
+
+    # When / Then: force 無しのリネームは ExternalEditConflictError で保護され元ファイルが残る
+    with pytest.raises(ExternalEditConflictError):
+        svc.rename_workspace("standalone", "ExtOrig", "standalone", "ExtMoved")
+    assert orig_py.read_text(encoding="utf-8") == edited_text
+    assert not (tmp_path / "Commands" / "PythonCommands" / "ExtMoved.py").exists()
+
+    # When: force_overwrite_external=True を明示したときのみリネーム完了
+    moved = svc.rename_workspace(
+        "standalone",
+        "ExtOrig",
+        "standalone",
+        "ExtMoved",
+        force_overwrite_external=True,
+    )
+    assert moved["stem"] == "ExtMoved"
+    assert not orig_py.exists()
+    assert (tmp_path / "Commands" / "PythonCommands" / "ExtMoved.py").is_file()

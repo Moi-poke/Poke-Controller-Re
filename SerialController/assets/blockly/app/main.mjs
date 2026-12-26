@@ -531,7 +531,7 @@ async function boot() {
     if (!skipDirtyConfirm && !confirmDiscardIfDirty("別のコマンドへ切り替え")) return;
     if (item.legacyV1) {
       inspector.appendLog(`「${item.name || item.stem}」は旧形式（v1）のため開けません。`, "warn");
-      showToast("旧形式（v1）のファイルです。Blockly v2 では開けません。");
+      showToast("旧形式（v1）のファイルです。このエディタでは開けません。");
       return;
     }
     try {
@@ -606,7 +606,7 @@ async function boot() {
       });
     },
     onOpenGallery: async () => {
-      if (!confirmDiscardIfDirty("お手本を開く操作")) return;
+      if (!confirmDiscardIfDirty("お手本へ切り替え")) return;
       try {
         const res = await apiGet("/api/templates");
         galleryModal.open(res.templates || []);
@@ -622,7 +622,8 @@ async function boot() {
         await fetchScopedContext(scope, []);
         const doc = makeEmptyDocument(stem, name, scope);
         loadDocumentIntoWorkspace(doc, { dirty: true });
-        liveSync.scheduleSync();
+        await refreshPreview();
+        setTimeout(() => liveSync.scheduleSync(), 0);
       } else if (mode === "rename") {
         liveSync.cancelPending();
         try {
@@ -665,7 +666,14 @@ async function boot() {
           await refreshPreview();
           inspector.appendLog(`名前・保存先を変更しました: ${stem}`, "ok");
         } catch (err) {
-          showToast(`名前変更に失敗しました: ${err.message}`);
+          if (err instanceof ApiError && err.code === "external_py_modified") {
+            extBanner.hidden = false;
+            showToast(
+              "元の .py が外部で直接編集されているため名前変更できません。内容を確認するか、別名保存してください。"
+            );
+          } else {
+            showToast(`名前変更に失敗しました: ${err.message}`);
+          }
         }
       } else {
         // save-as
@@ -687,7 +695,8 @@ async function boot() {
       await fetchScopedContext(cloned.meta.scope, cloned.meta.requires);
       loadDocumentIntoWorkspace(cloned, { dirty: true });
       inspector.appendLog(`お手本「${tpl.title}」から作成しました。保存前に名前を変更できます。`, "ok");
-      liveSync.scheduleSync();
+      await refreshPreview();
+      setTimeout(() => liveSync.scheduleSync(), 0);
     },
   });
 
@@ -1296,6 +1305,7 @@ async function boot() {
   function setPanelOpen(open) {
     inspectorEl.hidden = !open;
     splitterEl.hidden = !open;
+    togglePanelBtn.textContent = open ? "⇥" : "⇤";
     togglePanelBtn.setAttribute("aria-expanded", String(open));
     Blockly.svgResize(workspace);
   }

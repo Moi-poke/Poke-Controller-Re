@@ -49,6 +49,7 @@ html[data-theme="light"] {
 }
 
 html[data-theme="dark"] {
+  color-scheme: dark;
   --bg-root: #14171D;
   --bg-panel: #1B2028;
   --bg-card: #232934;
@@ -62,7 +63,7 @@ html[data-theme="dark"] {
   --border-strong: #435066;
   --text-primary: #EEF2F7;
   --text-secondary: #A0AEC0;
-  --text-muted: #7A879C;
+  --text-muted: #94A3B8;
   --accent: #3B82F6;
   --accent-hover: #5294FF;
   --accent-ink: #FFFFFF;

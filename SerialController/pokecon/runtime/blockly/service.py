@@ -345,11 +345,19 @@ class BlocklyService:
         if prefer_session:
             existing = self.sessions.get(key)
             if existing is not None:
+                _, cached_py_path = self._resolve_paths(norm_scope, clean_stem)
+                actual_sha = _sha256_file(cached_py_path)
+                ext_now = bool(
+                    existing.document.meta.py_sha256
+                    and actual_sha
+                    and actual_sha != existing.document.meta.py_sha256
+                )
+                existing.external_py_modified = ext_now
                 return self._build_response(
                     existing.document,
                     revision=existing.revision,
                     dirty=existing.dirty,
-                    external_py_modified=existing.external_py_modified,
+                    external_py_modified=ext_now,
                     ai_history=[h.to_dict() for h in existing.ai_history],
                 )
 
@@ -561,6 +569,21 @@ class BlocklyService:
             if src_doc is None:
                 msg = diags[0].message if diags else "元の文書を読めません。"
                 raise ValueError(msg)
+
+            _, src_py_path = self._resolve_paths(src_scope, src_stem)
+            src_actual_sha = _sha256_file(src_py_path)
+            if (
+                src_py_path.is_file()
+                and src_doc.meta.py_sha256
+                and src_actual_sha
+                and src_actual_sha != src_doc.meta.py_sha256
+                and not force_overwrite_external
+            ):
+                raise ExternalEditConflictError(
+                    path=src_py_path,
+                    expected_sha256=src_doc.meta.py_sha256,
+                    actual_sha256=src_actual_sha,
+                )
 
             same_location = src_scope == dst_scope and src_stem == dst_stem
             updated_name = (

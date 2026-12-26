@@ -949,6 +949,34 @@ html[data-theme="dark"] .px-cat-img {
   background: #111827;
 }
 .hsv-preview-img[hidden] { display: none; }
+html[data-theme="dark"] .blocklyEditableField > rect,
+html[data-theme="dark"] .blocklyEditableText > rect,
+html[data-theme="dark"] .blocklyDropdownField > rect,
+html[data-theme="dark"] .blocklyEditableField > rect.blocklyFieldRect,
+html[data-theme="dark"] .blocklyEditableText > rect.blocklyFieldRect,
+html[data-theme="dark"] .blocklyDropdownField > rect.blocklyFieldRect,
+html[data-theme="dark"] .stick-pad-pill-bg {
+  fill: #1F2633 !important;
+  stroke: #4B586B !important;
+}
+html[data-theme="dark"] .stick-pad-pill-ring {
+  fill: #151921 !important;
+  stroke: #64748B !important;
+}
+html[data-theme="dark"] .blocklyEditableField > text.blocklyText,
+html[data-theme="dark"] .blocklyEditableText > text.blocklyText,
+html[data-theme="dark"] .blocklyDropdownField > text.blocklyText,
+html[data-theme="dark"] .blocklyDropdownField > text.blocklyDropdownText,
+html[data-theme="dark"] .stick-pad-pill-label {
+  fill: #EEF2F7 !important;
+}
+html[data-theme="dark"] .blocklyZoom image,
+html[data-theme="dark"] .blocklyTrash {
+  filter: invert(0.85) hue-rotate(180deg);
+}
+html[data-theme="dark"] .tab-btn:not(.is-active) {
+  color: var(--text-secondary);
+}
 .status-chip.chip-err {
   background: var(--danger-bg);
   color: var(--danger-fg);
