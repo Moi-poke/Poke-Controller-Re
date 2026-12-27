@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from loguru import logger
 from pokecon.domain import CommandBase
+from pokecon.domain.serial.input_facade import InputFacade
 
 
 # MCU command
@@ -30,7 +31,7 @@ class McuCommand(CommandBase.Command):
             logger.error(f"COM port is not open. cannot start: {self.sync_name}")
             return False
 
-        ser.writeRow(self.sync_name)
+        InputFacade(ser).send_control(self.sync_name)
         self.isRunning = True
         self.postProcess = postProcess
         return True
@@ -43,7 +44,7 @@ class McuCommand(CommandBase.Command):
                 f"COM port is not open. MCU may keep running: {self.sync_name}"
             )
         else:
-            ser.writeRow("end")
+            InputFacade(ser).send_control("end")
 
         self.isRunning = False
 

@@ -363,6 +363,59 @@ class SenderPostureMixin:
             if snap is not None:
                 self.putLive(snap)
 
+    @classmethod
+    def _fixOtherAxis(cls, value: int) -> int:
+        """片軸を中立へ戻す際、もう片軸を端へ寄せる（SendFormat.fixOtherAxis と同規則）。"""
+        if value == cls.POSTURE_CENTER:
+            return cls.POSTURE_CENTER
+        return 0 if value < cls.POSTURE_CENTER else 255
+
+    def applyReleaseStickAxes(
+        self,
+        stick: str,
+        *,
+        clear_x: bool = False,
+        clear_y: bool = False,
+        source: Any = None,
+    ) -> None:
+        """スティックの指定軸のみを中立へ戻し、もう片軸を端へ寄せて適用する。"""
+        if not clear_x and not clear_y:
+            return
+        snap = None
+        owner = self._ownerKey(source)
+        with self._lock:
+            self._ensurePosture()
+            self._ensureOwners()
+            side = (
+                "R"
+                if str(stick).upper().endswith("R")
+                or str(stick).upper().endswith("RIGHT")
+                else "L"
+            )
+            prev_claim, prev_revisions = self._owner_stick.get(owner, ({}, {}))
+            claim = dict(prev_claim)
+            revisions = dict(prev_revisions)
+            if side not in claim:
+                ax, ay = ("lx", "ly") if side == "L" else ("rx", "ry")
+                claim[side] = (int(self._posture[ax]), int(self._posture[ay]))
+            cx, cy = claim[side]
+            # SendFormat.unsetDirection と同一順序・同一規則で更新する
+            if clear_y:
+                cy = self.POSTURE_CENTER
+                cx = self._fixOtherAxis(cx)
+            if clear_x:
+                cx = self.POSTURE_CENTER
+                cy = self._fixOtherAxis(cy)
+            claim[side] = (cx, cy)
+            revisions[side] = self.getRevision() + 1
+            self._owner_stick[owner] = (claim, revisions)
+            if self._applyComposed():
+                self._bumpRevision()
+                if self._liveCapable():
+                    snap = self.snapshot()
+            if snap is not None:
+                self.putLive(snap)
+
     def releaseAll(self) -> None:
         """全項目を中立に戻し、変化があれば live に渡す。"""
         snap = None

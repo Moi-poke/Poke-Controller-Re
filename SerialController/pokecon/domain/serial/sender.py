@@ -903,6 +903,21 @@ class Sender(SenderLiveMixin, SenderPostureMixin):
         self.applyStick(stick, x, y, source=source)
         return True
 
+    def releaseStickAxes(
+        self,
+        stick: str,
+        *,
+        clear_x: bool = False,
+        clear_y: bool = False,
+        source: str | None = None,
+    ) -> bool:
+        """スティックの指定軸だけを中立へ戻す（常に受理して True）。"""
+        self.markEvent(source)  # 入口の時刻
+        self.applyReleaseStickAxes(
+            stick, clear_x=clear_x, clear_y=clear_y, source=source
+        )
+        return True
+
     def sendPosture(self, source: str | None = None) -> bool:
         """現在姿勢を送る。Pico live経路では列へ積むだけにする。
 

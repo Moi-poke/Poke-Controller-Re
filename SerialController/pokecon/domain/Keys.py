@@ -10,6 +10,7 @@ from logging import DEBUG, NullHandler, getLogger
 from typing import Any, ClassVar
 
 from pokecon.domain.serial import encoding
+from pokecon.domain.serial.input_facade import InputFacade
 
 
 class Button(IntFlag):
@@ -300,6 +301,54 @@ Direction.R_DOWN_LEFT = Direction(Stick.RIGHT, -135, showName="DOWN_LEFT")
 Direction.R_UP_LEFT = Direction(Stick.RIGHT, 135, showName="UP_LEFT")
 
 
+class _SenderPostureFormatView:
+    """Sender の現在姿勢を SendFormat 互換の読み取り専用ビューとして返す。"""
+
+    def __init__(self, ser: Any) -> None:
+        self._ser = ser
+
+    @property
+    def format(self) -> OrderedDict[str, Any]:
+        p = self._ser.getPosture()
+        return OrderedDict(
+            [
+                ("btn", int(p["btn"])),
+                ("hat", Hat(int(p["hat"]))),
+                ("lx", int(p["lx"])),
+                ("ly", int(p["ly"])),
+                ("rx", int(p["rx"])),
+                ("ry", int(p["ry"])),
+            ]
+        )
+
+    @property
+    def Hat_pos(self) -> Hat:
+        p = self._ser.getPosture()
+        return Hat(int(p["hat"]))
+
+    @property
+    def L_stick_changed(self) -> bool:
+        return bool(getattr(self._ser, "_L_stick_changed", False))
+
+    @property
+    def R_stick_changed(self) -> bool:
+        return bool(getattr(self._ser, "_R_stick_changed", False))
+
+    def convert2str(self) -> str:
+        """現在姿勢の行文字列を副作用なしで返す。"""
+        p = self._ser.getPosture()
+        return encoding.format_legacy_row(
+            int(p["btn"]),
+            int(p["hat"]),
+            int(p["lx"]),
+            int(p["ly"]),
+            int(p["rx"]),
+            int(p["ry"]),
+            self.L_stick_changed,
+            self.R_stick_changed,
+        )
+
+
 # handles serial input to Joystick.c
 class KeyPress:
     def __init__(self, ser: Any, source: str = "script") -> None:
@@ -314,7 +363,9 @@ class KeyPress:
         # キーボード操作用の KeyPress には Window が "keyboard" を渡す。
         # human モードでは人の手入力として優先される。
         self.source = str(source) if source else "script"
-        self.format = SendFormat()
+        # 本番 Sender 経路では SendFormat を作らず二重状態を持たない。
+        # 旧モック（writeRow のみ）のときだけ _get_legacy_format() で遅延生成する。
+        self._legacy_format: SendFormat | None = None
         self.holdButton: list[Any] = []
         self.btn_name2 = [
             "LEFT",
@@ -332,19 +383,37 @@ class KeyPress:
         self.pushing2: dict[str, Any] | None = None
         self._pushing: dict[str, Any] | None = None
         self._chk_neutral: bool | None = None
-        self.NEUTRAL = dict(self.format.format)
+        self.NEUTRAL: dict[str, Any] = {
+            "btn": 0,
+            "hat": Hat.CENTER,
+            "lx": CENTER,
+            "ly": CENTER,
+            "rx": CENTER,
+            "ry": CENTER,
+        }
 
         self.input_time_0 = time.perf_counter()
         self.input_time_1 = time.perf_counter()
         self.inputEnd_time_0 = time.perf_counter()
         self.was_neutral = True
 
+    @property
+    def format(self) -> Any:
+        """互換用ビュー。本番 Sender 経路では姿勢の正本を参照し、旧経路では遅延 SendFormat を返す。"""
+        if self._posture_ready():
+            return _SenderPostureFormatView(self.ser)
+        return self._get_legacy_format()
+
+    def _get_legacy_format(self) -> SendFormat:
+        if self._legacy_format is None:
+            self._legacy_format = SendFormat()
+        return self._legacy_format
+
     def input(self, btns: Any, ifPrint: bool = True) -> None:
         """ボタン入力を送信する。
 
         ifPrint は現在未使用（後方互換のため引数だけ残置）。
         """
-        self._pushing = dict(self.format.format)
         if not isinstance(btns, list):
             btns = [btns]
         else:
@@ -356,35 +425,22 @@ class KeyPress:
             if btn not in btns:
                 btns.append(btn)
 
-        # 自分の姿勢を持たず、Sender へ「差分」を申告する。
-        # 押したいものだけを渡すので、別系統が押しているボタンや
-        # 触っていないスティックには影響しない。
-        # 互換のため self.format も同じ内容へ進める
-        # （外部が読んでいる可能性を考慮）。
-        # 調停で棄却された経路だけ巻き戻せるよう、進める前の値を
-        # 控えて _applyToSender へ渡す。
-        saved = self._snapshotFormat()
-        self.format.setButton([btn for btn in btns if type(btn) is Button])
-        self.format.setHat([btn for btn in btns if type(btn) is Hat])
-        self.format.setAnyDirection([btn for btn in btns if type(btn) is Direction])
+        if self._posture_ready():
+            if self._applyToSender(btns):
+                self.ser.sendPosture(source=self.source)
+        else:
+            fmt = self._get_legacy_format()
+            fmt.setButton([btn for btn in btns if type(btn) is Button])
+            fmt.setHat([btn for btn in btns if type(btn) is Hat])
+            fmt.setAnyDirection([btn for btn in btns if type(btn) is Direction])
+            self.ser.writeRow(fmt.convert2str())
 
-        if self._applyToSender(btns, saved):
-            self._writeCurrent()
-        # 棄却された経路は _applyToSender の中で互換側だけ巻き戻して
-        # ある。送らなかった申告は無かったことにする。通った経路
-        # （スティックなど）は姿勢へ届いているので、そのまま送る。
         self.input_time_0 = time.perf_counter()
 
-        # self._logger.debug(f": {list(map(str,self.format.format.values()))}")
-
     def inputEnd(self, btns: Any, ifPrint: bool = True, unset_hat: bool = True) -> None:
-        # self._logger.debug(f"input end: {btns}")
-        self.pushing2 = dict(self.format.format)
-
         self.ed = time.perf_counter()
         if not isinstance(btns, list):
             btns = [btns]
-        # self._logger.debug(btns)
 
         # get tilting direction from angles
         tilts = []
@@ -392,22 +448,25 @@ class KeyPress:
             tiltings = dir.getTilting()
             for tilting in tiltings:
                 tilts.append(tilting)
-        # self._logger.debug(tilts)
 
         # hold 中の Hat を守る。input 側と同じ「hold は守る」規則を
         # inputEnd にも通す。以前はボタンを離すだけで中立へ落ち、
         # 押しっぱなしの十字キーが解除されていたため。
         hold_hat = next((b for b in self.holdButton if type(b) is Hat), None)
 
-        self.format.unsetButton([btn for btn in btns if type(btn) is Button])
-        if unset_hat:
-            self.format.unsetHat()
-            if hold_hat is not None:
-                # hold 中の十字キーは中立へ戻さず、押しっぱなしを保つ
-                self.format.setHat([hold_hat])
-        self.format.unsetDirection(tilts)
-        self._releaseFromSender(btns, tilts, unset_hat, hold_hat)
-        self._writeCurrent()
+        if self._posture_ready():
+            self._releaseFromSender(btns, tilts, unset_hat, hold_hat)
+            self.ser.sendPosture(source=self.source)
+        else:
+            fmt = self._get_legacy_format()
+            fmt.unsetButton([btn for btn in btns if type(btn) is Button])
+            if unset_hat:
+                fmt.unsetHat()
+                if hold_hat is not None:
+                    # hold 中の十字キーは中立へ戻さず、押しっぱなしを保つ
+                    fmt.setHat([hold_hat])
+            fmt.unsetDirection(tilts)
+            self.ser.writeRow(fmt.convert2str())
 
     def hold(self, btns: Any) -> None:
         if not isinstance(btns, list):
@@ -471,20 +530,16 @@ class KeyPress:
         release = getattr(self.ser, "releaseHat", None)
         if callable(release):
             release(source=self.source)
-        self.format.resetAllButtons()
-        self.format.resetAllDirections()
-        self.format.unsetHat()
-        # 中立の座標行。resetAllDirections が両スティックの変更印を
-        # 立てるので、convert2str は lx ly rx ry を含む完全な行を返す。
+        # 中立の座標行を必ず送る。
         self._writeNeutralAll()
         # 実行の終わりをマイコンへ知らせる（proc_state を NONE へ）。
         # live 経路（Pico の S 行）には 'end' という行が無い。そのまま
         # 送ると ERR になり、中立の保証まで怪しくなるため送らない。
-        # legacy（Leonardo 系の数字行）では従来どおり送る。
+        # legacy（Leonardo 系の数字行）では InputFacade.send_control 経由で送る。
         live = getattr(self.ser, "isLiveCapable", None)
         if callable(live) and live():
             return
-        self.ser.writeRow("end")
+        InputFacade(self.ser).send_control("end")
 
     def serialcommand_direct_send(
         self, serialcommands: list[str], waittime: list[float]
@@ -496,24 +551,18 @@ class KeyPress:
     # ------------------------------------------------------------------
     # 姿勢を Sender へ委譲する
     # ------------------------------------------------------------------
-    # KeyPress は SendFormat（自分専用の姿勢）を持ち、そこへ書いてから
-    # convert2str() で行を組んで送っていた。この「自分専用」が状態の分裂
-    # そのもので、コマンド用・GUI 用で別々の姿勢を持ち、
-    # 互いの押下を消し合っていた。
-    # 姿勢の書き込み先を Sender（アプリに1つ）へ移す。
-    #
     # 外向きの API は変えない:
     #   input / inputEnd / hold / holdEnd / end の名前・引数・意味は不変。
     #   既存コマンドは直さずに動く。
     #
-    # self.format は残す:
-    #   互換のため SendFormat のインスタンスも並行して更新し続ける。
-    #   ・外部が self.format.format を読んでいた場合に壊さないため
-    #   ・両者が同じ行を出すことを見張るため
+    # 二重状態の廃止:
+    #   本番 Sender 経路（_posture_ready() == True）では SendFormat を
+    #   生成・更新せず、Sender を唯一の正本とする。self.format は
+    #   Sender.getPosture() を返す互換ビューを返す。
     #
     # 退避:
-    #   Sender が applyButtons を持たない旧版なら、従来どおり
-    #   self.format.convert2str() の行を送る。挙動は同じ。
+    #   Sender が姿勢 API を持たない旧モックなら、遅延生成した
+    #   SendFormat の convert2str() 行を従来どおり送る。
 
     def _posture_ready(self) -> bool:
         """Sender が姿勢を持つ版か。"""
@@ -522,93 +571,34 @@ class KeyPress:
             for n in ("applyButtons", "applyHat", "applyStick", "_buildRow")
         )
 
-    def _syncPostureFromFormat(self) -> None:
-        """SendFormat の現在値を Sender の姿勢へ写す。
-
-        変化印まで含めて写すのが要点。convert2str は「変化した側だけ」
-          を行に含めるため、印を写さないと座標が落ちる。
-        SendFormat 側の印は convert2str が読むと下りるので、こちらが
-          先に読んでしまわないよう、写したあとで元へ戻す。
-        """
-        f = self.format.format
-        self.ser.applyButtons(release=[0xFFFF])  # いったん全ビットを落とす
-        self.ser.applyButtons(press=[int(f["btn"])])
-        self.ser.applyHat(int(f["hat"]))
-        # 座標は「変化印が立っている側だけ」を申告する。印が立っていない
-        # 側は前回から変わっていないので、触ると余計な行が出る。
-        if self.format.L_stick_changed:
-            self.ser.applyStick("L", int(f["lx"]), int(f["ly"]))
-        if self.format.R_stick_changed:
-            self.ser.applyStick("R", int(f["rx"]), int(f["ry"]))
-
     def _writeCurrent(self) -> None:
-        """現在の姿勢を1行にして送る。
-
-        従来は self.format.convert2str() の戻り値をそのまま writeRow へ
-        渡していた。ここを Sender の姿勢経由に置き換える。ただし
-        出力される行は変わらない。
-        """
+        """現在の姿勢を1行にして送る（後方互換ヘルパ）。"""
         if not self._posture_ready():
-            # 旧 Sender。従来どおり（挙動は完全に同じ）
-            self.ser.writeRow(self.format.convert2str())
+            self.ser.writeRow(self._get_legacy_format().convert2str())
             return
-
-        # 全体の上書きはやめた。申告は _applyToSender / _releaseFromSender が
-        # 差分で済ませているので、ここは「今の姿勢を1行にして送る」だけでよい。
-        # これで別系統の押下を消さない。
-        self.format.convert2str()  # 互換側の印を下ろす（副作用を維持）
         self.ser.sendPosture(source=self.source)
 
     def _writeNeutralAll(self) -> None:
-        """すべて中立へ戻した完全な行を必ず送る（end 専用）。
-
-        _writeCurrent と分けた理由:
-          applyStick は「値が変わったときだけ」変化印を立てる。だから
-          既に中立だった状態で end() を呼ぶと印が立たず、送信行から
-          座標が落ちて "0x0000 8" になる。
-          この行はマイコン側で use_left / use_right がどちらも 0 に
-          なるため、スティックが更新されない。「押しっぱなしを必ず
-          解除する」という end() の目的を果たせない。
-
-        SendFormat.resetAllDirections は無条件に印を立てており、
-          そちらが正しかった。Sender.releaseAll も同じ作りにしてある
-          ので、end() ではそれを使う。
-        """
+        """すべて中立へ戻した完全な行を必ず送る（end 専用）。"""
         if not self._posture_ready():
-            self.ser.writeRow(self.format.convert2str())
+            fmt = self._get_legacy_format()
+            fmt.resetAllButtons()
+            fmt.resetAllDirections()
+            fmt.unsetHat()
+            self.ser.writeRow(fmt.convert2str())
             return
-        self.format.convert2str()  # 互換側の印も下ろす
         self.ser.sendNeutralAll(source=self.source)
 
     # ------------------------------------------------------------------
     # 差分の申告
     # ------------------------------------------------------------------
-    # 以前は _syncPostureFromFormat で「自分の SendFormat の内容を
-    # Sender へ丸ごと写す」形だった。これは姿勢の置き場所を移した
-    # だけで、書くたびに全体を上書きする点は変わっていなかった。
-    # 現在は「押したもの・離したものだけ」を申告する。触っていない
-    # 項目は Sender が持つ値のまま保たれるので、別系統の押下を消さない。
-    #
-    # self.format は残す:
-    #   外部が読んでいた場合に壊さないため、並行して更新し続ける。
-    #   ただし送信行はもう self.format からは作らない。
 
-    def _applyToSender(
-        self, btns: list[Any], saved: dict[str, Any] | None = None
-    ) -> bool:
+    def _applyToSender(self, btns: list[Any]) -> bool:
         """押したものだけを Sender へ申告する（input から呼ぶ）。
 
-        戻り値は「1 件でも申告が通ったか」。旧 Sender（姿勢を持たない
-        版）では申告自体を行わず、従来どおり format 行を送るため True
-        を返す。申告することが無い場合も True を返す（棄却ではなく
-        「何もしない」なので、呼び出し側は従来どおり送信する）。
-
-        棄却された経路は、互換側（self.format）だけ巻き戻す。通った
-        経路は姿勢へ届いているので残す。経路ごとに分けるのは、ボタンが
-        棄却されてもスティックは通る（常時受理）ためである。まとめて
-        巻き戻すと、通ったスティックまで無かったことになる。
-        巻き戻しでは hold 中のボタンに触れない。hold の押下は以前の
-        申告で姿勢へ届いており、外すと姿勢と食い違う。
+        戻り値は「1 件でも申告が通ったか」。申告することが無い場合も
+        True を返す（棄却ではなく「何もしない」なので、呼び出し側は
+        従来どおり送信する）。
         """
         if not self._posture_ready():
             return True
@@ -618,18 +608,10 @@ class KeyPress:
         dirs = [b for b in btns if type(b) is Direction]
         if not buttons and not hats and not dirs:
             return True
-        if buttons:
-            if self.ser.pressButtons(buttons, source=self.source):
-                ok = True
-            elif saved is not None:
-                held = {int(b) for b in self.holdButton if type(b) is Button}
-                self.format.unsetButton([b for b in buttons if b not in held])
-        if hats:
-            if self.ser.setHat(int(hats[0]), source=self.source):
-                ok = True
-            elif saved is not None:
-                self.format.format["hat"] = saved["format"]["hat"]
-                self.format.Hat_pos = saved["hat_pos"]
+        if buttons and self.ser.pressButtons(buttons, source=self.source):
+            ok = True
+        if hats and self.ser.setHat(int(hats[0]), source=self.source):
+            ok = True
         for d in dirs:
             # y の反転は SendFormat.setAnyDirection と同じ規則に揃える
             #   （Direction が持つ y は上が大きいが、送信行は上が小さい）。
@@ -639,30 +621,13 @@ class KeyPress:
                 ok = True
         return ok
 
-    def _snapshotFormat(self) -> dict[str, Any]:
-        """互換側（SendFormat）の現在値を控える（巻き戻し用）。
-
-        setButton / setHat / setAnyDirection が触る範囲は format の
-        6 項目・スティック変化印・Hat_pos だけなので、これだけ控えれば
-        進める前の状態へ完全に戻せる。
-        """
-        return {
-            "format": dict(self.format.format),
-            "L": bool(self.format.L_stick_changed),
-            "R": bool(self.format.R_stick_changed),
-            "hat_pos": self.format.Hat_pos,
-        }
-
     def _releaseFromSender(
         self, btns: list[Any], tilts: list[Any], unset_hat: bool, hold_hat: Any = None
     ) -> None:
         """離したものだけを Sender へ申告する（inputEnd から呼ぶ）。
 
-        スティックの解除は「軸ごと」に行う。SendFormat.unsetDirection
-          と同じ規則（片軸を中立にし、もう片軸は fixOtherAxis で端へ寄せる）
-          を保つため、結果の座標は self.format から読み取って申告する。
-          ここだけは self.format の計算結果に頼っている。将来的に
-          unsetDirection 相当を Sender 側へ持てば外せる。
+        スティックの片軸解除は Sender.releaseStickAxes へ委譲し、
+        ロック内で原子的に中立化＋fixOtherAxis を計算させる。
         """
         if not self._posture_ready():
             return
@@ -674,8 +639,22 @@ class KeyPress:
             self.ser.setHat(
                 None if hold_hat is None else int(hold_hat), source=self.source
             )
-        f = self.format.format
-        if any(t in tilts for t in (Tilt.UP, Tilt.DOWN, Tilt.LEFT, Tilt.RIGHT)):
-            self.ser.setStick("L", int(f["lx"]), int(f["ly"]), source=self.source)
-        if any(t in tilts for t in (Tilt.R_UP, Tilt.R_DOWN, Tilt.R_LEFT, Tilt.R_RIGHT)):
-            self.ser.setStick("R", int(f["rx"]), int(f["ry"]), source=self.source)
+        release_axes = getattr(self.ser, "releaseStickAxes", None)
+        l_clear_x = Tilt.LEFT in tilts or Tilt.RIGHT in tilts
+        l_clear_y = Tilt.UP in tilts or Tilt.DOWN in tilts
+        r_clear_x = Tilt.R_LEFT in tilts or Tilt.R_RIGHT in tilts
+        r_clear_y = Tilt.R_UP in tilts or Tilt.R_DOWN in tilts
+        if l_clear_x or l_clear_y:
+            if callable(release_axes):
+                release_axes(
+                    "L", clear_x=l_clear_x, clear_y=l_clear_y, source=self.source
+                )
+            else:
+                self.ser.setStick("L", CENTER, CENTER, source=self.source)
+        if r_clear_x or r_clear_y:
+            if callable(release_axes):
+                release_axes(
+                    "R", clear_x=r_clear_x, clear_y=r_clear_y, source=self.source
+                )
+            else:
+                self.ser.setStick("R", CENTER, CENTER, source=self.source)
