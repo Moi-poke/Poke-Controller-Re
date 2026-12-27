@@ -453,6 +453,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   const regionNameRow = document.getElementById("vis-region-name-row");
   const regionNameInput = document.getElementById("vis-region-name");
   const applyBtn = document.getElementById("btn-vision-apply");
+  const clearCropBtn = document.getElementById("btn-vis-clear-crop");
 
   const tabs = [...modal.querySelectorAll(".mtab-btn")];
   const panels = {
@@ -793,10 +794,30 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
     });
   });
 
+  clearCropBtn?.addEventListener("click", () => {
+    if (targetBlock && typeof targetBlock.setFieldValue === "function") {
+      targetBlock.setFieldValue("", "CROP");
+    }
+    crop = null;
+    stopLivePoll();
+    modal.hidden = true;
+  });
+
   function open(opts = {}) {
     targetBlock = opts?.targetBlock || null;
     detectRect = null;
     detectLabel = "";
+    crop = null;
+    if (targetBlock && typeof targetBlock.getFieldValue === "function") {
+      const rawCrop = String(targetBlock.getFieldValue("CROP") || "").trim();
+      const parts = rawCrop
+        .split(",")
+        .map((s) => Number.parseInt(s.trim(), 10));
+      if (parts.length === 4 && parts.every((n) => Number.isFinite(n))) {
+        crop = parts;
+      }
+    }
+    if (clearCropBtn) clearCropBtn.hidden = !targetBlock;
     ocrBadge.hidden = true;
     if (opts?.mode) setTab(opts.mode);
     applyBtn.textContent = targetBlock ? "ブロックへ反映" : "＋ この条件のブロックを追加";

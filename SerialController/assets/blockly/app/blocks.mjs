@@ -61,6 +61,124 @@ function resolveDynamicOptions(sourceKind, staticOptions) {
   return opts.length ? opts.map((o) => [o.label || o.value, o.value]) : [["—", ""]];
 }
 
+function registerCropPickerField(Blockly, onOpenCropModal) {
+  _onOpenCropModal = typeof onOpenCropModal === "function" ? onOpenCropModal : null;
+  if (
+    Blockly.fieldRegistry.getClass &&
+    Blockly.fieldRegistry.getClass("field_crop_picker")
+  ) {
+    return;
+  }
+
+  class FieldCropPicker extends Blockly.Field {
+    constructor(value) {
+      super(value == null ? "" : String(value));
+      this.SERIALIZABLE = true;
+      this.CURSOR = "pointer";
+    }
+
+    static fromJson(options) {
+      return new FieldCropPicker(options?.value);
+    }
+
+    doClassValidation_(newValue) {
+      return newValue == null ? "" : String(newValue).trim();
+    }
+
+    getText_() {
+      const val = String(this.getValue() || "").trim();
+      return val ? `${val} ▾` : "全画面 ▾";
+    }
+
+    showEditor_() {
+      if (this.getSourceBlock?.()?.isInFlyout) return;
+      if (_onOpenCropModal) {
+        _onOpenCropModal(this);
+      }
+    }
+  }
+
+  Blockly.fieldRegistry.register("field_crop_picker", FieldCropPicker);
+}
+
+/** OpenCV HSV 範囲（H:0..179, S/V:0..255）の中央値から CSS RGB 色を返す。 */
+export function hsvRangeToCss(h1, s1, v1, h2, s2, v2) {
+  const num = (v, fb) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fb;
+  };
+  const hLo = num(h1, 0);
+  const hHi = num(h2, 179);
+  const hMid = hLo <= hHi ? (hLo + hHi) / 2 : ((hLo + hHi + 180) / 2) % 180;
+  const sMid = Math.max(0, Math.min(255, (num(s1, 0) + num(s2, 255)) / 2)) / 255;
+  const vMid = Math.max(0, Math.min(255, (num(v1, 0) + num(v2, 255)) / 2)) / 255;
+  const hDeg = ((hMid * 2) % 360 + 360) % 360;
+  const c = vMid * sMid;
+  const x = c * (1 - Math.abs(((hDeg / 60) % 2) - 1));
+  const m = vMid - c;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hDeg < 60) [r, g, b] = [c, x, 0];
+  else if (hDeg < 120) [r, g, b] = [x, c, 0];
+  else if (hDeg < 180) [r, g, b] = [0, c, x];
+  else if (hDeg < 240) [r, g, b] = [0, x, c];
+  else if (hDeg < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  const toByte = (u) => Math.max(0, Math.min(255, Math.round((u + m) * 255)));
+  return `rgb(${toByte(r)}, ${toByte(g)}, ${toByte(b)})`;
+}
+
+let _HsvSwatchClass = null;
+
+function registerHsvSwatchField(Blockly) {
+  if (_HsvSwatchClass) {
+    return _HsvSwatchClass;
+  }
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  class FieldHsvSwatch extends Blockly.Field {
+    constructor(color = "#808080") {
+      super(color);
+      this.SERIALIZABLE = false;
+      this.size_ = new Blockly.utils.Size(18, 18);
+    }
+
+    initView() {
+      this.fieldGroup_.innerHTML = "";
+      this.rectEl_ = document.createElementNS(SVG_NS, "rect");
+      this.rectEl_.setAttribute("class", "hsv-swatch-chip");
+      this.rectEl_.setAttribute("x", "1");
+      this.rectEl_.setAttribute("y", "1");
+      this.rectEl_.setAttribute("width", "16");
+      this.rectEl_.setAttribute("height", "16");
+      this.rectEl_.setAttribute("rx", "4");
+      this.rectEl_.setAttribute("stroke", "#FFFFFF");
+      this.rectEl_.setAttribute("stroke-width", "1.5");
+      this.rectEl_.style.setProperty("stroke", "#FFFFFF", "important");
+      this.fieldGroup_.appendChild(this.rectEl_);
+      this.render_();
+    }
+
+    render_() {
+      const css = String(this.getValue() || "#808080");
+      if (this.rectEl_) {
+        this.rectEl_.setAttribute("fill", css);
+        this.rectEl_.style.setProperty("fill", css, "important");
+      }
+      this.size_ = new Blockly.utils.Size(18, 18);
+    }
+  }
+
+  _HsvSwatchClass = FieldHsvSwatch;
+  if (!Blockly.registry?.hasItem?.(Blockly.registry.Type.FIELD, "field_hsv_swatch")) {
+    Blockly.fieldRegistry.register("field_hsv_swatch", FieldHsvSwatch);
+  }
+  return _HsvSwatchClass;
+}
+
+let _onOpenCropModal = null;
+
 function registerDynamicDropdownField() {
   if (Blockly.fieldRegistry.getClass && Blockly.fieldRegistry.getClass("field_dynamic_dropdown")) {
     return;
@@ -150,6 +268,13 @@ function buildFieldDef(fieldSpec, blockType) {
   if (ftype === "template_picker") {
     return {
       type: "field_template_picker",
+      name,
+      value: fieldSpec.default == null ? "" : String(fieldSpec.default),
+    };
+  }
+  if (ftype === "crop_picker") {
+    return {
+      type: "field_crop_picker",
       name,
       value: fieldSpec.default == null ? "" : String(fieldSpec.default),
     };
@@ -361,6 +486,28 @@ function defineSingleBlock(spec) {
           advInput.setVisible(false);
         }
       }
+      if (type === "pokecon_vision_color") {
+        const SwatchCls = _HsvSwatchClass;
+        if (SwatchCls && this.inputList[0]) {
+          const sw = new SwatchCls("#808080");
+          this.inputList[0].insertFieldAt(0, sw, "HSV_SWATCH");
+          const syncSwatch = () => {
+            const nextCss = hsvRangeToCss(
+              this.getFieldValue("H1"),
+              this.getFieldValue("S1"),
+              this.getFieldValue("V1"),
+              this.getFieldValue("H2"),
+              this.getFieldValue("S2"),
+              this.getFieldValue("V2")
+            );
+            if (sw.getValue() !== nextCss) {
+              sw.setValue(nextCss);
+            }
+          };
+          syncSwatch();
+          this.setOnChange(() => syncSwatch());
+        }
+      }
       if (type === "pokecon_unknown_block") {
         this.setWarningText("未導入の拡張ブロックです。保存時に元の JSON データは保持されます。");
       }
@@ -373,7 +520,8 @@ export function registerCatalogBlocks(
   assets,
   inputs,
   onOpenStickPopover,
-  onOpenTemplatePopover
+  onOpenTemplatePopover,
+  onOpenCropModal
 ) {
   if (Blockly?.Msg) {
     // 標準ブロックの日本語表記をカタログ側の「はい／いいえ」「文字」に統一する
@@ -388,6 +536,8 @@ export function registerCatalogBlocks(
     onOpenTemplatePopover,
     () => _currentAssets.templates || []
   );
+  registerCropPickerField(Blockly, onOpenCropModal);
+  registerHsvSwatchField(Blockly);
   registerDynamicDropdownField();
   _specMap = new Map();
   const all = [...(catalog.blocks || []), ...(catalog.extensions || [])];

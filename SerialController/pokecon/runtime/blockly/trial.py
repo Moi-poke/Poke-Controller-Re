@@ -122,6 +122,7 @@ class TrialSession:
     finished_at: float = 0.0
     logs: list[dict[str, Any]] = field(default_factory=list)
     vars_state: list[dict[str, Any]] = field(default_factory=list)
+    wait_progress: dict[str, Any] | None = None
     _prev_vars: dict[str, str] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock)
     _cmd_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -197,6 +198,7 @@ class TrialSession:
             self.result = result_label
             self.error = error
             self.error_block = error_block
+            self.wait_progress = None
             self.finished_at = time.monotonic()
             self._wake.set()
 
@@ -220,6 +222,9 @@ class TrialSession:
                 "breakpoints": sorted(self.breakpoints),
                 "runTo": self.run_to,
                 "vars": list(self.vars_state),
+                "waitProgress": dict(self.wait_progress)
+                if self.wait_progress is not None
+                else None,
                 "logs": logs_slice,
                 "cursor": cursor,
             }
@@ -646,6 +651,13 @@ class TrialManager:
                 if is_current:
                     manager._emit_state(session, force=True)
 
+        def _pokecon_wait_progress(
+            self_cmd: Any, payload: dict[str, Any] | None
+        ) -> None:
+            with session._lock:
+                session.wait_progress = dict(payload) if payload is not None else None
+            manager._emit_state(session, force=(payload is None))
+
         raw_cls.POKECON_TRIAL = True
         if doc.meta.scope.kind == "pack" and doc.meta.scope.pack:
             raw_cls._pokecon_pack_name = doc.meta.scope.pack
@@ -653,6 +665,7 @@ class TrialManager:
             raw_cls._pokecon_pack_requires = tuple(doc.meta.requires)
         raw_cls.checkIfAlive = _wrapped_check
         raw_cls._pokecon_step = _pokecon_step
+        raw_cls._pokecon_wait_progress = _pokecon_wait_progress
         raw_cls.do = _wrapped_do
 
     @staticmethod

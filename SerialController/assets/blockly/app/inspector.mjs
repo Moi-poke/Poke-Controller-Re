@@ -112,6 +112,38 @@ export function createInspector({
     debugChip.className = `status-chip ${isWarn ? "chip-warn" : "chip-ok"}`;
   }
 
+  function setWaitProgress(wp) {
+    const card = document.getElementById("wait-progress-card");
+    const lbl = document.getElementById("wp-label");
+    const rem = document.getElementById("wp-rem");
+    const score = document.getElementById("wp-score");
+    const bar = document.getElementById("wp-bar");
+    if (!card) return;
+    if (!wp || typeof wp !== "object") {
+      card.hidden = true;
+      return;
+    }
+    const modeMap = {
+      appear: "出現待ち",
+      gone: "消失待ち",
+      press_until: "出るまで連打",
+      press_until_gone: "消えるまで連打",
+    };
+    const mLabel = modeMap[wp.mode] || "待機中";
+    if (lbl) lbl.textContent = `${mLabel}: ${wp.label || "画像"}`;
+    const rSec = Math.max(0, Number(wp.remaining) || 0);
+    if (rem) rem.textContent = `残り ${rSec.toFixed(1)}s`;
+    const sVal = (Number(wp.score) || 0) * 100;
+    const thVal = (Number(wp.threshold) || 0) * 100;
+    if (score) score.textContent = `一致度 ${sVal.toFixed(1)}% / 目標 ${thVal.toFixed(1)}%`;
+    if (bar) {
+      const pct = thVal > 0 ? Math.min(100, Math.max(0, (sVal / thVal) * 100)) : 0;
+      bar.style.width = `${pct.toFixed(1)}%`;
+      bar.classList.toggle("is-hit", sVal >= thVal);
+    }
+    card.hidden = false;
+  }
+
   function renderInputs(inputs) {
     inputsList.innerHTML = "";
     if (!inputs || !inputs.length) {
@@ -426,6 +458,7 @@ export function createInspector({
     appendLog,
     clearLog,
     setDebugState,
+    setWaitProgress,
     renderInputs,
     renderSelectedBlockAdvanced,
     renderWatch,

@@ -201,6 +201,14 @@
           </div>
           <div id="block-adv-body" class="adv-card"></div>
         </div>
+        <div id="wait-progress-card" class="wait-progress-card" hidden role="status" aria-live="polite">
+          <div class="wp-head">
+            <span id="wp-label" class="wp-label">待機中</span>
+            <span id="wp-rem" class="wp-rem">残り 0.0s</span>
+          </div>
+          <div class="wp-bar-wrap"><div id="wp-bar" class="wp-bar"></div></div>
+          <div id="wp-score" class="wp-score">一致度 0.0% / 目標 70.0%</div>
+        </div>
         <div class="panel-section">
           <div class="section-head">
             <span>変数ウォッチ</span>
@@ -329,6 +337,7 @@
           </label>
 
           <div class="vision-actions">
+            <button id="btn-vis-clear-crop" class="btn" type="button" hidden>範囲を解除（全画面）</button>
             <button class="btn" data-close="vision-modal" type="button">キャンセル</button>
             <button id="btn-vision-apply" class="btn btn-primary" type="button">＋ この条件のブロックを追加</button>
           </div>

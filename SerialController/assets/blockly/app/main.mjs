@@ -515,13 +515,26 @@ async function boot() {
     assets = assetRes;
   }
 
+  function openCropModalForField(field) {
+    const blk = field?.getSourceBlock?.();
+    if (!blk) return;
+    const mode =
+      blk.type === "pokecon_vision_color"
+        ? "hsv"
+        : blk.type === "pokecon_screen_ocr"
+          ? "ocr"
+          : "template";
+    visionModal.open({ mode, targetBlock: blk });
+  }
+
   function rebuildToolboxAndInputs() {
     registerCatalogBlocks(
       catalog,
       assets,
       currentDoc.inputs || [],
       (field) => stickPopover.openFor(field),
-      (field) => templatePopover.openFor(field)
+      (field) => templatePopover.openFor(field),
+      openCropModalForField
     );
     if (workspace) {
       workspace.updateToolbox(buildToolbox(catalog, currentDoc.inputs || []));
@@ -1041,7 +1054,8 @@ async function boot() {
     assets,
     currentDoc.inputs || [],
     (field) => stickPopover.openFor(field),
-    (field) => templatePopover.openFor(field)
+    (field) => templatePopover.openFor(field),
+    openCropModalForField
   );
 
   workspace = Blockly.inject(host, {
@@ -1430,6 +1444,7 @@ async function boot() {
       pauseLblEl.textContent = trialPaused ? "再開" : "一時停止";
       inspector.setDebugState(trialPaused ? "一時停止中" : "実行中", trialPaused);
       inspector.setRunningBlock(state.blockId || null);
+      inspector.setWaitProgress(state.waitProgress || null);
     } else {
       currentRunId = 0;
       trialPaused = false;
@@ -1437,6 +1452,7 @@ async function boot() {
       recActiveEl.hidden = true;
       runIdleEl.hidden = false;
       inspector.setRunningBlock(null);
+      inspector.setWaitProgress(null);
       const label = state.result || (state.status === "error" ? "エラー" : "待機中");
       inspector.setDebugState(label, state.status === "error" || state.status === "timeout");
     }

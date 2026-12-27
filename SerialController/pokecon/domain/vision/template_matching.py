@@ -724,6 +724,22 @@ class VisionTemplateMatchingMixin:
         center = (int(max_loc[0] + dx + w / 2), int(max_loc[1] + dy + h / 2))
         return bool(max_val >= threshold), float(max_val), center
 
+    def _reportWaitProgress(self, payload: dict[str, Any] | None) -> None:
+        """待機ループの進捗（残り秒数・現在一致度・目標値）を外部へ通知する（Blockly 試し実行等）。"""
+        cb = getattr(self, "_pokecon_wait_progress", None)
+        if not callable(cb):
+            return
+        try:
+            cb(payload)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _waitLabel(template_path: Any) -> str:
+        if isinstance(template_path, str):
+            return os.path.basename(template_path.replace("\\", "/")) or template_path
+        return "画像"
+
     def waitTemplate(
         self,
         template_path,
@@ -744,16 +760,35 @@ class VisionTemplateMatchingMixin:
         ときの分岐を呼び出し側で普通に書ける。
         """
         expired = self._deadline(timeout)
-        while True:
-            hit, _, _ = self._matchOnce(
-                template_path, threshold, use_gray, crop, mask_path, show_value
-            )
-            if hit:
-                return True
-            if expired():
-                logger.debug(f"waitTemplate timeout: {template_path}")
-                return False
-            self.wait(interval)
+        t0 = time.monotonic()
+        total_t = max(0.0, float(timeout or 0.0))
+        label = self._waitLabel(template_path)
+        try:
+            while True:
+                hit, score, _ = self._matchOnce(
+                    template_path, threshold, use_gray, crop, mask_path, show_value
+                )
+                rem = (
+                    max(0.0, total_t - (time.monotonic() - t0)) if total_t > 0 else 0.0
+                )
+                self._reportWaitProgress(
+                    {
+                        "label": label,
+                        "mode": "appear",
+                        "score": round(float(score), 4),
+                        "threshold": float(threshold),
+                        "remaining": round(rem, 2),
+                        "timeout": round(total_t, 2),
+                    }
+                )
+                if hit:
+                    return True
+                if expired():
+                    logger.debug(f"waitTemplate timeout: {template_path}")
+                    return False
+                self.wait(interval)
+        finally:
+            self._reportWaitProgress(None)
 
     def waitTemplateGone(
         self,
@@ -772,16 +807,35 @@ class VisionTemplateMatchingMixin:
         残ることになる。
         """
         expired = self._deadline(timeout)
-        while True:
-            hit, _, _ = self._matchOnce(
-                template_path, threshold, use_gray, crop, mask_path
-            )
-            if not hit:
-                return True
-            if expired():
-                logger.debug(f"waitTemplateGone timeout: {template_path}")
-                return False
-            self.wait(interval)
+        t0 = time.monotonic()
+        total_t = max(0.0, float(timeout or 0.0))
+        label = self._waitLabel(template_path)
+        try:
+            while True:
+                hit, score, _ = self._matchOnce(
+                    template_path, threshold, use_gray, crop, mask_path
+                )
+                rem = (
+                    max(0.0, total_t - (time.monotonic() - t0)) if total_t > 0 else 0.0
+                )
+                self._reportWaitProgress(
+                    {
+                        "label": label,
+                        "mode": "gone",
+                        "score": round(float(score), 4),
+                        "threshold": float(threshold),
+                        "remaining": round(rem, 2),
+                        "timeout": round(total_t, 2),
+                    }
+                )
+                if not hit:
+                    return True
+                if expired():
+                    logger.debug(f"waitTemplateGone timeout: {template_path}")
+                    return False
+                self.wait(interval)
+        finally:
+            self._reportWaitProgress(None)
 
     def press_until(
         self,
@@ -800,14 +854,35 @@ class VisionTemplateMatchingMixin:
         組み合わせたものを1つにし、打ち切りと停止対応をこぼさない。
         """
         expired = self._deadline(timeout)
-        while True:
-            hit, _, _ = self._matchOnce(template_path, threshold, use_gray, crop)
-            if hit:
-                return True
-            if expired():
-                logger.debug(f"press_until timeout: {template_path}")
-                return False
-            self.press(buttons, duration, interval)
+        t0 = time.monotonic()
+        total_t = max(0.0, float(timeout or 0.0))
+        label = self._waitLabel(template_path)
+        try:
+            while True:
+                hit, score, _ = self._matchOnce(
+                    template_path, threshold, use_gray, crop
+                )
+                rem = (
+                    max(0.0, total_t - (time.monotonic() - t0)) if total_t > 0 else 0.0
+                )
+                self._reportWaitProgress(
+                    {
+                        "label": label,
+                        "mode": "press_until",
+                        "score": round(float(score), 4),
+                        "threshold": float(threshold),
+                        "remaining": round(rem, 2),
+                        "timeout": round(total_t, 2),
+                    }
+                )
+                if hit:
+                    return True
+                if expired():
+                    logger.debug(f"press_until timeout: {template_path}")
+                    return False
+                self.press(buttons, duration, interval)
+        finally:
+            self._reportWaitProgress(None)
 
     def press_until_gone(
         self,
@@ -825,14 +900,35 @@ class VisionTemplateMatchingMixin:
         press_until の逆。会話送りでメッセージ枠が抜けるのを待つ用途。
         """
         expired = self._deadline(timeout)
-        while True:
-            hit, _, _ = self._matchOnce(template_path, threshold, use_gray, crop)
-            if not hit:
-                return True
-            if expired():
-                logger.debug(f"press_until_gone timeout: {template_path}")
-                return False
-            self.press(buttons, duration, interval)
+        t0 = time.monotonic()
+        total_t = max(0.0, float(timeout or 0.0))
+        label = self._waitLabel(template_path)
+        try:
+            while True:
+                hit, score, _ = self._matchOnce(
+                    template_path, threshold, use_gray, crop
+                )
+                rem = (
+                    max(0.0, total_t - (time.monotonic() - t0)) if total_t > 0 else 0.0
+                )
+                self._reportWaitProgress(
+                    {
+                        "label": label,
+                        "mode": "press_until_gone",
+                        "score": round(float(score), 4),
+                        "threshold": float(threshold),
+                        "remaining": round(rem, 2),
+                        "timeout": round(total_t, 2),
+                    }
+                )
+                if not hit:
+                    return True
+                if expired():
+                    logger.debug(f"press_until_gone timeout: {template_path}")
+                    return False
+                self.press(buttons, duration, interval)
+        finally:
+            self._reportWaitProgress(None)
 
     def getTemplatePosition(
         self,

@@ -451,6 +451,32 @@ html[data-theme="dark"] .px-cat-img {
 }
 
 /* 右パネル: ブロック単体の「今の画面で判定テスト」結果カード */
+/* 右パネル: 待機中ブロックのライブ進捗カード */
+.wait-progress-card {
+  margin: 0 10px 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--info);
+  background: var(--info-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wait-progress-card[hidden] { display: none; }
+.wp-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.wp-label {
+  font-size: 12px; font-weight: 600; color: var(--text-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wp-rem { font-family: var(--font-mono); font-size: 11.5px; color: var(--info); flex: 0 0 auto; }
+.wp-bar-wrap {
+  height: 7px; border-radius: 999px; background: var(--bg-card);
+  border: 1px solid var(--border); overflow: hidden;
+}
+.wp-bar { height: 100%; width: 0%; background: var(--accent); transition: width 120ms linear; }
+.wp-bar.is-hit { background: var(--success); }
+.wp-score { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+
 .vision-test-card {
   margin: 8px 10px 0;
   padding: 8px 10px;

@@ -1334,3 +1334,63 @@ def test_trial_blockly_pause_falls_back_when_cmd_ignores_pause(
     mgr.control(action="stop", run_id=rid)
     holder[0][1].join(timeout=2.0)
     assert not holder[0][1].is_alive()
+
+
+def test_wait_template_reports_progress_and_clears_on_exit(tmp_path: Path) -> None:
+    """Given waitTemplate と _pokecon_wait_progress、When 待機が走って抜けると、Then スコア・残り秒数通知後に None でクリアされ、TrialSession.snapshot に waitProgress が含まれる。"""
+    from pokecon.domain.vision.template_matching import VisionTemplateMatchingMixin
+    from pokecon.runtime.blockly import trial as trial_mod
+
+    reports: list[dict[str, Any] | None] = []
+    attempts = {"n": 0}
+
+    class _DummyVision(VisionTemplateMatchingMixin):
+        def __init__(self) -> None:
+            self._pokecon_wait_progress = reports.append
+
+        def _deadline(self, timeout: float) -> Any:
+            end = time.monotonic() + float(timeout)
+            return lambda: time.monotonic() >= end
+
+        def _matchOnce(
+            self,
+            template_path: Any,
+            threshold: float,
+            use_gray: bool,
+            crop: Any = None,
+            mask_path: Any = None,
+            show_value: bool = False,
+        ) -> tuple[bool, float, tuple[int, int]]:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                return False, 0.42, (0, 0)
+            return True, 0.91, (10, 20)
+
+        def wait(self, sec: float) -> None:
+            time.sleep(min(0.01, sec))
+
+    dv = _DummyVision()
+    assert (
+        dv.waitTemplate("blockly/foo.png", timeout=2.0, interval=0.01, threshold=0.7)
+        is True
+    )
+    assert len(reports) == 3
+    assert reports[0] is not None
+    assert reports[0]["label"] == "foo.png"
+    assert reports[0]["mode"] == "appear"
+    assert reports[0]["score"] == 0.42
+    assert reports[0]["threshold"] == 0.7
+    assert reports[0]["remaining"] <= 2.0
+    assert reports[1] is not None and reports[1]["score"] == 0.91
+    assert reports[-1] is None
+
+    # TrialSession.snapshot() が waitProgress を公開し、finish() でクリアされる
+    session = trial_mod.TrialSession(
+        run_id=7,
+        scope=ScopeSpec("standalone", ""),
+        stem="WaitProg",
+    )
+    session.wait_progress = dict(reports[0])
+    assert session.snapshot()["waitProgress"]["label"] == "foo.png"
+    session.finish("finished", "完了")
+    assert session.snapshot()["waitProgress"] is None
