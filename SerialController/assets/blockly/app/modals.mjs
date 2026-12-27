@@ -26,8 +26,9 @@ export function bindModalCloseHandlers() {
   }
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape") return;
-    for (const backdrop of document.querySelectorAll(".modal-backdrop")) {
-      if (!backdrop.hidden) backdrop.hidden = true;
+    const openModals = [...document.querySelectorAll(".modal-backdrop")].filter((m) => !m.hidden);
+    if (openModals.length) {
+      openModals[openModals.length - 1].hidden = true;
     }
   });
 }
@@ -431,6 +432,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   const canvas = document.getElementById("vision-canvas");
   const ctx = canvas.getContext("2d");
   const freezeBtn = document.getElementById("btn-freeze");
+  const freezeLbl = document.getElementById("freeze-lbl");
   const cropReadout = document.getElementById("crop-readout");
   const ocrCropNote = document.getElementById("vis-ocr-crop-note");
   const ocrBadge = document.getElementById("vis-ocr-badge");
@@ -458,6 +460,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   const hsvScoreEl = document.getElementById("vis-hsv-score");
   const hsvMeterBar = document.getElementById("vis-hsv-meter-bar");
   const hsvPreviewImg = document.getElementById("vis-hsv-preview");
+  const hsvPreviewEmpty = document.getElementById("vis-hsv-preview-empty");
   const saveRegionCb = document.getElementById("vis-save-region");
   const regionNameRow = document.getElementById("vis-region-name-row");
   const regionNameInput = document.getElementById("vis-region-name");
@@ -588,7 +591,10 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
 
   function updateCropReadout() {
     if (!crop) {
-      cropReadout.textContent = "未選択（ドラッグで指定）";
+      cropReadout.textContent =
+        activeTab === "ocr"
+          ? "全画面（ドラッグで範囲絞り込み可）"
+          : "未選択（ドラッグで指定）";
       return;
     }
     const [x1, y1, x2, y2] = crop;
@@ -643,6 +649,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
       b.setAttribute("aria-selected", String(isAct));
     }
     for (const [k, p] of Object.entries(panels)) p.hidden = k !== activeTab;
+    updateCropReadout();
   }
 
   for (const t of tabs) {
@@ -817,9 +824,19 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
         hsvScoreEl.textContent = `${pct}%`;
         hsvMeterBar.style.width = `${Math.min(100, pct)}%`;
         hsvMeterBar.classList.toggle("is-match", Boolean(res.matched));
-        if (res.previewPngBase64) {
+        if (res.previewPngBase64 && (crop || (Number(res.ratio) || 0) > 0)) {
           hsvPreviewImg.src = `data:image/png;base64,${res.previewPngBase64}`;
           hsvPreviewImg.hidden = false;
+          if (hsvPreviewEmpty) hsvPreviewEmpty.hidden = true;
+        } else {
+          hsvPreviewImg.hidden = true;
+          hsvPreviewImg.removeAttribute("src");
+          if (hsvPreviewEmpty) {
+            hsvPreviewEmpty.textContent = res.previewPngBase64
+              ? "一致なし（範囲や許容幅を調整）"
+              : "範囲を選ぶかテストすると一致箇所が表示されます";
+            hsvPreviewEmpty.hidden = false;
+          }
         }
       } else if (activeTab === "ocr") {
         const expectVal = document.getElementById("vis-ocr-expect").value.trim();
@@ -839,7 +856,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
           ocrCropNote.textContent = res.error || "OCR エンジンが利用できません";
         } else if (!expectVal) {
           const hasText = Boolean(String(res.text || "").trim());
-          ocrBadge.textContent = hasText ? "読取OK" : "文字なし";
+          ocrBadge.textContent = hasText ? (crop ? "読取OK" : "全画面読取") : "文字なし";
           ocrBadge.className = `status-chip ${hasText ? "chip-info" : "chip-warn"}`;
           ocrCropNote.textContent = res.text || "（文字が検出されませんでした）";
         } else {
@@ -950,7 +967,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   freezeBtn.addEventListener("click", () => {
     frozen = !frozen;
     freezeBtn.classList.toggle("is-frozen", frozen);
-    freezeBtn.textContent = frozen ? "⏸ 停止中 · LIVEへ戻す" : "🔴 LIVE · 止めて選ぶ";
+    if (freezeLbl) freezeLbl.textContent = frozen ? "停止中 · LIVEへ戻す" : "LIVE · 止めて選ぶ";
     if (!frozen) refreshFrame();
   });
 
@@ -1140,10 +1157,23 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
     }
     if (regionNameRow) regionNameRow.hidden = !saveRegionCb.checked;
     if (clearCropBtn) clearCropBtn.hidden = !targetBlock;
+    tplScoreEl.textContent = "—";
+    tplMeterBar.style.width = "0%";
+    tplMeterBar.classList.remove("is-match");
+    tplDetailEl.textContent = "範囲を選ぶか画像名を入力してテストできます";
+    hsvScoreEl.textContent = "—";
+    hsvMeterBar.style.width = "0%";
+    hsvMeterBar.classList.remove("is-match");
+    hsvPreviewImg.hidden = true;
+    hsvPreviewImg.removeAttribute("src");
+    if (hsvPreviewEmpty) {
+      hsvPreviewEmpty.textContent = "範囲を選ぶかテストすると一致箇所が表示されます";
+      hsvPreviewEmpty.hidden = false;
+    }
     ocrBadge.hidden = true;
     ocrCropNote.textContent = "ドラッグで範囲を指定してください";
-    updateCropReadout();
     if (opts?.mode) setTab(opts.mode);
+    updateCropReadout();
     applyBtn.textContent = targetBlock ? "ブロックへ反映" : "＋ この条件のブロックを追加";
     modal.hidden = false;
     refreshFrame().then(() => scheduleAutoTest());

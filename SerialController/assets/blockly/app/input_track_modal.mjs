@@ -20,6 +20,12 @@ function fmtTime(ms) {
   return sec >= 10 ? `${sec.toFixed(1)}s` : `${sec.toFixed(2)}s`;
 }
 
+function shortTrackPath(rawPath) {
+  const parts = String(rawPath || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts.length <= 2) return parts.join("/");
+  return `…/${parts[parts.length - 1]}`;
+}
+
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
@@ -120,14 +126,16 @@ export function createInputTrackModal({
     if (splitEl) splitEl.value = String(Math.round(splitMs));
   }
 
-  function updateSummary() {
+    function updateSummary() {
     if (!summaryEl || !trackInfo) return;
     const dur = getDuration();
+    const labelPath = shortTrackPath(trackInfo.path);
+    summaryEl.title = String(trackInfo.path || "");
     if (mode === "trim") {
       const selDur = Math.max(0, endMs - startMs);
-      summaryEl.textContent = `${trackInfo.path} ・ 全体 ${fmtTime(dur)} → 残す範囲 ${fmtTime(selDur)}`;
+      summaryEl.textContent = `${labelPath} ・ 全体 ${fmtTime(dur)} → 残す範囲 ${fmtTime(selDur)}`;
     } else {
-      summaryEl.textContent = `${trackInfo.path} ・ 全体 ${fmtTime(dur)} ・ 前半 ${fmtTime(splitMs)} / 後半 ${fmtTime(Math.max(0, dur - splitMs))}`;
+      summaryEl.textContent = `${labelPath} ・ 全体 ${fmtTime(dur)} ・ 前半 ${fmtTime(splitMs)} / 後半 ${fmtTime(Math.max(0, dur - splitMs))}`;
     }
   }
 

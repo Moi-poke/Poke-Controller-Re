@@ -28,7 +28,7 @@
       </div>
       <button id="btn-rename" class="btn btn-icon" type="button" title="名前・保存先を変更" aria-label="名前・保存先を変更">✎</button>
       <button id="btn-save" class="btn btn-primary" type="button" title="保存 (Ctrl+S)">
-        <img class="px-ico" src="./icons/save.png" alt=""><span class="lbl">保存</span>
+        <svg class="px-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2h8l2 2v10H3V2z"/><path d="M5.5 2v4h5V2"/><path d="M5 14V9.5h6V14"/></svg><span class="lbl">保存</span>
       </button>
       <span id="dirty-badge" class="badge badge-warn" hidden>● 未保存</span>
     </div>
@@ -143,7 +143,7 @@
       <div id="template-popover" class="template-popover" hidden role="dialog" aria-label="画像を選択">
         <div class="tp-head">
           <input id="tp-search" class="tp-search" type="search" placeholder="画像名で絞り込み..." autocomplete="off">
-          <button id="tp-close" class="btn btn-icon" type="button" aria-label="閉じる">✕</button>
+          <button id="tp-close" class="btn btn-icon" type="button" title="画像選択を閉じる" aria-label="閉じる">✕</button>
         </div>
         <div id="tp-hint" class="tp-hint" hidden>プレビューのみ（ブロックを置いてから選択できます）</div>
         <div class="tp-body">
@@ -212,7 +212,7 @@
         <div class="panel-section">
           <div class="section-head">
             <span>変数ウォッチ</span>
-            <span id="debug-state-chip" class="status-chip chip-ok">待機中</span>
+            <span id="debug-state-chip" class="status-text-muted">待機中</span>
           </div>
           <table class="watch-table">
             <thead><tr><th>名前</th><th>いまの値</th></tr></thead>
@@ -256,7 +256,7 @@
       <div class="modal-tabs" role="tablist" aria-label="やりたいこと">
         <button class="mtab-btn" data-vtab="template" role="tab" aria-selected="false" type="button"><img class="px-ico-sm" src="./icons/crop.png" alt="">画像を探す</button>
         <button class="mtab-btn" data-vtab="hsv" role="tab" aria-selected="false" type="button"><img class="px-ico-sm" src="./icons/colorwheel.png" alt="">色を調べる</button>
-        <button class="mtab-btn is-active" data-vtab="ocr" role="tab" aria-selected="true" type="button"><img class="px-ico-sm" src="./icons/boldtext.png" alt="">文字を読む</button>
+        <button class="mtab-btn is-active" data-vtab="ocr" role="tab" aria-selected="true" type="button"><svg class="px-ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5V3.5A1.5 1.5 0 0 1 3.5 2H5M11 2h1.5A1.5 1.5 0 0 1 14 3.5V5M14 11v1.5a1.5 1.5 0 0 1-1.5 1.5H11M5 14H3.5A1.5 1.5 0 0 1 2 12.5V11"/><path d="M5 6h6M5 8.5h4.5M5 11h3"/></svg>文字を読む</button>
       </div>
       <div class="vision-body">
         <div class="canvas-stage">
@@ -265,7 +265,7 @@
           </div>
           <div class="canvas-bar">
             <button id="btn-freeze" class="freeze-btn" type="button">
-              <span>🔴 LIVE · 止めて選ぶ</span>
+              <span class="live-dot" aria-hidden="true"></span><span id="freeze-lbl">LIVE · 止めて選ぶ</span>
             </button>
             <button id="btn-vis-clear-sel" class="btn btn-sm" type="button">範囲をクリア</button>
             <div class="canvas-coord">範囲: <span id="crop-readout">未選択（ドラッグで指定）</span></div>
@@ -305,10 +305,10 @@
               <label class="field-row">色の許容幅 <span id="vis-hsv-tol-val" class="metric-inline">標準</span>
                 <input id="vis-hsv-tol" type="range" min="1" max="5" step="1" value="3">
               </label>
+              <label class="field-row">必要な色の割合 <span id="vis-hsv-ratio-val" class="metric-inline">60%</span>
+                <input id="vis-hsv-ratio" type="range" min="0.05" max="1" step="0.05" value="0.60">
+              </label>
             </div>
-            <label class="field-row">必要な色の割合 <span id="vis-hsv-ratio-val" class="metric-inline">60%</span>
-              <input id="vis-hsv-ratio" type="range" min="0.05" max="1" step="0.05" value="0.60">
-            </label>
             <div class="vision-metric-card">
               <div class="metric-row">
                 <span class="metric-label">色の一致割合</span>
@@ -319,6 +319,7 @@
                 <label class="inline-check"><input type="radio" name="vis-hsv-mode" value="mask" checked> マスク表示</label>
                 <label class="inline-check"><input type="radio" name="vis-hsv-mode" value="gray_out"> 対象外グレー</label>
               </div>
+              <div id="vis-hsv-preview-empty" class="hsv-preview-empty">範囲を選ぶかテストすると一致箇所が表示されます</div>
               <img id="vis-hsv-preview" class="hsv-preview-img" alt="色フィルタプレビュー" hidden>
             </div>
             <details class="adv-details">
@@ -355,13 +356,12 @@
           <label id="vis-region-name-row" class="field-row" hidden>
             範囲の名前 <input id="vis-region-name" type="text" placeholder="例: serif_box">
           </label>
-
-          <div class="vision-actions">
-            <button id="btn-vis-clear-crop" class="btn" type="button" hidden>範囲を解除（全画面）</button>
-            <button class="btn" data-close="vision-modal" type="button">キャンセル</button>
-            <button id="btn-vision-apply" class="btn btn-primary" type="button">＋ この条件のブロックを追加</button>
-          </div>
         </div>
+      </div>
+      <div class="modal-foot vision-foot">
+        <button id="btn-vis-clear-crop" class="btn" type="button" hidden>範囲を解除（全画面）</button>
+        <button class="btn" data-close="vision-modal" type="button">キャンセル</button>
+        <button id="btn-vision-apply" class="btn btn-primary" type="button">＋ この条件のブロックを追加</button>
       </div>
     </div>
   </div>

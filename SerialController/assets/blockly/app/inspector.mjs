@@ -109,7 +109,11 @@ export function createInspector({
 
   function setDebugState(label, isWarn = false) {
     debugChip.textContent = label;
-    debugChip.className = `status-chip ${isWarn ? "chip-warn" : "chip-ok"}`;
+    if (label === "待機中" && !isWarn) {
+      debugChip.className = "status-text-muted";
+    } else {
+      debugChip.className = `status-chip ${isWarn ? "chip-warn" : "chip-ok"}`;
+    }
   }
 
   function setWaitProgress(wp) {
