@@ -3,6 +3,7 @@
 // P1修正: advanced:true フィールドを非表示スロットで保持し、選択時に右パネルで編集可能にする
 
 import { registerStickPadField } from "./stick_pad.mjs";
+import { registerTemplatePickerField } from "./template_picker.mjs";
 
 const Blockly = globalThis.Blockly;
 const ICON_BASE = "./icons/";
@@ -146,10 +147,16 @@ function buildFieldDef(fieldSpec, blockType) {
       checked: Boolean(fieldSpec.default),
     };
   }
+  if (ftype === "template_picker") {
+    return {
+      type: "field_template_picker",
+      name,
+      value: fieldSpec.default == null ? "" : String(fieldSpec.default),
+    };
+  }
   if (
     ftype === "scene_picker" ||
     ftype === "region_picker" ||
-    ftype === "template_picker" ||
     ftype === "command_picker"
   ) {
     return {
@@ -361,7 +368,13 @@ function defineSingleBlock(spec) {
   };
 }
 
-export function registerCatalogBlocks(catalog, assets, inputs, onOpenStickPopover) {
+export function registerCatalogBlocks(
+  catalog,
+  assets,
+  inputs,
+  onOpenStickPopover,
+  onOpenTemplatePopover
+) {
   if (Blockly?.Msg) {
     // 標準ブロックの日本語表記をカタログ側の「はい／いいえ」「文字」に統一する
     Blockly.Msg.LOGIC_BOOLEAN_TRUE = "はい";
@@ -370,6 +383,11 @@ export function registerCatalogBlocks(catalog, assets, inputs, onOpenStickPopove
   }
   setDynamicSources(assets, inputs);
   registerStickPadField(Blockly, onOpenStickPopover);
+  registerTemplatePickerField(
+    Blockly,
+    onOpenTemplatePopover,
+    () => _currentAssets.templates || []
+  );
   registerDynamicDropdownField();
   _specMap = new Map();
   const all = [...(catalog.blocks || []), ...(catalog.extensions || [])];

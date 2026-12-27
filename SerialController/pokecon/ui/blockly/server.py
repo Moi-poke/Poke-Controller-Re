@@ -444,6 +444,29 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
                     active_key = None
             self._serve_sse(active_key=active_key)
             return
+        if path == "/api/assets/template-image":
+            if not self._check_token(query, allow_query=True):
+                return
+            rel_path = (query.get("path") or [""])[0].strip()
+            if not rel_path:
+                self._send_json(400, {"error": "path が必要です。"})
+                return
+            scope_raw = (query.get("scope") or ["standalone"])[0].strip()
+            req_raw = (query.get("requires") or [""])[0].strip()
+            requires = tuple(r.strip() for r in req_raw.split(",") if r.strip())
+            try:
+                sc = self._parse_scope_param(scope_raw)
+                raw_img, ctype = blockly_vision.load_template_image_bytes(
+                    self._owner.app_dir, rel_path, scope=sc, requires=requires
+                )
+            except FileNotFoundError as exc:
+                self._send_json(404, {"error": str(exc), "code": "not_found"})
+                return
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "code": "invalid_path"})
+                return
+            self._send_bytes(200, raw_img, ctype, no_store=True)
+            return
         if not self._check_token(query, allow_query=False):
             return
         if path == "/api/health":

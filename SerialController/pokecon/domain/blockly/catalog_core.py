@@ -139,7 +139,6 @@ CORE_CATEGORIES: tuple[CategoryDef, ...] = (
                 "くりかえす",
                 (
                     "controls_repeat_ext",
-                    "controls_repeat",
                     "controls_whileUntil",
                     "controls_for",
                 ),

@@ -140,6 +140,24 @@
         </details>
       </div>
 
+      <div id="template-popover" class="template-popover" hidden role="dialog" aria-label="画像を選択">
+        <div class="tp-head">
+          <input id="tp-search" class="tp-search" type="search" placeholder="画像名で絞り込み..." autocomplete="off">
+          <button id="tp-close" class="btn btn-icon" type="button" aria-label="閉じる">✕</button>
+        </div>
+        <div id="tp-hint" class="tp-hint" hidden>プレビューのみ（ブロックを置いてから選択できます）</div>
+        <div class="tp-body">
+          <div id="tp-grid" class="tp-grid" aria-label="テンプレート一覧"></div>
+          <div class="tp-preview">
+            <div class="tp-preview-stage">
+              <img id="tp-preview-img" class="tp-preview-img" alt="" hidden>
+              <span id="tp-preview-empty" class="tp-preview-empty">画像未選択</span>
+            </div>
+            <div id="tp-preview-path" class="tp-preview-path">（画像未選択）</div>
+          </div>
+        </div>
+      </div>
+
       <div id="ai-toast" class="ai-toast" hidden role="alert">
         <span id="ai-toast-text"></span>
         <button id="ai-toast-undo" class="btn btn-sm" type="button">元に戻す</button>
@@ -154,6 +172,15 @@
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="problems" type="button"><img class="px-ico-sm" src="./icons/warning.png" alt="">問題 <span id="problems-count" class="tab-count" hidden>0</span></button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="ai" type="button"><img class="px-ico-sm" src="./icons/aisparkle.png" alt="">AI履歴 <span id="ai-count" class="tab-count count-ai" hidden>0</span></button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="code" type="button"><img class="px-ico-sm" src="./icons/codebrackets.png" alt="">コード</button>
+      </div>
+
+      <div id="vision-test-card" class="vision-test-card" hidden role="status" aria-live="polite">
+        <div class="vt-head">
+          <span id="vt-badge" class="status-chip chip-ok">判定</span>
+          <span id="vt-title" class="vt-title">今の画面で判定テスト</span>
+          <button id="vt-close" class="btn btn-icon vt-close" type="button" aria-label="閉じる">✕</button>
+        </div>
+        <div id="vt-body" class="vt-body"></div>
       </div>
 
       <div id="tab-debug" class="tab-panel is-active" role="tabpanel">

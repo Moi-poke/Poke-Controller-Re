@@ -436,3 +436,50 @@ def test_server_phase35_security_headers_rename_focus_and_sse_cap(
         assert (app_dir / "Commands" / "PythonCommands" / "AfterRename.py").is_file()
     finally:
         srv.stop()
+
+
+def test_template_image_endpoint_serves_png_and_rejects_bad_paths(
+    tmp_path: Path,
+) -> None:
+    """Given Template/blockly 配下の PNG、When /api/assets/template-image を呼ぶと、Then 画像取得・404・トラバーサル拒否が機能する。"""
+    app_dir = tmp_path / "app"
+    _copy_static_assets(app_dir)
+    tpl_dir = app_dir / "Template" / "blockly"
+    tpl_dir.mkdir(parents=True, exist_ok=True)
+    # 1x1 PNG バイト列
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+        b"\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    (tpl_dir / "sample.png").write_bytes(png_bytes)
+
+    srv = BlocklyServer(app_dir, preferred_port=0)
+    url = srv.start()
+    try:
+        st, hdrs, body = _http_req(
+            f"{url}api/assets/template-image?token={srv.token}&path=blockly/sample.png"
+        )
+        assert st == 200
+        assert hdrs.get("content-type") == "image/png"
+        assert body == png_bytes
+
+        # 未存在は 404
+        st_nf, _, _ = _http_req(
+            f"{url}api/assets/template-image?token={srv.token}&path=blockly/missing.png"
+        )
+        assert st_nf == 404
+
+        # トラバーサル拒否は 400
+        st_bad, _, _ = _http_req(
+            f"{url}api/assets/template-image?token={srv.token}&path=../../etc/passwd"
+        )
+        assert st_bad in (400, 403)
+
+        # トークンなしは 403/401
+        st_no_tok, _, _ = _http_req(
+            f"{url}api/assets/template-image?path=blockly/sample.png"
+        )
+        assert st_no_tok in (401, 403)
+    finally:
+        srv.stop()

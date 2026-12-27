@@ -25,6 +25,7 @@ import {
   createVisionModal,
 } from "./modals.mjs";
 import { bindStickPopover } from "./stick_pad.mjs";
+import { bindTemplatePickerPopover } from "./template_picker.mjs";
 
 const Blockly = globalThis.Blockly;
 const THEME_KEY = "pokecon_blockly_theme";
@@ -229,6 +230,157 @@ async function boot() {
   const breakpoints = new Set();
 
   const stickPopover = bindStickPopover(wsPane);
+  const templatePopover = bindTemplatePickerPopover(wsPane, {
+    getTemplates: () => assets.templates || [],
+    getScopeContext: () => ({
+      scope: scopeParam(currentDoc.meta.scope),
+      requires: currentDoc.meta.requires || [],
+    }),
+    getToken,
+  });
+
+  const vtCardEl = document.getElementById("vision-test-card");
+  const vtBadgeEl = document.getElementById("vt-badge");
+  const vtTitleEl = document.getElementById("vt-title");
+  const vtBodyEl = document.getElementById("vt-body");
+  document.getElementById("vt-close")?.addEventListener("click", () => {
+    if (vtCardEl) vtCardEl.hidden = true;
+  });
+
+  function showVisionTestResult({ status, badge, title, body }) {
+    if (!vtCardEl || !vtBadgeEl || !vtTitleEl || !vtBodyEl) return;
+    vtCardEl.classList.remove("is-ok", "is-ng", "is-err");
+    vtBadgeEl.classList.remove("chip-ok", "chip-warn", "chip-err");
+    if (status === "ok") {
+      vtCardEl.classList.add("is-ok");
+      vtBadgeEl.classList.add("chip-ok");
+    } else if (status === "ng") {
+      vtCardEl.classList.add("is-ng");
+      vtBadgeEl.classList.add("chip-warn");
+    } else {
+      vtCardEl.classList.add("is-err");
+      vtBadgeEl.classList.add("chip-err");
+    }
+    vtBadgeEl.textContent = badge;
+    vtTitleEl.textContent = title;
+    vtBodyEl.textContent = body;
+    vtCardEl.hidden = false;
+  }
+
+  async function testVisionBlockOnCurrentScreen(block) {
+    const spec = getBlockSpec(block.type);
+    const title = spec?.label || block.type;
+    const sc = scopeParam(currentDoc.meta.scope);
+    const reqs = Array.isArray(currentDoc.meta.requires) ? currentDoc.meta.requires : [];
+    const crop = String(block.getFieldValue("CROP") || "").trim() || null;
+
+    showVisionTestResult({
+      status: "ng",
+      badge: "確認中",
+      title,
+      body: "今の画面を取得して判定しています…",
+    });
+
+    try {
+      if (block.type === "pokecon_vision_color") {
+        const res = await apiPost("/api/vision/hsv/test", {
+          lower: [
+            Number(block.getFieldValue("H1") ?? 0),
+            Number(block.getFieldValue("S1") ?? 0),
+            Number(block.getFieldValue("V1") ?? 0),
+          ],
+          upper: [
+            Number(block.getFieldValue("H2") ?? 179),
+            Number(block.getFieldValue("S2") ?? 255),
+            Number(block.getFieldValue("V2") ?? 255),
+          ],
+          threshold: Number(block.getFieldValue("RATIO") ?? 0.6),
+          crop,
+          mode: "mask",
+        });
+        const ok = Boolean(res.matched);
+        const pct = ((Number(res.ratio) || 0) * 100).toFixed(1);
+        const thPct = ((Number(res.threshold) || 0) * 100).toFixed(1);
+        const msg = `一致割合 ${pct}%（しきい値 ${thPct}%）`;
+        showVisionTestResult({
+          status: ok ? "ok" : "ng",
+          badge: ok ? "一致" : "不一致",
+          title,
+          body: msg,
+        });
+        inspector.appendLog(`[判定テスト] ${title}: ${msg}`, ok ? "ok" : "warn");
+        return;
+      }
+
+      if (block.type === "pokecon_screen_ocr") {
+        const region = String(block.getFieldValue("REGION") || "").trim() || null;
+        const expect = String(block.getFieldValue("EXPECT") || "");
+        const res = await apiPost("/api/vision/ocr/test", {
+          scope: sc,
+          requires: reqs,
+          region,
+          crop,
+          expect,
+        });
+        if (!res.available) {
+          const msg = res.error || "この環境では OCR を利用できません。";
+          showVisionTestResult({ status: "err", badge: "不可", title, body: msg });
+          inspector.appendLog(`[判定テスト] ${title}: ${msg}`, "warn");
+          return;
+        }
+        const ok = Boolean(res.matched);
+        const readTxt = String(res.text || "").trim() || "（読み取り文字なし）";
+        const msg = expect ? `読取: ${readTxt} / 含む「${expect}」` : `読取: ${readTxt}`;
+        showVisionTestResult({
+          status: ok ? "ok" : "ng",
+          badge: ok ? "一致" : "不一致",
+          title,
+          body: msg,
+        });
+        inspector.appendLog(`[判定テスト] ${title}: ${msg}`, ok ? "ok" : "warn");
+        return;
+      }
+
+      const tpl = String(block.getFieldValue("TEMPLATE") || "").trim();
+      if (!tpl) {
+        const msg = "先にテンプレート画像を選択してください。";
+        showVisionTestResult({ status: "err", badge: "未設定", title, body: msg });
+        return;
+      }
+      const res = await apiPost("/api/vision/template/test", {
+        scope: sc,
+        requires: reqs,
+        template: tpl,
+        threshold: Number(block.getFieldValue("THRESHOLD") ?? 0.7),
+        useGray: Boolean(
+          block.getFieldValue("USE_GRAY") === true ||
+            block.getFieldValue("USE_GRAY") === "TRUE"
+        ),
+        crop,
+      });
+      if (res.status !== "ok") {
+        const msg = res.message || "テンプレート判定に失敗しました。";
+        showVisionTestResult({ status: "err", badge: "エラー", title, body: msg });
+        inspector.appendLog(`[判定テスト] ${title}: ${msg}`, "warn");
+        return;
+      }
+      const ok = Boolean(res.matched);
+      const pct = ((Number(res.score) || 0) * 100).toFixed(1);
+      const thPct = ((Number(res.threshold) || 0) * 100).toFixed(1);
+      const msg = `一致度 ${pct}%（目標 ${thPct}% / ${res.count ?? 0} 件）`;
+      showVisionTestResult({
+        status: ok ? "ok" : "ng",
+        badge: ok ? "一致" : "不一致",
+        title,
+        body: msg,
+      });
+      inspector.appendLog(`[判定テスト] ${title}: ${msg}`, ok ? "ok" : "warn");
+    } catch (err) {
+      const msg = err?.message || "判定テストに失敗しました（カメラ接続を確認）。";
+      showVisionTestResult({ status: "err", badge: "未接続", title, body: msg });
+      inspector.appendLog(`[判定テスト] ${title}: ${msg}`, "warn");
+    }
+  }
 
   function setDirty(dirty) {
     currentDirty = Boolean(dirty);
@@ -364,8 +516,12 @@ async function boot() {
   }
 
   function rebuildToolboxAndInputs() {
-    registerCatalogBlocks(catalog, assets, currentDoc.inputs || [], (field) =>
-      stickPopover.openFor(field)
+    registerCatalogBlocks(
+      catalog,
+      assets,
+      currentDoc.inputs || [],
+      (field) => stickPopover.openFor(field),
+      (field) => templatePopover.openFor(field)
     );
     if (workspace) {
       workspace.updateToolbox(buildToolbox(catalog, currentDoc.inputs || []));
@@ -880,8 +1036,12 @@ async function boot() {
     inspector.appendLog(`初期化に失敗しました: ${err.message}`, "warn");
   }
 
-  registerCatalogBlocks(catalog, assets, currentDoc.inputs || [], (field) =>
-    stickPopover.openFor(field)
+  registerCatalogBlocks(
+    catalog,
+    assets,
+    currentDoc.inputs || [],
+    (field) => stickPopover.openFor(field),
+    (field) => templatePopover.openFor(field)
   );
 
   workspace = Blockly.inject(host, {
@@ -982,6 +1142,23 @@ async function boot() {
         scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
         id: "pokecon_open_vision_for_block",
         weight: 212,
+      });
+    }
+    if (!Blockly.ContextMenuRegistry.registry.getItem("pokecon_test_vision_block")) {
+      Blockly.ContextMenuRegistry.registry.register({
+        displayText: () => "🔍 今の画面で判定テスト",
+        preconditionFn: (scope) =>
+          scope.block &&
+          !scope.block.isInFlyout &&
+          VISION_BLOCK_TYPES.has(scope.block.type)
+            ? "enabled"
+            : "hidden",
+        callback: (scope) => {
+          if (scope.block) testVisionBlockOnCurrentScreen(scope.block);
+        },
+        scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
+        id: "pokecon_test_vision_block",
+        weight: 211,
       });
     }
     if (!Blockly.ContextMenuRegistry.registry.getItem("pokecon_input_track_edit")) {

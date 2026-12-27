@@ -287,6 +287,36 @@ def _imread_unicode(path: Path, flags: int) -> np.ndarray:
     return img
 
 
+_TEMPLATE_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".bmp": "image/bmp",
+    ".webp": "image/webp",
+}
+
+
+def load_template_image_bytes(
+    app_dir: str | Path,
+    rel_name: str,
+    *,
+    scope: ScopeSpec | str | None = None,
+    requires: Sequence[str] = (),
+) -> tuple[bytes, str]:
+    """テンプレート画像の生バイト列と Content-Type を安全に返す（symlink/トラバーサル拒否）。"""
+    norm_scope = _normalize_scope(scope)
+    tpl_path = _resolve_template_path(Path(app_dir), rel_name, norm_scope, requires)
+    if tpl_path is None:
+        raise FileNotFoundError(f"テンプレート画像が見つかりません: {rel_name}")
+    ctype = _TEMPLATE_CONTENT_TYPES.get(tpl_path.suffix.lower())
+    if ctype is None:
+        raise ValueError(f"未対応の画像拡張子です: {tpl_path.suffix}")
+    size = tpl_path.stat().st_size
+    if size > MAX_IMAGE_BYTES:
+        raise ValueError("画像サイズが大きすぎます（10MB まで）")
+    return tpl_path.read_bytes(), ctype
+
+
 def test_template(
     app_dir: str | Path,
     frame: bytes | str | np.ndarray,
