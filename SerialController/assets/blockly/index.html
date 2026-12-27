@@ -262,16 +262,20 @@
         <div class="canvas-stage">
           <div class="canvas-wrap">
             <canvas id="vision-canvas" width="960" height="540" aria-label="ゲーム画面プレビュー"></canvas>
-            <button id="btn-freeze" class="freeze-btn" type="button">
-              <span>🔴 LIVE · 画面を止めて選択</span>
-            </button>
           </div>
-          <div class="canvas-coord">選択範囲: <span id="crop-readout">未選択（ドラッグして範囲指定）</span></div>
+          <div class="canvas-bar">
+            <button id="btn-freeze" class="freeze-btn" type="button">
+              <span>🔴 LIVE · 止めて選ぶ</span>
+            </button>
+            <button id="btn-vis-clear-sel" class="btn btn-sm" type="button">範囲をクリア</button>
+            <div class="canvas-coord">範囲: <span id="crop-readout">未選択（ドラッグで指定）</span></div>
+          </div>
         </div>
         <div class="vision-side">
           <div id="vpanel-template" class="vpanel" hidden>
-            <label class="field-row">テンプレート名 <input id="vis-tpl-name" type="text" placeholder="例: battle_anchor"></label>
-            <label class="field-row">似ていれば OK の基準 <span id="vis-tpl-th-val" class="metric-inline">80%</span>
+            <p class="vpanel-lead">選んだ範囲を画像として保存し、画面に映っているか探します。</p>
+            <label class="field-row">切り抜く画像の名前 <input id="vis-tpl-name" type="text" placeholder="例: battle_start"></label>
+            <label class="field-row">一致のきびしさ <span id="vis-tpl-th-val" class="metric-inline">80%</span>
               <input id="vis-tpl-th" type="range" min="0.5" max="0.99" step="0.01" value="0.80">
             </label>
             <div class="vision-metric-card">
@@ -280,17 +284,31 @@
                 <span id="vis-tpl-score" class="metric-value">—</span>
               </div>
               <div class="score-meter"><div id="vis-tpl-meter-bar" class="score-meter-bar" style="width:0%"></div></div>
-              <div id="vis-tpl-detail" class="metric-sub">範囲を選ぶかテンプレート名を入力してテストできます</div>
+              <div id="vis-tpl-detail" class="metric-sub">範囲を選ぶか画像名を入力してテストできます</div>
             </div>
             <details class="adv-details">
               <summary>詳細調整</summary>
               <label class="check-row"><input id="vis-tpl-gray" type="checkbox"> 白黒で比較する</label>
             </details>
-            <button id="btn-vis-test-tpl" class="btn btn-sm" type="button">照合をテスト</button>
+            <button id="btn-vis-test-tpl" class="btn btn-sm btn-test-action" type="button">照合をテスト</button>
           </div>
 
           <div id="vpanel-hsv" class="vpanel" hidden>
-            <label class="field-row">範囲内の割合しきい値 <input id="vis-hsv-ratio" type="number" min="0.01" max="1" step="0.05" value="0.6"></label>
+            <p class="vpanel-lead">選んだ範囲に、指定した色がどれくらいあるか調べます。</p>
+            <div class="hsv-picker-card">
+              <div class="hsv-picker-top">
+                <input id="vis-hsv-color" class="hsv-color-input" type="color" value="#f5c542" aria-label="探す色">
+                <span id="vis-hsv-hex" class="hsv-hex">#F5C542</span>
+                <button id="btn-vis-eyedropper" class="btn btn-sm hsv-pick-btn" type="button" title="画面をクリックして色を拾う">🎯 画面から拾う</button>
+                <button id="btn-vis-sample-crop" class="btn btn-sm hsv-pick-btn" type="button" title="選択範囲の代表色を自動で取得">範囲の代表色</button>
+              </div>
+              <label class="field-row">色の許容幅 <span id="vis-hsv-tol-val" class="metric-inline">標準</span>
+                <input id="vis-hsv-tol" type="range" min="1" max="5" step="1" value="3">
+              </label>
+            </div>
+            <label class="field-row">必要な色の割合 <span id="vis-hsv-ratio-val" class="metric-inline">60%</span>
+              <input id="vis-hsv-ratio" type="range" min="0.05" max="1" step="0.05" value="0.60">
+            </label>
             <div class="vision-metric-card">
               <div class="metric-row">
                 <span class="metric-label">色の一致割合</span>
@@ -304,36 +322,38 @@
               <img id="vis-hsv-preview" class="hsv-preview-img" alt="色フィルタプレビュー" hidden>
             </div>
             <details class="adv-details">
-              <summary>詳細調整</summary>
-              <label class="field-row">色相 (H) 下限–上限 <input id="vis-hsv-h" type="text" value="18-34"></label>
-              <label class="field-row">彩度 (S) 下限–上限 <input id="vis-hsv-s" type="text" value="120-255"></label>
-              <label class="field-row">明るさ (V) 下限–上限 <input id="vis-hsv-v" type="text" value="180-255"></label>
+              <summary>詳細（HSV 数値）</summary>
+              <label class="field-row">色相 (H: 0–179) <input id="vis-hsv-h" type="text" value="18-34"></label>
+              <label class="field-row">彩度 (S: 0–255) <input id="vis-hsv-s" type="text" value="120-255"></label>
+              <label class="field-row">明るさ (V: 0–255) <input id="vis-hsv-v" type="text" value="180-255"></label>
             </details>
-            <button id="btn-vis-test-hsv" class="btn btn-sm" type="button">色をテスト</button>
+            <button id="btn-vis-test-hsv" class="btn btn-sm btn-test-action" type="button">色をテスト</button>
           </div>
 
           <div id="vpanel-ocr" class="vpanel">
-            <label class="field-row">期待する文字（任意） <input id="vis-ocr-expect" type="text" placeholder="例: うまれそうだ"></label>
+            <p class="vpanel-lead">選んだ範囲の文字を読み取り、指定した文字があるか調べます。</p>
+            <label class="field-row">探す文字（空なら読み取りのみ） <input id="vis-ocr-expect" type="text" placeholder="例: うまれそうだ"></label>
             <div class="ocr-result-card">
               <div class="metric-row">
                 <span class="metric-label">読み取り結果</span>
-                <span id="vis-ocr-badge" class="status-chip chip-ok" hidden>—</span>
+                <span id="vis-ocr-badge" class="status-chip chip-info" hidden>—</span>
               </div>
               <div id="vis-ocr-crop-note" class="ocr-text">ドラッグで範囲を指定してください</div>
             </div>
             <details class="adv-details">
               <summary>詳細調整</summary>
               <label class="check-row"><input id="vis-ocr-binarize" type="checkbox"> 二値化して読む</label>
+              <label class="check-row"><input id="vis-ocr-invert" type="checkbox"> 白黒反転（暗い背景の白文字向け）</label>
             </details>
-            <button id="btn-vis-test-ocr" class="btn btn-sm" type="button">文字をテスト</button>
+            <button id="btn-vis-test-ocr" class="btn btn-sm btn-test-action" type="button">文字をテスト</button>
           </div>
 
           <label class="check-row">
             <input id="vis-save-region" type="checkbox">
-            <span>名前を付けて再利用する（regions.yaml へ保存）</span>
+            <span>この範囲に名前を付けて使い回す</span>
           </label>
           <label id="vis-region-name-row" class="field-row" hidden>
-            領域名 <input id="vis-region-name" type="text" placeholder="例: dialog_box">
+            範囲の名前 <input id="vis-region-name" type="text" placeholder="例: serif_box">
           </label>
 
           <div class="vision-actions">

@@ -443,6 +443,15 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   const tplMeterBar = document.getElementById("vis-tpl-meter-bar");
   const tplDetailEl = document.getElementById("vis-tpl-detail");
   const hsvRatioInput = document.getElementById("vis-hsv-ratio");
+  const hsvRatioVal = document.getElementById("vis-hsv-ratio-val");
+  const hsvColorInput = document.getElementById("vis-hsv-color");
+  const hsvHexEl = document.getElementById("vis-hsv-hex");
+  const hsvTolInput = document.getElementById("vis-hsv-tol");
+  const hsvTolVal = document.getElementById("vis-hsv-tol-val");
+  const eyedropBtn = document.getElementById("btn-vis-eyedropper");
+  const sampleCropBtn = document.getElementById("btn-vis-sample-crop");
+  const clearSelBtn = document.getElementById("btn-vis-clear-sel");
+  const ocrInvert = document.getElementById("vis-ocr-invert");
   const hsvHInput = document.getElementById("vis-hsv-h");
   const hsvSInput = document.getElementById("vis-hsv-s");
   const hsvVInput = document.getElementById("vis-hsv-v");
@@ -469,10 +478,162 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   let frozenBase64 = "";
   let detectRect = null; // [x1, y1, x2, y2] on 1280x720
   let detectLabel = "";
+  let dragMode = null; // null | "new" | "move" | "nw"|"n"|"ne"|"e"|"se"|"s"|"sw"|"w"
   let dragStart = null;
+  let dragOrigCrop = null;
+  let eyedropperActive = false;
   let targetBlock = null;
   let liveTimer = null;
   let testTimer = null;
+
+  const TOL_PRESETS = {
+    1: { label: "厳密", h: 6, s: 35, v: 35 },
+    2: { label: "やや狭め", h: 10, s: 55, v: 55 },
+    3: { label: "標準", h: 14, s: 75, v: 75 },
+    4: { label: "やや広め", h: 20, s: 100, v: 100 },
+    5: { label: "広め", h: 28, s: 130, v: 130 },
+  };
+
+  function hexToRgb(hex) {
+    const clean = String(hex || "#f5c542").replace("#", "").trim();
+    const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+    const n = Number.parseInt(full, 16);
+    if (!Number.isFinite(n)) return [245, 197, 66];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function rgbToHex(r, g, b) {
+    const toH = (u) => Math.max(0, Math.min(255, Math.round(u))).toString(16).padStart(2, "0");
+    return `#${toH(r)}${toH(g)}${toH(b)}`;
+  }
+
+  function rgbToOpenCvHsv(r, g, b) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const d = max - min;
+    let hDeg = 0;
+    if (d !== 0) {
+      if (max === rn) hDeg = 60 * (((gn - bn) / d) % 6);
+      else if (max === gn) hDeg = 60 * ((bn - rn) / d + 2);
+      else hDeg = 60 * ((rn - gn) / d + 4);
+    }
+    if (hDeg < 0) hDeg += 360;
+    const s = max === 0 ? 0 : d / max;
+    return [Math.round(hDeg / 2) % 180, Math.round(s * 255), Math.round(max * 255)];
+  }
+
+  function openCvHsvToHex(h, s, v) {
+    const hDeg = (((Number(h) || 0) * 2) % 360 + 360) % 360;
+    const sn = Math.max(0, Math.min(255, Number(s) || 0)) / 255;
+    const vn = Math.max(0, Math.min(255, Number(v) || 0)) / 255;
+    const c = vn * sn;
+    const x = c * (1 - Math.abs(((hDeg / 60) % 2) - 1));
+    const m = vn - c;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (hDeg < 60) [r, g, b] = [c, x, 0];
+    else if (hDeg < 120) [r, g, b] = [x, c, 0];
+    else if (hDeg < 180) [r, g, b] = [0, c, x];
+    else if (hDeg < 240) [r, g, b] = [0, x, c];
+    else if (hDeg < 300) [r, g, b] = [x, 0, c];
+    else [r, g, b] = [c, 0, x];
+    return rgbToHex((r + m) * 255, (g + m) * 255, (b + m) * 255);
+  }
+
+  function syncColorInputDisplay(hex) {
+    const norm = String(hex || "#f5c542").toUpperCase();
+    if (hsvColorInput) hsvColorInput.value = norm.toLowerCase();
+    if (hsvHexEl) hsvHexEl.textContent = norm;
+  }
+
+  function applyColorAndToleranceToHsv(triggerTest = true) {
+    const [r, g, b] = hexToRgb(hsvColorInput?.value || "#f5c542");
+    const [h, s, v] = rgbToOpenCvHsv(r, g, b);
+    const tolLv = Math.max(1, Math.min(5, Number.parseInt(hsvTolInput?.value || "3", 10) || 3));
+    const tol = TOL_PRESETS[tolLv] || TOL_PRESETS[3];
+    if (hsvTolVal) hsvTolVal.textContent = tol.label;
+    const hLo = ((h - tol.h) % 180 + 180) % 180;
+    const hHi = ((h + tol.h) % 180 + 180) % 180;
+    const sLo = Math.max(0, s - tol.s);
+    const sHi = Math.min(255, s + tol.s);
+    const vLo = Math.max(0, v - tol.v);
+    const vHi = Math.min(255, v + tol.v);
+    hsvHInput.value = `${hLo}-${hHi}`;
+    hsvSInput.value = `${sLo}-${sHi}`;
+    hsvVInput.value = `${vLo}-${vHi}`;
+    if (hsvHexEl) hsvHexEl.textContent = String(hsvColorInput?.value || "#f5c542").toUpperCase();
+    if (triggerTest) scheduleAutoTest();
+  }
+
+  function setEyedropper(on) {
+    eyedropperActive = Boolean(on);
+    eyedropBtn?.classList.toggle("is-active", eyedropperActive);
+    canvas.style.cursor = eyedropperActive ? "crosshair" : "crosshair";
+  }
+
+  function sampleImagePixels(fn) {
+    if (!bgImage) return null;
+    const off = document.createElement("canvas");
+    off.width = 1280;
+    off.height = 720;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    if (!octx) return null;
+    octx.drawImage(bgImage, 0, 0, 1280, 720);
+    return fn(octx);
+  }
+
+  function updateCropReadout() {
+    if (!crop) {
+      cropReadout.textContent = "未選択（ドラッグで指定）";
+      return;
+    }
+    const [x1, y1, x2, y2] = crop;
+    const text = `x1=${x1}, y1=${y1}, x2=${x2}, y2=${y2} (${x2 - x1}×${y2 - y1})`;
+    cropReadout.textContent = text;
+  }
+
+  function getHandlePoints(c) {
+    const [x1, y1, x2, y2] = c;
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    return [
+      ["nw", x1, y1],
+      ["n", mx, y1],
+      ["ne", x2, y1],
+      ["e", x2, my],
+      ["se", x2, y2],
+      ["s", mx, y2],
+      ["sw", x1, y2],
+      ["w", x1, my],
+    ];
+  }
+
+  function hitTestCrop(x, y) {
+    if (!crop) return "new";
+    const tol = 14;
+    for (const [name, hx, hy] of getHandlePoints(crop)) {
+      if (Math.abs(x - hx) <= tol && Math.abs(y - hy) <= tol) {
+        return name;
+      }
+    }
+    const [x1, y1, x2, y2] = crop;
+    if (x >= x1 && x <= x2 && y >= y1 && y <= y2) return "move";
+    return "new";
+  }
+
+  function cursorForMode(m) {
+    if (eyedropperActive) return "crosshair";
+    if (m === "nw" || m === "se") return "nwse-resize";
+    if (m === "ne" || m === "sw") return "nesw-resize";
+    if (m === "n" || m === "s") return "ns-resize";
+    if (m === "e" || m === "w") return "ew-resize";
+    if (m === "move") return "move";
+    return "crosshair";
+  }
 
   function setTab(nextTab) {
     activeTab = nextTab;
@@ -528,11 +689,34 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
     const sy = canvas.height / 720;
     if (crop) {
       const [x1, y1, x2, y2] = crop;
+      const rx = x1 * sx;
+      const ry = y1 * sy;
+      const rw = (x2 - x1) * sx;
+      const rh = (y2 - y1) * sy;
+      // 選択外を軽く暗転し、黒外枠＋水色内枠＋8ハンドルで視認性と操作感を両立
+      ctx.fillStyle = "rgba(15, 23, 42, 0.45)";
+      ctx.fillRect(0, 0, canvas.width, ry);
+      ctx.fillRect(0, ry + rh, canvas.width, canvas.height - (ry + rh));
+      ctx.fillRect(0, ry, rx, rh);
+      ctx.fillRect(rx + rw, ry, canvas.width - (rx + rw), rh);
+
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(rx, ry, rw, rh);
       ctx.strokeStyle = "#38BDF8";
-      ctx.lineWidth = 2.5;
-      ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
-      ctx.fillRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
-      ctx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rx, ry, rw, rh);
+
+      const hs = 8;
+      for (const [, hx, hy] of getHandlePoints(crop)) {
+        const px = hx * sx;
+        const py = hy * sy;
+        ctx.fillStyle = "#FFFFFF";
+        ctx.strokeStyle = "#0F172A";
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(px - hs / 2, py - hs / 2, hs, hs);
+        ctx.strokeRect(px - hs / 2, py - hs / 2, hs, hs);
+      }
     }
     if (detectRect) {
       const [dx1, dy1, dx2, dy2] = detectRect;
@@ -638,19 +822,26 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
           hsvPreviewImg.hidden = false;
         }
       } else if (activeTab === "ocr") {
+        const expectVal = document.getElementById("vis-ocr-expect").value.trim();
         const res = await apiPost("/api/vision/ocr/test", {
           frameBase64: frozenBase64,
           crop: crop || null,
-          expect: document.getElementById("vis-ocr-expect").value.trim(),
+          expect: expectVal,
           scope: scCtx.scope,
           requires: scCtx.requires || [],
           binarize: Boolean(ocrBinarize?.checked),
+          invert: Boolean(ocrInvert?.checked),
         });
         ocrBadge.hidden = false;
         if (!res.available) {
           ocrBadge.textContent = "OCR 未導入";
           ocrBadge.className = "status-chip chip-warn";
           ocrCropNote.textContent = res.error || "OCR エンジンが利用できません";
+        } else if (!expectVal) {
+          const hasText = Boolean(String(res.text || "").trim());
+          ocrBadge.textContent = hasText ? "読取OK" : "文字なし";
+          ocrBadge.className = `status-chip ${hasText ? "chip-info" : "chip-warn"}`;
+          ocrCropNote.textContent = res.text || "（文字が検出されませんでした）";
         } else {
           ocrBadge.textContent = res.matched ? "一致" : "不一致";
           ocrBadge.className = `status-chip ${res.matched ? "chip-ok" : "chip-err"}`;
@@ -697,18 +888,69 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
     scheduleAutoTest();
   });
   tplGrayInput.addEventListener("change", scheduleAutoTest);
-  for (const inp of [hsvRatioInput, hsvHInput, hsvSInput, hsvVInput]) {
+  for (const inp of [hsvHInput, hsvSInput, hsvVInput]) {
     inp.addEventListener("change", scheduleAutoTest);
   }
+  hsvRatioInput?.addEventListener("input", () => {
+    if (hsvRatioVal) {
+      hsvRatioVal.textContent = `${Math.round(Number(hsvRatioInput.value || 0.6) * 100)}%`;
+    }
+    scheduleAutoTest();
+  });
+  hsvColorInput?.addEventListener("input", () => applyColorAndToleranceToHsv(true));
+  hsvTolInput?.addEventListener("input", () => applyColorAndToleranceToHsv(true));
+  eyedropBtn?.addEventListener("click", () => setEyedropper(!eyedropperActive));
+  sampleCropBtn?.addEventListener("click", () => {
+    const picked = sampleImagePixels((octx) => {
+      const [x1, y1, x2, y2] = crop || [540, 290, 740, 430];
+      const w = Math.max(1, Math.min(1280 - x1, x2 - x1));
+      const h = Math.max(1, Math.min(720 - y1, y2 - y1));
+      const data = octx.getImageData(x1, y1, w, h).data;
+      const step = Math.max(1, Math.floor((w * h) / 400));
+      const saturated = [];
+      const fallback = [];
+      for (let i = 0; i < data.length; i += 4 * step) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        fallback.push([r, g, b]);
+        if (mx - mn >= 30 && mx >= 40) saturated.push([r, g, b]);
+      }
+      const pool = saturated.length >= 5 ? saturated : fallback;
+      if (!pool.length) return null;
+      const med = (idx) => {
+        const arr = pool.map((p) => p[idx]).sort((a, b) => a - b);
+        return arr[arr.length >> 1];
+      };
+      return [med(0), med(1), med(2)];
+    });
+    if (!picked) {
+      hsvScoreEl.textContent = "—";
+      return;
+    }
+    syncColorInputDisplay(rgbToHex(picked[0], picked[1], picked[2]));
+    applyColorAndToleranceToHsv(true);
+  });
+  clearSelBtn?.addEventListener("click", () => {
+    crop = null;
+    detectRect = null;
+    detectLabel = "";
+    updateCropReadout();
+    draw();
+    scheduleAutoTest();
+  });
   for (const r of modal.querySelectorAll('input[name="vis-hsv-mode"]')) {
     r.addEventListener("change", scheduleAutoTest);
   }
   ocrBinarize?.addEventListener("change", scheduleAutoTest);
+  ocrInvert?.addEventListener("change", scheduleAutoTest);
 
   freezeBtn.addEventListener("click", () => {
     frozen = !frozen;
     freezeBtn.classList.toggle("is-frozen", frozen);
-    freezeBtn.textContent = frozen ? "⏸ 画面停止中 · LIVEへ戻す" : "🔴 LIVE · 画面を止めて選択";
+    freezeBtn.textContent = frozen ? "⏸ 停止中 · LIVEへ戻す" : "🔴 LIVE · 止めて選ぶ";
     if (!frozen) refreshFrame();
   });
 
@@ -720,27 +962,84 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
   }
 
   canvas.addEventListener("pointerdown", (ev) => {
-    dragStart = canvasPoint(ev);
+    const pt = canvasPoint(ev);
+    if (eyedropperActive) {
+      const rgb = sampleImagePixels((octx) => {
+        const d = octx.getImageData(
+          Math.max(0, Math.min(1279, pt[0])),
+          Math.max(0, Math.min(719, pt[1])),
+          1,
+          1
+        ).data;
+        return [d[0], d[1], d[2]];
+      });
+      setEyedropper(false);
+      if (rgb) {
+        syncColorInputDisplay(rgbToHex(rgb[0], rgb[1], rgb[2]));
+        applyColorAndToleranceToHsv(true);
+      }
+      return;
+    }
+    dragStart = pt;
+    dragOrigCrop = crop ? [...crop] : null;
+    dragMode = hitTestCrop(pt[0], pt[1]);
+    if (dragMode === "new") {
+      crop = [pt[0], pt[1], pt[0], pt[1]];
+    }
     canvas.setPointerCapture(ev.pointerId);
   });
   canvas.addEventListener("pointermove", (ev) => {
-    if (!dragStart) return;
     const [x, y] = canvasPoint(ev);
-    crop = [
-      Math.min(dragStart[0], x),
-      Math.min(dragStart[1], y),
-      Math.max(dragStart[0], x),
-      Math.max(dragStart[1], y),
-    ];
-    const [x1, y1, x2, y2] = crop;
-    const text = `x1=${x1}, y1=${y1}, x2=${x2}, y2=${y2} (${x2 - x1}×${y2 - y1})`;
-    cropReadout.textContent = text;
-    if (activeTab === "ocr" && ocrBadge.hidden) ocrCropNote.textContent = text;
+    if (!dragStart || !dragMode) {
+      canvas.style.cursor = cursorForMode(hitTestCrop(x, y));
+      return;
+    }
+    if (dragMode === "new") {
+      crop = [
+        Math.min(dragStart[0], x),
+        Math.min(dragStart[1], y),
+        Math.max(dragStart[0], x),
+        Math.max(dragStart[1], y),
+      ];
+    } else if (dragMode === "move" && dragOrigCrop) {
+      const [ox1, oy1, ox2, oy2] = dragOrigCrop;
+      const w = ox2 - ox1;
+      const h = oy2 - oy1;
+      const dx = x - dragStart[0];
+      const dy = y - dragStart[1];
+      const nx1 = Math.max(0, Math.min(1280 - w, ox1 + dx));
+      const ny1 = Math.max(0, Math.min(720 - h, oy1 + dy));
+      crop = [nx1, ny1, nx1 + w, ny1 + h];
+    } else if (dragOrigCrop) {
+      let [x1, y1, x2, y2] = dragOrigCrop;
+      if (dragMode.includes("w")) x1 = x;
+      if (dragMode.includes("e")) x2 = x;
+      if (dragMode.includes("n")) y1 = y;
+      if (dragMode.includes("s")) y2 = y;
+      const nx1 = Math.min(x1, x2);
+      const ny1 = Math.min(y1, y2);
+      const nx2 = Math.max(x1, x2);
+      const ny2 = Math.max(y1, y2);
+      crop = [nx1, ny1, Math.max(nx1 + 8, Math.min(1280, nx2)), Math.max(ny1 + 8, Math.min(720, ny2))];
+    }
+    updateCropReadout();
+    if (activeTab === "ocr" && ocrBadge.hidden && crop) {
+      ocrCropNote.textContent = cropReadout.textContent;
+    }
     draw();
   });
   canvas.addEventListener("pointerup", () => {
+    const hadDrag = Boolean(dragMode);
     dragStart = null;
-    if (crop) scheduleAutoTest();
+    dragOrigCrop = null;
+    dragMode = null;
+    if (crop && crop[2] - crop[0] < 4 && crop[3] - crop[1] < 4) {
+      crop = null;
+      updateCropReadout();
+      draw();
+      return;
+    }
+    if (hadDrag && crop) scheduleAutoTest();
   });
 
   applyBtn.addEventListener("click", async () => {
@@ -807,6 +1106,7 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
     targetBlock = opts?.targetBlock || null;
     detectRect = null;
     detectLabel = "";
+    setEyedropper(false);
     crop = null;
     if (targetBlock && typeof targetBlock.getFieldValue === "function") {
       const rawCrop = String(targetBlock.getFieldValue("CROP") || "").trim();
@@ -816,9 +1116,33 @@ export function createVisionModal({ getToken, getScopeContext, onApply }) {
       if (parts.length === 4 && parts.every((n) => Number.isFinite(n))) {
         crop = parts;
       }
+      if (targetBlock.type === "pokecon_vision_color") {
+        const h1 = Number(targetBlock.getFieldValue("H1") ?? 18);
+        const h2 = Number(targetBlock.getFieldValue("H2") ?? 34);
+        const s1 = Number(targetBlock.getFieldValue("S1") ?? 120);
+        const s2 = Number(targetBlock.getFieldValue("S2") ?? 255);
+        const v1 = Number(targetBlock.getFieldValue("V1") ?? 180);
+        const v2 = Number(targetBlock.getFieldValue("V2") ?? 255);
+        hsvHInput.value = `${h1}-${h2}`;
+        hsvSInput.value = `${s1}-${s2}`;
+        hsvVInput.value = `${v1}-${v2}`;
+        const hMid = h1 <= h2 ? (h1 + h2) / 2 : ((h1 + h2 + 180) / 2) % 180;
+        syncColorInputDisplay(openCvHsvToHex(hMid, (s1 + s2) / 2, (v1 + v2) / 2));
+        const rat = Number(targetBlock.getFieldValue("RATIO") ?? 0.6);
+        if (hsvRatioInput && Number.isFinite(rat)) {
+          hsvRatioInput.value = String(rat);
+          if (hsvRatioVal) hsvRatioVal.textContent = `${Math.round(rat * 100)}%`;
+        }
+      }
     }
+    if (hsvRatioVal && hsvRatioInput) {
+      hsvRatioVal.textContent = `${Math.round(Number(hsvRatioInput.value || 0.6) * 100)}%`;
+    }
+    if (regionNameRow) regionNameRow.hidden = !saveRegionCb.checked;
     if (clearCropBtn) clearCropBtn.hidden = !targetBlock;
     ocrBadge.hidden = true;
+    ocrCropNote.textContent = "ドラッグで範囲を指定してください";
+    updateCropReadout();
     if (opts?.mode) setTab(opts.mode);
     applyBtn.textContent = targetBlock ? "ブロックへ反映" : "＋ この条件のブロックを追加";
     modal.hidden = false;
