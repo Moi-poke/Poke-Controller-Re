@@ -11,6 +11,7 @@ import {
   registerCatalogBlocks,
   setDynamicSources,
 } from "./blocks.mjs";
+import { createInputTrackModal } from "./input_track_modal.mjs";
 import { createInspector } from "./inspector.mjs";
 import { createLiveSync } from "./live_sync.mjs";
 import {
@@ -1381,15 +1382,6 @@ async function boot() {
   });
 
   // 入力記録（.pinput）トリム / 分割 / ブロック展開モーダル
-  const itModalEl = document.getElementById("input-track-modal");
-  const itSummaryEl = document.getElementById("it-summary");
-  const itStartEl = document.getElementById("it-start-ms");
-  const itEndEl = document.getElementById("it-end-ms");
-  const itSplitEl = document.getElementById("it-split-ms");
-  const itErrorEl = document.getElementById("it-error");
-  let activeInputTrackBlock = null;
-  let activeInputTrackPath = "";
-
   function replaceBlockWithStates(targetBlock, blockStates) {
     if (!targetBlock || !Array.isArray(blockStates) || !blockStates.length) return;
     const prevConn = targetBlock.previousConnection?.targetConnection || null;
@@ -1422,30 +1414,15 @@ async function boot() {
     liveSync.scheduleSync();
   }
 
+  const inputTrackModal = createInputTrackModal({
+    apiPost,
+    showToast,
+    inspector,
+    replaceBlockWithStates,
+  });
+
   async function openInputTrackModal(block) {
-    const relPath = String(block?.getFieldValue?.("PATH") || "").trim();
-    if (!relPath) {
-      showToast("再生ファイルが指定されていません。");
-      return;
-    }
-    activeInputTrackBlock = block;
-    activeInputTrackPath = relPath;
-    if (itErrorEl) {
-      itErrorEl.hidden = true;
-      itErrorEl.textContent = "";
-    }
-    try {
-      const info = await apiPost("/api/input-track/info", { path: relPath });
-      if (itSummaryEl) {
-        itSummaryEl.textContent = `${info.path} / ${info.durationMs} ms / ${info.frameCount} フレーム`;
-      }
-      if (itStartEl) itStartEl.value = "0";
-      if (itEndEl) itEndEl.value = String(info.durationMs);
-      if (itSplitEl) itSplitEl.value = String(Math.max(1, Math.floor(info.durationMs / 2)));
-      if (itModalEl) itModalEl.hidden = false;
-    } catch (err) {
-      showToast(`入力記録の読込失敗: ${err.message}`);
-    }
+    await inputTrackModal.open(block);
   }
 
   async function expandInputPlayBlock(block) {
@@ -1466,59 +1443,6 @@ async function boot() {
       showToast(`展開失敗: ${err.message}`);
     }
   }
-
-  document.getElementById("btn-it-trim")?.addEventListener("click", async () => {
-    if (!activeInputTrackPath) return;
-    const startMs = Number.parseInt(itStartEl?.value || "0", 10);
-    const endMs = Number.parseInt(itEndEl?.value || "0", 10);
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
-      if (itErrorEl) {
-        itErrorEl.textContent = "終了(ms)は開始(ms)以上で指定してください。";
-        itErrorEl.hidden = false;
-      }
-      return;
-    }
-    try {
-      const res = await apiPost("/api/input-track/trim", {
-        path: activeInputTrackPath,
-        startMs,
-        endMs,
-      });
-      if (itModalEl) itModalEl.hidden = true;
-      inspector.appendLog(`トリム完了: ${res.path}（${res.durationMs} ms / ${res.frameCount} フレーム）`, "ok");
-    } catch (err) {
-      if (itErrorEl) {
-        itErrorEl.textContent = err.message;
-        itErrorEl.hidden = false;
-      }
-    }
-  });
-
-  document.getElementById("btn-it-split")?.addEventListener("click", async () => {
-    if (!activeInputTrackPath || !activeInputTrackBlock) return;
-    const splitMs = Number.parseInt(itSplitEl?.value || "0", 10);
-    if (!Number.isFinite(splitMs) || splitMs <= 0) {
-      if (itErrorEl) {
-        itErrorEl.textContent = "分割位置(ms)は 1 以上で指定してください。";
-        itErrorEl.hidden = false;
-      }
-      return;
-    }
-    try {
-      const res = await apiPost("/api/input-track/split", {
-        path: activeInputTrackPath,
-        splitMs,
-      });
-      replaceBlockWithStates(activeInputTrackBlock, res.blocks);
-      if (itModalEl) itModalEl.hidden = true;
-      inspector.appendLog(`分割完了: ${res.part1Path} / ${res.part2Path}`, "ok");
-    } catch (err) {
-      if (itErrorEl) {
-        itErrorEl.textContent = err.message;
-        itErrorEl.hidden = false;
-      }
-    }
-  });
 
   document.getElementById("btn-record")?.addEventListener("click", async () => {
     try {

@@ -414,24 +414,94 @@
 
   <!-- 入力記録トリム / 分割モーダル -->
   <div id="input-track-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="input-track-title">
-    <div class="modal-box modal-sm">
+    <div class="modal-box modal-it">
       <div class="modal-head">
         <h2 id="input-track-title">入力記録のトリム / 分割</h2>
         <button class="btn btn-icon modal-close" data-close="input-track-modal" type="button" aria-label="閉じる">✕</button>
       </div>
-      <div class="modal-body">
-        <div id="it-summary" style="font-size:12px; opacity:0.85; margin-bottom:8px;">-</div>
-        <div style="display:flex; gap:8px; margin-bottom:8px;">
-          <label style="flex:1; display:flex; gap:6px; align-items:center;">開始(ms) <input id="it-start-ms" type="number" min="0" value="0" style="width:100%;"></label>
-          <label style="flex:1; display:flex; gap:6px; align-items:center;">終了(ms) <input id="it-end-ms" type="number" min="0" value="0" style="width:100%;"></label>
-        </div>
-        <label class="field-row">分割位置(ms) <input id="it-split-ms" type="number" min="1" value="0"></label>
-        <div id="it-error" class="form-error" hidden></div>
+      <div class="modal-tabs" role="tablist" aria-label="編集モード">
+        <button class="mtab-btn is-active" data-it-tab="trim" type="button" role="tab" aria-selected="true">トリム（前後を削る）</button>
+        <button class="mtab-btn" data-it-tab="split" type="button" role="tab" aria-selected="false">2つに分割</button>
       </div>
-      <div class="modal-foot">
-        <button class="btn" data-close="input-track-modal" type="button">閉じる</button>
-        <button id="btn-it-split" class="btn" type="button">2つに分割</button>
-        <button id="btn-it-trim" class="btn btn-primary" type="button">トリム適用</button>
+      <div class="it-body">
+        <div class="it-left">
+          <div class="it-toolbar">
+            <div id="it-summary" class="it-summary">-</div>
+            <button id="btn-it-autotrim" class="btn it-mini-btn" type="button" title="先頭と末尾の無操作区間をまとめて除外">前後の空白を削る</button>
+          </div>
+          <div id="it-event-list" class="it-event-list" aria-label="操作イベント一覧"></div>
+        </div>
+        <div class="it-right">
+          <div class="it-pad-card">
+            <svg id="it-pad-svg" class="it-pad-svg" viewBox="0 0 280 160" role="img" aria-label="コントローラ入力プレビュー">
+              <rect class="pad-shell" x="12" y="30" width="256" height="120" rx="30" />
+              <rect class="pad-btn" data-pad-btn="ZL" x="36" y="6" width="42" height="11" rx="4" />
+              <rect class="pad-btn" data-pad-btn="L" x="32" y="20" width="50" height="9" rx="4" />
+              <rect class="pad-btn" data-pad-btn="ZR" x="202" y="6" width="42" height="11" rx="4" />
+              <rect class="pad-btn" data-pad-btn="R" x="198" y="20" width="50" height="9" rx="4" />
+              <circle class="pad-btn" data-pad-btn="MINUS" cx="116" cy="52" r="6" />
+              <circle class="pad-btn" data-pad-btn="PLUS" cx="164" cy="52" r="6" />
+              <rect class="pad-btn" data-pad-btn="CAPTURE" x="114" y="72" width="12" height="12" rx="2" />
+              <circle class="pad-btn" data-pad-btn="HOME" cx="160" cy="78" r="7" />
+              <!-- 左スティック -->
+              <circle class="pad-stick-ring" cx="64" cy="64" r="19" />
+              <circle id="it-stick-l-knob" class="pad-stick-knob" data-pad-btn="LCLICK" cx="64" cy="64" r="8" />
+              <!-- 十字キー（左下やや内側・中心 90, 118） -->
+              <rect class="pad-btn" x="84.5" y="112.5" width="11" height="11" rx="1" />
+              <rect class="pad-btn" data-pad-hat="UP" x="84.5" y="101" width="11" height="11.5" rx="2" />
+              <rect class="pad-btn" data-pad-hat="DOWN" x="84.5" y="123.5" width="11" height="11.5" rx="2" />
+              <rect class="pad-btn" data-pad-hat="LEFT" x="73" y="112.5" width="11.5" height="11" rx="2" />
+              <rect class="pad-btn" data-pad-hat="RIGHT" x="95.5" y="112.5" width="11.5" height="11" rx="2" />
+              <!-- ABXY（右上・中心 216, 68） -->
+              <circle class="pad-btn" data-pad-btn="X" cx="216" cy="52" r="9" />
+              <circle class="pad-btn" data-pad-btn="B" cx="216" cy="84" r="9" />
+              <circle class="pad-btn" data-pad-btn="Y" cx="200" cy="68" r="9" />
+              <circle class="pad-btn" data-pad-btn="A" cx="232" cy="68" r="9" />
+              <text class="pad-lbl" x="216" y="55">X</text>
+              <text class="pad-lbl" x="216" y="87">B</text>
+              <text class="pad-lbl" x="200" y="71">Y</text>
+              <text class="pad-lbl" x="232" y="71">A</text>
+              <!-- 右スティック（右下やや内側） -->
+              <circle class="pad-stick-ring" cx="184" cy="118" r="19" />
+              <circle id="it-stick-r-knob" class="pad-stick-knob" data-pad-btn="RCLICK" cx="184" cy="118" r="8" />
+            </svg>
+            <div id="it-pad-readout" class="it-pad-readout">ニュートラル</div>
+          </div>
+          <div class="it-player">
+            <div id="it-progress-bar" class="it-progress-bar" title="クリックで再生位置を移動">
+              <div id="it-progress-range" class="it-progress-range"></div>
+              <div id="it-progress-fill" class="it-progress-fill"></div>
+            </div>
+            <div class="it-player-row">
+              <button id="btn-it-restart" class="btn it-mini-btn" type="button" title="先頭へ戻る">⏮</button>
+              <button id="btn-it-play" class="btn it-mini-btn" type="button">▶ 再生</button>
+              <select id="it-play-speed" class="it-speed-sel" aria-label="再生速度">
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+              </select>
+              <span id="it-play-time" class="it-play-time">0.00s / 0.00s</span>
+            </div>
+          </div>
+          <details class="it-details">
+            <summary>詳細（ms 直接指定）</summary>
+            <div class="it-details-body">
+              <div id="it-ms-trim-group" class="it-ms-row">
+                <label>開始(ms) <input id="it-start-ms" type="number" min="0" value="0"></label>
+                <label>終了(ms) <input id="it-end-ms" type="number" min="0" value="0"></label>
+              </div>
+              <label id="it-ms-split-group" class="field-row" hidden>分割位置(ms) <input id="it-split-ms" type="number" min="1" value="0"></label>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="modal-foot it-foot">
+        <div id="it-error" class="form-error" hidden></div>
+        <div class="it-foot-btns">
+          <button class="btn" data-close="input-track-modal" type="button">閉じる</button>
+          <button id="btn-it-split" class="btn btn-primary" type="button" hidden>この位置で2つに分割</button>
+          <button id="btn-it-trim" class="btn btn-primary" type="button">トリム適用</button>
+        </div>
       </div>
     </div>
   </div>

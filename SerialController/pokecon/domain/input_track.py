@@ -15,6 +15,7 @@ GUI・Tk 非依存（pokecon/domain/）。送信線に流れたボタン・Hat�
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from collections.abc import Sequence
@@ -426,3 +427,393 @@ def load_input_track(path: str | Path) -> InputTrack:
         frames=tuple(deduped),
         gyro_path=gyro_path,
     )
+
+
+# ---------------------------------------------------------------------------
+# イベント要約・自動トリム範囲・プレビュー軽量フレーム抽出
+# ---------------------------------------------------------------------------
+
+_HAT_ARROWS: dict[str, str] = {
+    "TOP": "↑",
+    "TOP_RIGHT": "↗",
+    "RIGHT": "→",
+    "BTM_RIGHT": "↘",
+    "BTM": "↓",
+    "BTM_LEFT": "↙",
+    "LEFT": "←",
+    "TOP_LEFT": "↖",
+}
+
+_DIR8_ARROWS: tuple[str, ...] = ("→", "↗", "↑", "↖", "←", "↙", "↓", "↘")
+
+
+@dataclass(frozen=True, slots=True)
+class InputTrackEvent:
+    """UI 表示・境界選択向けに要約した 1 操作イベント（または待機区間）。"""
+
+    kind: str  # "idle" | "button" | "hat" | "stick" | "combo"
+    label: str
+    start_ms: int
+    end_ms: int
+    duration_ms: int
+    safe_cut: bool
+    safe_start: bool
+    safe_end: bool
+    count: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "label": self.label,
+            "startMs": int(self.start_ms),
+            "endMs": int(self.end_ms),
+            "durationMs": int(self.duration_ms),
+            "safeCut": bool(self.safe_cut),
+            "safeStart": bool(self.safe_start),
+            "safeEnd": bool(self.safe_end),
+            "count": int(self.count),
+        }
+
+
+def _fmt_sec(ms: int) -> str:
+    sec = max(0, int(ms)) / 1000.0
+    if sec >= 10.0:
+        return f"{sec:.1f}s"
+    return f"{sec:.2f}s"
+
+
+def _stick_is_active(x: int, y: int, deadzone: int) -> bool:
+    return (
+        abs(int(x) - il_models.NEUTRAL) > deadzone
+        or abs(int(y) - il_models.NEUTRAL) > deadzone
+    )
+
+
+def _frame_is_eff_neutral(fr: InputFrame, deadzone: int) -> bool:
+    return (
+        not fr.buttons
+        and hat_name_to_code(fr.hat) == il_models.HAT_CENTER
+        and not _stick_is_active(fr.lx, fr.ly, deadzone)
+        and not _stick_is_active(fr.rx, fr.ry, deadzone)
+    )
+
+
+def _vec_to_arrow(dx: float, dy_down: float) -> str:
+    """`(dx, dy_down)` から 8 方向矢印を返す（画面上方向が負の Y 座標系）。"""
+    angle = math.atan2(-dy_down, dx)
+    sector = round(angle / (math.pi / 4.0)) % 8
+    return _DIR8_ARROWS[sector]
+
+
+def _build_track_spans(track: InputTrack) -> list[tuple[int, int, InputFrame]]:
+    """フレーム列を非重複 `[start_ms, end_ms, frame)` スパン列へ変換する。"""
+    if not track.frames:
+        return []
+    total = max(int(track.duration_ms), int(track.frames[-1].t_ms))
+    spans: list[tuple[int, int, InputFrame]] = []
+    for i, fr in enumerate(track.frames):
+        s_ms = max(0, int(fr.t_ms))
+        e_ms = int(track.frames[i + 1].t_ms) if i + 1 < len(track.frames) else total
+        if e_ms > s_ms:
+            spans.append((s_ms, e_ms, fr))
+    return spans
+
+
+def _format_action_label(
+    buttons: tuple[str, ...],
+    hat: str,
+    l_peak: tuple[float, float, float],
+    r_peak: tuple[float, float, float],
+    deadzone: int,
+) -> tuple[str, str]:
+    """`(kind, label)` を生成する。"""
+    parts: list[str] = []
+    has_btn = bool(buttons)
+    has_hat = hat_name_to_code(hat) != il_models.HAT_CENTER
+    has_l = l_peak[0] > deadzone
+    has_r = r_peak[0] > deadzone
+
+    if has_btn:
+        parts.extend(buttons)
+    if has_hat:
+        parts.append(f"十字{_HAT_ARROWS.get(hat, hat)}")
+    if has_l:
+        parts.append(f"L{_vec_to_arrow(l_peak[1], l_peak[2])}")
+    if has_r:
+        parts.append(f"R{_vec_to_arrow(r_peak[1], r_peak[2])}")
+
+    if not parts:
+        return "idle", "待機"
+    active_cats = int(has_btn) + int(has_hat) + int(has_l or has_r)
+    if active_cats > 1 or len(buttons) > 1:
+        kind = "combo"
+    elif has_btn:
+        kind = "button"
+    elif has_hat:
+        kind = "hat"
+    else:
+        kind = "stick"
+    return kind, " + ".join(parts)
+
+
+def _update_peak(
+    peak: tuple[float, float, float], x: int, y: int
+) -> tuple[float, float, float]:
+    dx = float(int(x) - il_models.NEUTRAL)
+    dy = float(int(y) - il_models.NEUTRAL)
+    dist = math.hypot(dx, dy)
+    return (dist, dx, dy) if dist > peak[0] else peak
+
+
+def _group_active_spans(
+    spans: list[tuple[int, int, InputFrame]],
+    deadzone: int,
+    chord_window_ms: int,
+) -> list[dict[str, Any]]:
+    """連続アクティブ区間をスティック畳み込み・同時押し統合して粗いイベント列にする。"""
+    groups: list[dict[str, Any]] = []
+    for s_ms, e_ms, fr in spans:
+        btn_set = frozenset(fr.buttons)
+        hat = hat_code_to_name(hat_name_to_code(fr.hat))
+        if groups:
+            cur = groups[-1]
+            same_bh = cur["btn_set"] == btn_set and cur["hat"] == hat
+            is_chord_add = (
+                bool(cur["btn_set"])
+                and cur["btn_set"] < btn_set
+                and cur["hat"] == hat
+                and (s_ms - int(cur["start_ms"])) <= chord_window_ms
+            )
+            if same_bh or is_chord_add:
+                cur["end_ms"] = e_ms
+                cur["btn_set"] = btn_set
+                cur["buttons"] = tuple(sorted(btn_set))
+                cur["l_peak"] = _update_peak(cur["l_peak"], fr.lx, fr.ly)
+                cur["r_peak"] = _update_peak(cur["r_peak"], fr.rx, fr.ry)
+                continue
+        groups.append(
+            {
+                "start_ms": s_ms,
+                "end_ms": e_ms,
+                "btn_set": btn_set,
+                "buttons": tuple(fr.buttons),
+                "hat": hat,
+                "l_peak": _update_peak((0.0, 0.0, 0.0), fr.lx, fr.ly),
+                "r_peak": _update_peak((0.0, 0.0, 0.0), fr.rx, fr.ry),
+            }
+        )
+    out: list[dict[str, Any]] = []
+    for g in groups:
+        kind, label = _format_action_label(
+            g["buttons"], g["hat"], g["l_peak"], g["r_peak"], deadzone
+        )
+        out.append(
+            {
+                "kind": kind,
+                "label": label,
+                "start_ms": int(g["start_ms"]),
+                "end_ms": int(g["end_ms"]),
+                "buttons": g["buttons"],
+                "pure_single_btn": kind == "button" and len(g["buttons"]) == 1,
+            }
+        )
+    return out
+
+
+def _collapse_mash_runs(
+    items: list[dict[str, Any]],
+    *,
+    mash_gap_ms: int,
+    mash_min_count: int,
+) -> list[dict[str, Any]]:
+    """短い中立を挟んだ同一単一ボタンの連続押下を `X 連打 ×N` へ畳み込む。"""
+    result: list[dict[str, Any]] = []
+    i = 0
+    while i < len(items):
+        cur = items[i]
+        if cur["kind"] != "button" or not cur.get("pure_single_btn"):
+            result.append(cur)
+            i += 1
+            continue
+        btn_label = cur["label"]
+        j = i + 1
+        while j < len(items):
+            nxt = items[j]
+            if (
+                nxt["kind"] == "button"
+                and nxt.get("pure_single_btn")
+                and nxt["label"] == btn_label
+                and (int(nxt["start_ms"]) - int(items[j - 1]["end_ms"])) < mash_gap_ms
+            ):
+                j += 1
+            else:
+                break
+        count = j - i
+        if count >= mash_min_count:
+            result.append(
+                {
+                    "kind": "button",
+                    "label": f"{btn_label} 連打 ×{count}",
+                    "start_ms": int(cur["start_ms"]),
+                    "end_ms": int(items[j - 1]["end_ms"]),
+                    "count": count,
+                    "safe_start": bool(cur["safe_start"]),
+                    "safe_end": bool(items[j - 1]["safe_end"]),
+                }
+            )
+        else:
+            result.extend(items[i:j])
+        i = j
+    return result
+
+
+def summarize_input_track(
+    track: InputTrack,
+    *,
+    idle_min_ms: int = 250,
+    stick_deadzone: int = 19,
+    chord_window_ms: int = 40,
+    mash_gap_ms: int = 250,
+    mash_min_count: int = 3,
+) -> list[InputTrackEvent]:
+    """生フレーム列を人間がトリム/分割しやすいイベント列へ要約する。"""
+    spans = _build_track_spans(track)
+    if not spans:
+        return []
+
+    # 1. 実効中立 / アクティブの連続ブロックへ分割
+    runs: list[tuple[bool, int, int, list[tuple[int, int, InputFrame]]]] = []
+    for sp in spans:
+        s_ms, e_ms, fr = sp
+        is_idle = _frame_is_eff_neutral(fr, stick_deadzone)
+        if runs and runs[-1][0] == is_idle:
+            prev_idle, prev_s, _prev_e, prev_sps = runs[-1]
+            prev_sps.append(sp)
+            runs[-1] = (prev_idle, prev_s, e_ms, prev_sps)
+        else:
+            runs.append((is_idle, s_ms, e_ms, [sp]))
+
+    raw_items: list[dict[str, Any]] = []
+    for idx, (is_idle, s_ms, e_ms, r_spans) in enumerate(runs):
+        if is_idle:
+            dur = e_ms - s_ms
+            if dur >= idle_min_ms:
+                raw_items.append(
+                    {
+                        "kind": "idle",
+                        "label": f"待機 {_fmt_sec(dur)}",
+                        "start_ms": s_ms,
+                        "end_ms": e_ms,
+                        "count": 1,
+                        "safe_cut": True,
+                        "safe_start": True,
+                        "safe_end": True,
+                    }
+                )
+            continue
+        prev_is_safe = idx == 0 or runs[idx - 1][0]
+        next_is_safe = idx == len(runs) - 1 or runs[idx + 1][0]
+        grouped = _group_active_spans(r_spans, stick_deadzone, chord_window_ms)
+        for gi, g in enumerate(grouped):
+            g["count"] = 1
+            g["safe_cut"] = False
+            g["safe_start"] = prev_is_safe if gi == 0 else False
+            g["safe_end"] = next_is_safe if gi == len(grouped) - 1 else False
+            raw_items.append(g)
+
+    collapsed = _collapse_mash_runs(
+        raw_items, mash_gap_ms=mash_gap_ms, mash_min_count=mash_min_count
+    )
+    events: list[InputTrackEvent] = []
+    for item in collapsed:
+        s_ms = int(item["start_ms"])
+        e_ms = int(item["end_ms"])
+        events.append(
+            InputTrackEvent(
+                kind=str(item["kind"]),
+                label=str(item["label"]),
+                start_ms=s_ms,
+                end_ms=e_ms,
+                duration_ms=max(0, e_ms - s_ms),
+                safe_cut=bool(item.get("safe_cut", False)),
+                safe_start=bool(item.get("safe_start", False)),
+                safe_end=bool(item.get("safe_end", False)),
+                count=int(item.get("count", 1)),
+            )
+        )
+    return events
+
+
+def compute_auto_trim_range(
+    track: InputTrack, *, stick_deadzone: int = 19
+) -> tuple[int, int]:
+    """先頭・末尾の実効中立区間を除いた `(start_ms, end_ms)` を返す。"""
+    spans = _build_track_spans(track)
+    if not spans:
+        return 0, max(0, int(track.duration_ms))
+    active_indices = [
+        i
+        for i, (_s, _e, fr) in enumerate(spans)
+        if not _frame_is_eff_neutral(fr, stick_deadzone)
+    ]
+    if not active_indices:
+        return 0, max(0, int(track.duration_ms))
+    return int(spans[active_indices[0]][0]), int(spans[active_indices[-1]][1])
+
+
+def build_preview_frames(
+    track: InputTrack, *, max_frames: int = 600
+) -> list[dict[str, Any]]:
+    """ブラウザ内バーチャル再生用の軽量フレーム配列を返す（ボタン/Hat 変化を優先保持）。"""
+    if not track.frames:
+        return []
+    total = len(track.frames)
+    cap = max(2, int(max_frames))
+    selected: list[int]
+    if total <= cap:
+        selected = list(range(total))
+    else:
+        mandatory: list[int] = [0]
+        optional: list[int] = []
+        prev_bh = (track.frames[0].buttons, track.frames[0].hat)
+        for idx in range(1, total - 1):
+            cur_bh = (track.frames[idx].buttons, track.frames[idx].hat)
+            if cur_bh != prev_bh:
+                mandatory.append(idx)
+                prev_bh = cur_bh
+            else:
+                optional.append(idx)
+        mandatory.append(total - 1)
+        if len(mandatory) >= cap:
+            step = (len(mandatory) - 1) / float(cap - 1)
+            selected = sorted({mandatory[round(k * step)] for k in range(cap)})
+        else:
+            room = cap - len(mandatory)
+            if len(optional) <= room:
+                picked_opt = optional
+            else:
+                step = (
+                    (len(optional) - 1) / float(max(1, room - 1)) if room > 1 else 0.0
+                )
+                picked_opt = (
+                    [optional[0]]
+                    if room == 1
+                    else sorted({optional[round(k * step)] for k in range(room)})
+                )
+            selected = sorted(set(mandatory) | set(picked_opt))
+
+    out: list[dict[str, Any]] = []
+    for idx in selected:
+        fr = track.frames[idx]
+        out.append(
+            {
+                "t": int(fr.t_ms),
+                "b": list(fr.buttons),
+                "h": str(fr.hat),
+                "lx": int(fr.lx),
+                "ly": int(fr.ly),
+                "rx": int(fr.rx),
+                "ry": int(fr.ry),
+            }
+        )
+    return out

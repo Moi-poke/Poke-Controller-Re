@@ -414,6 +414,9 @@ def test_record_manager_replay_mode_and_http_input_track_apis(
         )
         assert st_info == 200
         assert info["frameCount"] >= 2
+        assert isinstance(info["events"], list) and info["events"]
+        assert "autoTrimStartMs" in info and "autoTrimEndMs" in info
+        assert isinstance(info["previewFrames"], list) and info["previewFrames"]
 
         # trim
         st_trim, trim_res = _http_json(
@@ -462,3 +465,84 @@ def test_record_manager_replay_mode_and_http_input_track_apis(
         assert st_bad in (400, 403)
     finally:
         srv.stop()
+
+
+# ---------------------------------------------------------------------------
+# イベント要約・自動トリム範囲・プレビュー軽量フレーム抽出
+# ---------------------------------------------------------------------------
+
+
+def test_summarize_input_track_handles_idle_stick_chord_mash_and_empty() -> None:
+    """Given 待機・微小揺れスティック・8方向移動・同時押し・連打を含むトラック、When 要約すると、Then 人間向けの節目イベントへ圧縮される。"""
+    # 空トラック
+    empty = input_track.InputTrack(duration_ms=0, frames=())
+    assert input_track.summarize_input_track(empty) == []
+    assert input_track.compute_auto_trim_range(empty) == (0, 0)
+    assert input_track.build_preview_frames(empty) == []
+
+    frames = (
+        # 先頭の微小揺れ（デッドゾーン ±19 以内 -> 実効中立）
+        input_track.InputFrame(t_ms=0, lx=135, ly=120),
+        # 400ms で ZL 押下 -> 20ms 後に A 追加（同時押し統合）
+        input_track.InputFrame(t_ms=400, buttons=("ZL",)),
+        input_track.InputFrame(t_ms=420, buttons=("ZL", "A")),
+        input_track.InputFrame(t_ms=520),
+        # 520..920ms（400ms）の待機スロット
+        input_track.InputFrame(t_ms=920, lx=200, ly=60),  # 右上 ↗
+        input_track.InputFrame(
+            t_ms=1100, lx=240, ly=30
+        ),  # さらに右上 ↗（同一区間へ畳み込み）
+        input_track.InputFrame(t_ms=1300),
+        # 短い待機（300ms）
+        # A 連打 ×3（間隔 100ms < 250ms）
+        input_track.InputFrame(t_ms=1600, buttons=("A",)),
+        input_track.InputFrame(t_ms=1680),
+        input_track.InputFrame(t_ms=1780, buttons=("A",)),
+        input_track.InputFrame(t_ms=1860),
+        input_track.InputFrame(t_ms=1960, buttons=("A",)),
+        input_track.InputFrame(t_ms=2040),
+        input_track.make_neutral_frame(2600),
+    )
+    track = input_track.InputTrack(duration_ms=2600, frames=frames)
+    events = input_track.summarize_input_track(track)
+    labels = [e.label for e in events]
+
+    assert events[0].kind == "idle" and events[0].safe_cut is True
+    assert events[0].start_ms == 0 and events[0].end_ms == 400
+
+    assert any(e.kind == "combo" and "ZL" in e.label and "A" in e.label for e in events)
+    assert any(
+        e.kind == "idle" and e.start_ms == 520 and e.end_ms == 920 for e in events
+    )
+    assert any(e.kind == "stick" and "L↗" in e.label for e in events), labels
+    assert any(
+        e.kind == "button" and e.label == "A 連打 ×3" and e.count == 3 for e in events
+    ), labels
+    assert events[-1].kind == "idle" and events[-1].safe_cut is True
+
+    # 自動トリム範囲は先頭と末尾の実効中立を除く
+    assert input_track.compute_auto_trim_range(track) == (400, 2040)
+
+
+def test_build_preview_frames_caps_length_while_preserving_button_changes() -> None:
+    """Given 大量のスティックフレームと数回のボタン変化、When max_frames=20 で間引くと、Then 先頭/末尾とボタン変化フレームが必ず保持される。"""
+    frames_list: list[input_track.InputFrame] = []
+    for i in range(100):
+        btns = ("A",) if i in (25, 26, 75) else ()
+        hat = "TOP" if i == 50 else "CENTER"
+        frames_list.append(
+            input_track.InputFrame(
+                t_ms=i * 10,
+                buttons=btns,
+                hat=hat,
+                lx=min(255, 128 + i),
+                ly=128,
+            )
+        )
+    track = input_track.InputTrack(duration_ms=1000, frames=tuple(frames_list))
+    preview = input_track.build_preview_frames(track, max_frames=20)
+    assert len(preview) <= 20
+    times = {f["t"] for f in preview}
+    assert 0 in times and 990 in times
+    # ボタン押下/解放および Hat 変化フレームが残っていること
+    assert {250, 270, 500, 510, 750, 760}.issubset(times)

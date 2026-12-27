@@ -841,7 +841,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             kind="statement",
             label="操作を再生",
             colour=CLR_OPERATE,
-            icon="pad",
+            icon="gamepad",
             tooltip="記録した生入力トラック（.pinput）を忠実に再生します。",
             fields=(
                 FieldSpec("PATH", "text", label="ファイル", default="", required=True),

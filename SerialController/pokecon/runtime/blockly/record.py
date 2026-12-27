@@ -685,17 +685,22 @@ def resolve_input_track_path(app_dir: str | Path, rel_path: str) -> Path:
 
 
 def inspect_input_track(app_dir: str | Path, rel_path: str) -> dict[str, Any]:
-    """`.pinput` のメタ情報（長さ・フレーム数・ジャイロ連動）を返す。"""
+    """`.pinput` のメタ情報（長さ・フレーム数・イベント要約・プレビュー列・ジャイロ連動）を返す。"""
     base = Path(app_dir).resolve()
     target = resolve_input_track_path(base, rel_path)
     if not target.is_file():
         raise ValueError(f"入力記録が見つかりません: {rel_path}")
     track = input_track.load_input_track(target)
+    auto_s, auto_e = input_track.compute_auto_trim_range(track)
     return {
         "path": target.relative_to(base).as_posix(),
         "durationMs": int(track.duration_ms),
         "frameCount": len(track.frames),
         "gyroPath": track.gyro_path,
+        "events": [ev.to_dict() for ev in input_track.summarize_input_track(track)],
+        "autoTrimStartMs": int(auto_s),
+        "autoTrimEndMs": int(auto_e),
+        "previewFrames": input_track.build_preview_frames(track),
     }
 
 
