@@ -2,7 +2,7 @@
 
 Nintendo Switch 向けの操作・自動化ツールです。キャプチャ映像や音声の認識、Python スクリプト、Blockly によるビジュアルプログラミングで Switch を自動操作できます。
 
-現在のバージョンは **`0.2.0`** です。Windows を主対象としつつ、OS 依存処理は他 OS でもクラッシュしないよう設計しています。
+現在のバージョンは **`0.2.1`** です。Windows を主対象としつつ、OS 依存処理は他 OS でもクラッシュしないよう設計しています。
 
 ![メイン画面（ライトテーマ）](docs/images/main-window.png)
 
@@ -202,6 +202,20 @@ uv run --frozen python tools/probes/ext_compat_audit.py scan "<スクリプト�
 `task` が無い環境では [`taskfile.yml`](taskfile.yml) の各 `uv run --frozen ...` コマンドを直接実行してください。
 
 ## 変更点
+
+### ver0.2.1
+
+- **Blockly 忠実リプレイ（`.pinput`）とイベントドリブン編集 UI**:
+  - ボタン・Hat・左右スティックの生入力を無劣化 JSONL（`.pinput`）で記録・再生する `pokecon_input_play` ブロックと自動トリム／手動トリム／2分割／ブロック展開を追加しました。
+  - 記録時の 4 件のバグ（スティック＋ボタン重なり、Hat 切替順序、10ms ギャップ下限、非中立末尾解放）と、`controls_if` の `extraState.hasElse` 欠落・コメントのみスイートの構文エラー・診断重複・アイコン欠損（`gamepad.png`）を修正しました。
+  - トリム／分割モーダルを縦並びイベント一覧（待機スロット・スティック8方向畳み込み・同時押し・連打まとめ）＋安全地帯スナップ＋Pro コン風 SVG パッド連動バーチャル再生＋詳細 ms 折りたたみへ刷新しました。
+- **リアルタイム入力レイヤの再設計（Phase 1 / 2）**:
+  - 薄い `InputFacade` / `OwnerSession` を導入し、`CommandOperate.input_play()`・`preview_stick_controller`（ドラッグ中のみの `<FocusOut>` / `<Unmap>` 安全解放付き）・`McuCommandBase`・`KeyPress.end()` を `Sender` 姿勢 API と制御チャネル（`send_control`）へ一本化しました。
+  - 本番 `Sender` 経路での `KeyPress` 内 `SendFormat` 二重状態を廃止し、スティック片軸解除（`fixOtherAxis`）を `Sender.releaseStickAxes` のロック内原子的計算へ移設しました（`Commands.Keys.SendFormat` 公開 API 互換は維持）。
+- **CLI / プラグイン / リプレイ拡張**:
+  - `pokecon_ctl.py` に環境・Control API 診断用の `doctor` サブコマンドを追加しました。
+  - ヘッドレス検証向けに動画サンプリング・フレーム記録の CLI / MCP エントリポイントを追加し、同梱 Recognizer サンプル・ONNX テンプレート・ガイドを整備しました。
+  - `openDirectory`、Blockly バッジ表示、DirectShow COM 後始末、`.gitignore`（サブディレクトリの `pokecon_imu_mesh_cache`）を改善しました。
 
 ### ver0.2.0
 
