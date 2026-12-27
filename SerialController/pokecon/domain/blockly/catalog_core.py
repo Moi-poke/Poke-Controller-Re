@@ -52,7 +52,7 @@ _PRINT_KIND_OPTIONS = (
     FieldOption("print2", "強調ログ"),
 )
 _DISCORD_KIND_OPTIONS = (
-    FieldOption("text", "テキスト"),
+    FieldOption("text", "文字"),
     FieldOption("image", "画像"),
 )
 _MOTION_END_OPTIONS = (
@@ -560,6 +560,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_parts",
             kind="hat",
             label="はじまり",
+            message="はじまり %1",
             colour=CLR_PROGRAM,
             icon="checkpoint",
             tooltip="コマンドの開始地点（1 ファイルに 1 個）",
@@ -578,7 +579,8 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             type="pokecon_sub_def",
             category="cat_parts",
             kind="hat",
-            label="自分の部品を作る",
+            label="部品を作る",
+            message="部品 %1 を作る（引数 %2）",
             colour=CLR_PARTS,
             icon="puzzlepiece",
             fields=(
@@ -596,7 +598,8 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             type="pokecon_sub_call",
             category="cat_parts",
             kind="statement",
-            label="自分の部品を呼ぶ",
+            label="部品を呼ぶ",
+            message="部品 %1 を呼ぶ",
             colour=CLR_PARTS,
             icon="puzzlepiece",
             fields=(
@@ -614,7 +617,8 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             type="pokecon_sub_call_value",
             category="cat_parts",
             kind="value",
-            label="自分の部品を呼ぶ（値）",
+            label="部品の結果",
+            message="部品 %1 の結果",
             colour=CLR_PARTS,
             icon="puzzlepiece",
             fields=(
@@ -634,6 +638,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="押して待つ",
+            message="%1 を %2 秒押して %3 秒待つ",
             colour=CLR_OPERATE,
             icon="gamepad",
             fields=(
@@ -656,6 +661,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="くりかえし押す",
+            message="%1 を %2 回押す（%3 秒・間隔 %4 秒・後 %5 秒）",
             colour=CLR_OPERATE,
             icon="gamepad",
             fields=(
@@ -682,6 +688,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="押しっぱなしにする",
+            message="%1 を押しっぱなし（%2 秒待つ）",
             colour=CLR_OPERATE,
             icon="gamepad",
             fields=(
@@ -701,6 +708,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="押しっぱなしを離す",
+            message="%1 を離す",
             colour=CLR_OPERATE,
             icon="gamepad",
             fields=(
@@ -719,6 +727,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="スティックを倒す",
+            message="%1 を %2 へ %3 秒倒す（後 %4 秒）",
             colour=CLR_OPERATE,
             icon="joystick",
             fields=(
@@ -747,6 +756,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="スティックを戻す",
+            message="%1 を戻す",
             colour=CLR_OPERATE,
             icon="joystick",
             fields=(
@@ -764,6 +774,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="スティック軌跡",
+            message="%1 軌跡 %2 → %3（%4 ms・%5）",
             colour=CLR_OPERATE,
             icon="joystick",
             fields=(
@@ -791,6 +802,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="両スティック軌跡",
+            message="両軌跡 L%1→%2 R%3→%4（%5 ms・%6）",
             colour=CLR_OPERATE,
             icon="joystick",
             fields=(
@@ -821,6 +833,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="待つ",
+            message="%1 秒待つ",
             colour=CLR_OPERATE,
             fields=(FieldSpec("SEC", "number", label="秒", default=0.5, minimum=0.0),),
         ),
@@ -829,6 +842,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="ジャイロを再生",
+            message="ジャイロ %1 を再生",
             colour=CLR_OPERATE,
             icon="joystick",
             fields=(
@@ -840,6 +854,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_operate",
             kind="statement",
             label="操作を再生",
+            message="操作記録 %1 を %2 倍速で再生",
             colour=CLR_OPERATE,
             icon="gamepad",
             tooltip="記録した生入力トラック（.pinput）を忠実に再生します。",
@@ -861,6 +876,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="画像がある",
+            message="%1 が画面にある（一致 %2・範囲 %3）",
             output="Boolean",
             colour=CLR_OBSERVE,
             icon="crop",
@@ -871,6 +887,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="画像の個数",
+            message="%1 の個数（一致 %2・範囲 %3）",
             output="Number",
             colour=CLR_OBSERVE,
             icon="crop",
@@ -881,6 +898,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="画像の位置",
+            message="%1 の位置（一致 %2・範囲 %3）",
             colour=CLR_OBSERVE,
             icon="crop",
             fields=_vision_common_fields(),
@@ -890,6 +908,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画像が出るまで待つ",
+            message="%1 が出るまで待つ（最大 %4 秒・一致 %2・範囲 %3）",
             colour=CLR_OBSERVE,
             icon="crop",
             fields=(
@@ -904,6 +923,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画像が消えるまで待つ",
+            message="%1 が消えるまで待つ（最大 %4 秒・一致 %2・範囲 %3）",
             colour=CLR_OBSERVE,
             icon="crop",
             fields=(
@@ -918,6 +938,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画像の個数になるまで待つ",
+            message="%1 が %4 個になるまで待つ\n最大 %5 秒・一致 %2・範囲 %3",
             colour=CLR_OBSERVE,
             icon="crop",
             fields=(
@@ -933,6 +954,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画像が出るまで連打",
+            message="%1 が出るまで %2 連打\n最大 %3 秒・一致 %4・範囲 %5",
             colour=CLR_OBSERVE,
             icon="crop",
             fields=(
@@ -977,6 +999,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画像が消えるまで連打",
+            message="%1 が消えるまで %2 連打\n最大 %3 秒・一致 %4・範囲 %5",
             colour=CLR_OBSERVE,
             icon="crop",
             fields=(
@@ -1021,6 +1044,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="指定した色がある",
+            message="色がある H%1〜%4 S%2〜%5 V%3〜%6（割合 %7・範囲 %8）",
             output="Boolean",
             colour=CLR_OBSERVE,
             icon="colorwheel",
@@ -1059,6 +1083,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画面が落ち着くまで待つ",
+            message="画面が %1 秒落ち着くまで待つ（最大 %2 秒）",
             colour=CLR_OBSERVE,
             icon="monitor",
             fields=(
@@ -1073,6 +1098,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="文字を読む",
+            message="%1 の文字を読む（含む %2）",
             colour=CLR_OBSERVE,
             icon="boldtext",
             fields=(
@@ -1094,6 +1120,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="今の画面か",
+            message="今の画面が %1",
             output="Boolean",
             colour=CLR_OBSERVE,
             icon="monitor",
@@ -1108,6 +1135,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="画面になるまで待つ",
+            message="画面が %1 になるまで待つ（最大 %2 秒）",
             colour=CLR_OBSERVE,
             icon="monitor",
             fields=(
@@ -1124,6 +1152,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="認識器で判定",
+            message="認識器 %1 で %2 を判定",
             output="Boolean",
             colour=CLR_OBSERVE,
             icon="pluginmodule",
@@ -1139,6 +1168,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="自動復帰をチェック",
+            message="自動復帰 %1 をチェック",
             colour=CLR_OBSERVE,
             icon="shieldcheck",
             fields=(
@@ -1150,6 +1180,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="value",
             label="指定の音域が鳴っている",
+            message="音 %1〜%2 Hz が鳴っている（音量 %3）",
             output="Boolean",
             colour=CLR_OBSERVE,
             icon="speaker",
@@ -1190,6 +1221,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_observe",
             kind="statement",
             label="指定の音域が鳴るまで待つ",
+            message="音 %1〜%2 Hz が鳴るまで待つ（最大 %4 秒・音量 %3）",
             colour=CLR_OBSERVE,
             icon="speaker",
             fields=(
@@ -1232,7 +1264,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             type="pokecon_finish",
             category="cat_flow",
             kind="statement",
-            label="ここで正常に終わる",
+            label="ここで終了する",
             colour=CLR_FLOW,
             is_terminal=True,
         ),
@@ -1240,7 +1272,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             type="pokecon_elapsed",
             category="cat_flow",
             kind="value",
-            label="経過秒",
+            label="開始からの経過秒",
             output="Number",
             colour=CLR_FLOW,
         ),
@@ -1262,6 +1294,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_parts",
             kind="statement",
             label="別のコマンドを実行",
+            message="コマンド %1 を実行",
             colour=CLR_PARTS,
             icon="puzzlepiece",
             fields=(
@@ -1298,15 +1331,16 @@ def _build_pokecon_blocks() -> list[BlockDef]:
                     advanced=True,
                 ),
             ),
-            inputs=(InputSlotSpec("TEXT", "value", label="内容"),),
+            inputs=(InputSlotSpec("TEXT", "value", label=""),),
         ),
         BlockDef(
             type="pokecon_comment",
             category="cat_parts",
             kind="statement",
             label="メモ",
+            message="メモ %1",
             colour=CLR_COMMENT,
-            fields=(FieldSpec("TEXT", "text", label="メモ", default="メモ"),),
+            fields=(FieldSpec("TEXT", "text", label="メモ", default="メモを書く"),),
         ),
         BlockDef(
             type="pokecon_screenshot",
@@ -1321,6 +1355,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_parts",
             kind="statement",
             label="Discord に送る",
+            message="Discord に %1 で送る",
             colour=CLR_PARTS,
             fields=(
                 FieldSpec(
@@ -1331,7 +1366,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
                     options=_DISCORD_KIND_OPTIONS,
                 ),
             ),
-            inputs=(InputSlotSpec("CONTENT", "value", label="内容"),),
+            inputs=(InputSlotSpec("CONTENT", "value", label=""),),
         ),
         # --- 未導入拡張ブロック保護プレースホルダ ---
         BlockDef(
@@ -1339,6 +1374,7 @@ def _build_pokecon_blocks() -> list[BlockDef]:
             category="cat_ext",
             kind="statement",
             label="未導入の拡張ブロック",
+            message="未導入ブロック %1",
             colour=CLR_COMMENT,
             icon="warning",
             fields=(FieldSpec("ORIG_TYPE", "text", label="元の種類", default=""),),

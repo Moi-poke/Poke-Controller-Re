@@ -207,46 +207,73 @@ function defineSingleBlock(spec) {
   let idx = 0;
 
   const ico = makeIconField(spec.icon);
-  if (ico) {
-    idx += 1;
-    parts0.push(`%${idx}`);
-    args0.push(ico);
-  }
-
-  const rawLabel = String(spec.label || type);
+  const rawLabel = String(spec.message || spec.label || type);
   const fields = spec.fields || [];
   const inputsDef = spec.inputs || [];
   const visibleFields = fields.filter((f) => !f.advanced);
   const advancedFields = fields.filter((f) => f.advanced);
+  const lines = rawLabel.split("\n");
+  const isMultiLine = lines.length > 1;
 
+  const def = {
+    type,
+    colour: spec.colour || "#4338CA",
+    tooltip: spec.tooltip || "",
+    inputsInline: spec.kind !== "hat" && !isMultiLine,
+  };
+
+  let msgIdx = 0;
   if (/%[1-9]/.test(rawLabel)) {
-    // %k を visibleFields[k - 1] の実フィールド定義にその場で置換し、args0 と 1:1 対応させる
+    // %k を visibleFields[k - 1] の実フィールド定義にその場で置換する（\n 区切りで複数行対応）
     const used = new Set();
-    const tokens = rawLabel.split(/(%[1-9])/g);
-    for (const tok of tokens) {
-      if (!tok) continue;
-      const m = tok.match(/^%([1-9])$/);
-      if (m) {
-        const fi = Number.parseInt(m[1], 10) - 1;
-        const fspec = visibleFields[fi];
-        if (fspec) {
-          used.add(fi);
-          idx += 1;
-          parts0.push(`%${idx}`);
-          args0.push(buildFieldDef(fspec, type));
-        }
-      } else {
-        const trimmed = tok.trim();
-        if (trimmed) parts0.push(trimmed);
+    lines.forEach((lineText, lineNo) => {
+      const lParts = [];
+      const lArgs = [];
+      let lIdx = 0;
+      if (lineNo === 0 && ico) {
+        lIdx += 1;
+        lParts.push(`%${lIdx}`);
+        lArgs.push(ico);
       }
-    }
-    visibleFields.forEach((fspec, fi) => {
-      if (used.has(fi)) return;
-      idx += 1;
-      parts0.push(`${fspec.label || fspec.name} %${idx}`);
-      args0.push(buildFieldDef(fspec, type));
+      const tokens = lineText.split(/(%[1-9])/g);
+      for (const tok of tokens) {
+        if (!tok) continue;
+        const m = tok.match(/^%([1-9])$/);
+        if (m) {
+          const fi = Number.parseInt(m[1], 10) - 1;
+          const fspec = visibleFields[fi];
+          if (fspec) {
+            used.add(fi);
+            lIdx += 1;
+            lParts.push(`%${lIdx}`);
+            lArgs.push(buildFieldDef(fspec, type));
+          }
+        } else {
+          const trimmed = tok.trim();
+          if (trimmed) lParts.push(trimmed);
+        }
+      }
+      if (lineNo === lines.length - 1) {
+        visibleFields.forEach((fspec, fi) => {
+          if (used.has(fi)) return;
+          lIdx += 1;
+          lParts.push(`${fspec.label || fspec.name} %${lIdx}`);
+          lArgs.push(buildFieldDef(fspec, type));
+        });
+      }
+      def[`message${msgIdx}`] = lParts.join(" ");
+      if (lArgs.length) def[`args${msgIdx}`] = lArgs;
+      msgIdx += 1;
     });
+    if (def.message0 !== undefined) {
+      parts0.splice(0, parts0.length, def.message0);
+    }
   } else {
+    if (ico) {
+      idx += 1;
+      parts0.push(`%${idx}`);
+      args0.push(ico);
+    }
     parts0.push(rawLabel);
     if (type === "pokecon_input_get") {
       idx += 1;
@@ -264,18 +291,11 @@ function defineSingleBlock(spec) {
         args0.push(buildFieldDef(fspec, type));
       }
     }
+    def.message0 = parts0.join(" ");
+    def.args0 = args0.length ? args0 : undefined;
+    msgIdx = 1;
   }
 
-  const def = {
-    type,
-    message0: parts0.join(" "),
-    args0: args0.length ? args0 : undefined,
-    colour: spec.colour || "#4338CA",
-    tooltip: spec.tooltip || "",
-    inputsInline: spec.kind !== "hat",
-  };
-
-  let msgIdx = 1;
   if (spec.kind === "hat") {
     // ハットブロック（pokecon_program / pokecon_sub_def）の statement/value 入力は
     // 別行 messageN に置き、横並びの巨大な板ではなく C 字口で子ブロックを包む
@@ -290,18 +310,22 @@ function defineSingleBlock(spec) {
       ];
       msgIdx += 1;
     }
-  } else {
+  } else if (inputsDef.length > 0) {
+    const lastIdx = Math.max(0, msgIdx - 1);
+    const baseParts = def[`message${lastIdx}`] ? [def[`message${lastIdx}`]] : [];
+    const baseArgs = Array.isArray(def[`args${lastIdx}`]) ? [...def[`args${lastIdx}`]] : [];
+    let lIdx = baseArgs.length;
     for (const inp of inputsDef) {
-      idx += 1;
-      parts0.push(`${inp.label || ""} %${idx}`);
-      args0.push({
+      lIdx += 1;
+      baseParts.push(`${inp.label || ""} %${lIdx}`);
+      baseArgs.push({
         type: inp.kind === "statement" ? "input_statement" : "input_value",
         name: inp.name,
         ...(inp.check ? { check: inp.check } : {}),
       });
     }
-    def.message0 = parts0.join(" ");
-    def.args0 = args0.length ? args0 : undefined;
+    def[`message${lastIdx}`] = baseParts.join(" ");
+    def[`args${lastIdx}`] = baseArgs.length ? baseArgs : undefined;
   }
 
   // advanced フィールドは非表示ダミー入力に置き、JSON 保存・Undo・AI パッチとの互換性を維持する
@@ -338,6 +362,12 @@ function defineSingleBlock(spec) {
 }
 
 export function registerCatalogBlocks(catalog, assets, inputs, onOpenStickPopover) {
+  if (Blockly?.Msg) {
+    // 標準ブロックの日本語表記をカタログ側の「はい／いいえ」「文字」に統一する
+    Blockly.Msg.LOGIC_BOOLEAN_TRUE = "はい";
+    Blockly.Msg.LOGIC_BOOLEAN_FALSE = "いいえ";
+    Blockly.Msg.TEXT_JOIN_TITLE_CREATEWITH = "文字をつなぐ";
+  }
   setDynamicSources(assets, inputs);
   registerStickPadField(Blockly, onOpenStickPopover);
   registerDynamicDropdownField();

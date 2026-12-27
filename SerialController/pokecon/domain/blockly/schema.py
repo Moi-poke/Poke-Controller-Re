@@ -266,6 +266,7 @@ class BlockDef:
     inputs: tuple[InputSlotSpec, ...] = ()
     is_standard: bool = False
     is_terminal: bool = False
+    message: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -277,6 +278,8 @@ class BlockDef:
             "fields": [f.to_dict() for f in self.fields],
             "inputs": [inp.to_dict() for inp in self.inputs],
         }
+        if self.message:
+            out["message"] = self.message
         if self.icon:
             out["icon"] = self.icon
         if self.tooltip:
