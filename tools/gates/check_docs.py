@@ -21,6 +21,7 @@ MD_FILES = (
     "README.md",
     "CLAUDE.md",
     "docs/ARCHITECTURE.md",
+    "docs/SWITCH2.md",
     "docs/AI_AUTOMATION.md",
     "docs/blockly-agent/README.md",
     "docs/blockly-agent/references/spec.md",
