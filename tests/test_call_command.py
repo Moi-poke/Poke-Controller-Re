@@ -220,3 +220,98 @@ def test_call_command_enforces_recursion_limit() -> None:
 
     with pytest.raises(RuntimeError, match="上限"):
         parent.call_command("LoopCmd")
+
+
+def test_use_caches_per_class_fresh_recreates_and_clears_on_cleanup() -> None:
+    # Given: 状態を持つ子画像処理コマンド
+    created: list[int] = []
+
+    class HelperCmd(ImageProcPythonCommand):
+        NAME = "HelperCmd"
+
+        def __init__(self, cam: Any, gui: Any = None) -> None:
+            super().__init__(cam, gui)
+            created.append(len(created) + 1)
+            self.counter = 0
+
+        def do(self) -> None:
+            pass
+
+        def bump(self) -> int:
+            self.counter += 1
+            return self.counter
+
+    class ParentCmd(ImageProcPythonCommand):
+        NAME = "ParentCmd"
+
+        def do(self) -> None:
+            pass
+
+    parent = ParentCmd(_DummyCamera(np.zeros((16, 24, 3), dtype=np.uint8)))
+    parent.keys = _DummyKeys()
+    parent.input_source = "script"
+
+    # When: 同じ実行内で use() を複数回呼ぶ
+    h1 = parent.use(HelperCmd)
+    h2 = parent.use(HelperCmd)
+    assert h1 is h2
+    assert h1.bump() == 1
+    assert h2.bump() == 2
+    assert h1.keys is parent.keys
+    assert h1._stop_event is parent._stop_event
+    assert h1._resume_event is parent._resume_event
+    assert h1.input_source == "script"
+
+    # When: fresh=True を指定する
+    h3 = parent.use(HelperCmd, fresh=True)
+    assert h3 is not h1
+    assert h3.counter == 0
+    assert len(created) == 2
+
+    # When: 子コマンドの後始末を呼んでも親の keys は閉じられない
+    h3._cleanup()
+    assert parent.keys.ended is False
+
+    # When: 親の _cleanup() が走るとキャッシュが破棄され、共有 keys が解放される
+    keys_ref = parent.keys
+    parent._cleanup()
+    assert parent._sub_command_cache == {}
+    assert keys_ref.ended is True
+    assert parent.keys is None
+
+
+def test_use_propagates_parent_stop_and_rejects_invalid_calls() -> None:
+    class ImgChild(ImageProcPythonCommand):
+        NAME = "ImgChild"
+
+        def do(self) -> None:
+            pass
+
+    class PlainParent(PythonCommand):
+        NAME = "PlainParent"
+
+        def do(self) -> None:
+            pass
+
+    plain = PlainParent()
+    plain.keys = _DummyKeys()
+
+    # カメラなし親から ImageProcPythonCommand を呼ぶと TypeError
+    with pytest.raises(TypeError, match="カメラ付き"):
+        plain.use(ImgChild)
+
+    # 非 PythonCommand は TypeError
+    with pytest.raises(TypeError, match="サブクラス"):
+        plain.use(int)
+
+    # 親の停止要求は use() 取得済み子コマンドの checkIfAlive に伝播する
+    class PlainChild(PythonCommand):
+        NAME = "PlainChild"
+
+        def do(self) -> None:
+            pass
+
+    child = plain.use(PlainChild)
+    plain._stop_event.set()
+    with pytest.raises(StopThread):
+        child.checkIfAlive()

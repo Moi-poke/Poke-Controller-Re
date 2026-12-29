@@ -10,7 +10,7 @@ import traceback
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any
+from typing import Any, TypeVar
 
 # Commands配下と同じ絶対importに統一する。相対importでは、パッケージとして
 # 読み込む場合と単体で実行する場合とで、読み込めなくなる側が変わるため。
@@ -76,6 +76,8 @@ from pokecon.ui.command_dialog import (
 
 #: `input_value` の既定値未指定を表す番兵（None を明示の既定値にできる）。
 _MISSING = object()
+
+_TCmd = TypeVar("_TCmd", bound="PythonCommand")
 
 #: アプリのディレクトリ（`Template/` の親。`pokecon/app/` から 3 階層上）。
 _POKECON_APP_DIR = os.path.dirname(
@@ -151,6 +153,8 @@ class PythonCommand(
         # CommandRunner が実行ごとに注入する RunContext（report / state）。
         # 単体テスト等で直接生成された場合はプロパティアクセス時にインメモリ生成する。
         self._run_context: Any = None
+        # `use(Cls)` で生成したサブコマンドを親の 1 実行中だけ再利用するためのキャッシュ。
+        self._sub_command_cache: dict[type[PythonCommand], PythonCommand] = {}
 
         # __post_init__ は do_safe 経由でしか呼ばれない。do() を直接呼ぶ
         # 使い方をされたときに AttributeError にならないよう None で初期化する。
@@ -353,6 +357,10 @@ class PythonCommand(
                 cleanup_comm()
             except Exception:
                 logger.error(f"Failed to cleanup comm: {traceback.format_exc()}")
+        # `use()` で保持したサブコマンド参照を破棄する（共有 keys の解放は親が担う）。
+        sub_cache = getattr(self, "_sub_command_cache", None)
+        if isinstance(sub_cache, dict):
+            sub_cache.clear()
         keys = self.keys
         if keys is None and ser is not None:
             # 途中で keys を捨てられていてもボタンは必ず離す。ただし
@@ -649,6 +657,93 @@ class PythonCommand(
             return target_cls()
         return target_cls()
 
+    def _bind_sub_command(
+        self,
+        sub: PythonCommand,
+        *,
+        resolved_inputs: dict[str, Any] | None = None,
+        depth: int | None = None,
+    ) -> None:
+        """子コマンドへ実行制御・入力・停止要求・RunContext を引き継ぐ."""
+        parent = self
+        shared_attrs: dict[str, Any] = {
+            "keys": self.keys,
+            "input_source": getattr(self, "input_source", "script"),
+            "alive": True,
+            "_stop_event": self._stop_event,
+            "_resume_event": self._resume_event,
+            "_paused_total": self._paused_total,
+            "_pause_started": self._pause_started,
+            "gui_root": getattr(self, "gui_root", None),
+            "serial_config": getattr(self, "serial_config", None),
+            "_run_context": getattr(self, "_run_context", None),
+            "_watch_poll": getattr(self, "_watch_poll", None),
+        }
+        if resolved_inputs is not None:
+            shared_attrs["pokecon_input_values"] = resolved_inputs
+        if depth is not None:
+            shared_attrs["_call_command_depth"] = depth
+        if getattr(self, "sub_log_queue", None) is not None:
+            shared_attrs["sub_log_queue"] = getattr(self, "sub_log_queue")
+        for attr, val in shared_attrs.items():
+            try:
+                setattr(sub, attr, val)
+            except Exception:
+                pass
+
+        # 二重ラップを避けつつ、子側の終了後始末で親の keys.end() が走らないよう無効化する。
+        if not getattr(sub, "_bound_to_parent", False):
+            orig_check_alive = sub.checkIfAlive
+
+            def _child_cleanup(_ser: Any = None) -> None:
+                return None
+
+            def _child_check_alive() -> bool:
+                if not parent.alive or parent._stop_event.is_set():
+                    sub.alive = False
+                return bool(orig_check_alive())
+
+            try:
+                setattr(sub, "_cleanup", _child_cleanup)
+                setattr(sub, "checkIfAlive", _child_check_alive)
+                setattr(sub, "_bound_to_parent", True)
+            except Exception:
+                pass
+
+    def use(self, cmd_cls: type[_TCmd], *, fresh: bool = False) -> _TCmd:
+        """別コマンドクラスを親に紐づけて取得し、任意のメソッドを 1 行で呼べるようにする.
+
+        親コマンドの 1 回の実行中は `cmd_cls` ごとにインスタンスをキャッシュし、
+        内部状態（OCR エンジンや追跡日時など）を再利用する。`fresh=True` なら新規生成する。
+        """
+        if not isinstance(cmd_cls, type) or not issubclass(cmd_cls, PythonCommand):
+            raise TypeError(
+                f"use() には PythonCommand のサブクラスを指定してください: {cmd_cls!r}"
+            )
+        if (
+            issubclass(cmd_cls, ImageProcPythonCommand)
+            and getattr(self, "camera", None) is None
+        ):
+            raise TypeError(
+                f"{cmd_cls.__name__} は画像処理コマンドのため、"
+                "カメラ付きの親コマンドからのみ use() できます"
+            )
+        self.checkIfAlive()
+        cache = getattr(self, "_sub_command_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._sub_command_cache = cache
+        if not fresh and cmd_cls in cache:
+            cached = cache[cmd_cls]
+            self._bind_sub_command(cached)
+            return cached
+
+        sub = self._instantiate_sub_command(cmd_cls)
+        self._bind_sub_command(sub)
+        sub.__post_init__()
+        cache[cmd_cls] = sub
+        return sub
+
     def call_command(
         self,
         name: str,
@@ -706,45 +801,11 @@ class PythonCommand(
             raise ValueError(f"コマンド '{key}' は POKECON_INPUTS を宣言していません")
 
         sub = self._instantiate_sub_command(target_cls)
-        parent = self
-        shared_attrs: dict[str, Any] = {
-            "keys": self.keys,
-            "alive": True,
-            "_stop_event": self._stop_event,
-            "_resume_event": self._resume_event,
-            "_paused_total": self._paused_total,
-            "_pause_started": self._pause_started,
-            "gui_root": getattr(self, "gui_root", None),
-            "serial_config": getattr(self, "serial_config", None),
-            "pokecon_input_values": resolved_inputs,
-            "_run_context": getattr(self, "_run_context", None),
-            "_watch_poll": getattr(self, "_watch_poll", None),
-            "_call_command_depth": depth + 1,
-        }
-        if getattr(self, "sub_log_queue", None) is not None:
-            shared_attrs["sub_log_queue"] = getattr(self, "sub_log_queue")
-        for attr, val in shared_attrs.items():
-            try:
-                setattr(sub, attr, val)
-            except Exception:
-                pass
-
-        # 子側の終了後始末で親の keys.end() や postProcess が走らないよう無効化する。
-        orig_check_alive = sub.checkIfAlive
-
-        def _child_cleanup(_ser: Any = None) -> None:
-            return None
-
-        def _child_check_alive() -> bool:
-            if not parent.alive or parent._stop_event.is_set():
-                sub.alive = False
-            return bool(orig_check_alive())
-
-        try:
-            setattr(sub, "_cleanup", _child_cleanup)
-            setattr(sub, "checkIfAlive", _child_check_alive)
-        except Exception:
-            pass
+        self._bind_sub_command(
+            sub,
+            resolved_inputs=resolved_inputs,
+            depth=depth + 1,
+        )
 
         resolved_name = str(getattr(target_cls, "NAME", target_cls.__name__))
         ctx = getattr(self, "_run_context", None)
@@ -1222,6 +1283,27 @@ class ImageProcPythonCommand(PythonCommand, VisionMixin):
     def screen(self) -> Any:
         """観測・OCR・待機・証拠保存（find / ocr / describe / wait_until / keep / scan_grid）への窓口。"""
         return self._ensure_screen_handle()
+
+    def _ensure_switch2_handle(self) -> Any:
+        # Switch 2 判定ハンドルはカメラ参照をコマンド個体ごとに束ねる。
+        handle = getattr(self, "_switch2_handle", None)
+        if handle is None:
+            from pokecon.runtime.switch2_handle import Switch2Handle
+
+            def _read_cam() -> Any | None:
+                cam = getattr(self, "camera", None)
+                if cam is None:
+                    return None
+                return cam.readFrame()
+
+            handle = Switch2Handle(_read_cam)
+            self._switch2_handle = handle
+        return handle
+
+    @property
+    def switch2(self) -> Any:
+        """Switch 2 固有の読み取り・判定 API（is_home / home_cursor / is_settings / read_dt_menu_datetime 等）。"""
+        return self._ensure_switch2_handle()
 
     def discord_image(
         self,
