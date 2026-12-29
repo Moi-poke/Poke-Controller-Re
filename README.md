@@ -28,7 +28,7 @@ Nintendo Switch 向けの操作・自動化ツールです。キャプチャ映�
 | GUI・テーマ | 単一ヘッダ＋4 タブ構成（`▶ コマンド` / `🎮 操作` / `🔌 接続` / `⚙ 機器`）。ライト／ダーク両対応、コンパクト表示、コマンド検索（`Ctrl+K`） | — |
 | 高速ログ欄 | 同梱フォント `UDEV Gothic`（OFL 1.1）を採用。Windows では Win32 GDI 仮想コンソールで高速描画（非 Windows 等は `tk.Text` にフォールバック）。検索、`✕`/`▲` 絞り込み、同一行 `×N` まとめ、`Ctrl+ホイール` 拡大縮小に対応 | [LOG_VIEW.md](docs/LOG_VIEW.md) |
 | 自動化スクリプト | Python クラス（`PythonCommand` / `ImageProcPythonCommand` / `AudioPythonCommand`）の自動読込・ライブ再読込、`self.use()` による別コマンド呼び出し。実行前入力（`POKECON_INPUTS`）、タグ絞り込み（2 行超過時は折りたたみ）に対応 | [使い方](#スクリプト作成と自動化) |
-| Switch 2 対応 | ホーム画面 3 行（「もっとみる」含む）カーソル検出、ダーク／ライト両テーマ自動判定、`self.switch2` 判定・日時読取 API、最速日付変更コマンド（連続増減・任意日時・自動取得切替対応） | [SWITCH2.md](docs/SWITCH2.md) |
+| Switch 2 対応 | ホーム画面 3 行（「もっとみる」含む）カーソル検出、ダーク／ライト両テーマ自動判定、`self.switch2` 判定・日時読取 API、日付変更コマンド（連続増減・任意日時・自動取得切替対応） | [SWITCH2.md](docs/SWITCH2.md) |
 | Blockly エディタ | クリーンルーム刷新版。6 カテゴリ構成のブラウザエディタで Python コマンドを生成・試し実行。画像・音声認識、サブルーチン、ステップ実行、ポーズ即時同期、Control API / MCP 連携に対応 | [BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md) |
 | AI 連携（Control API / MCP） | オプトインのローカル制御 API（3 段階権限: 読取 / 書込・実行 / 直接入力）。CLI（`pokecon_ctl.py`）・stdio MCP サーバー（`pokecon_mcp.py`）・Windows OCR・シーン／領域判定・協調 `watch`・ヘッドレス再生（`replay`）・Gemini Decision 2 に対応 | [AI_MCP_SETUP.md](docs/AI_MCP_SETUP.md) / [AI_AGENT_PLAYBOOK.md](docs/AI_AGENT_PLAYBOOK.md) |
 | 通信方式 | 従来方式（`legacy_text`）と Raspberry Pi Pico 2 W 向けバイナリ方式（`switch-bcon`、別プロセス送受信）に対応。ステータスバーで 1P–8P のプレイヤー LED を表示 | [BCON_TRANSPORT.md](docs/BCON_TRANSPORT.md) |
@@ -145,7 +145,7 @@ self.press(Button.A)
 - **音声認識・モニタ**: `AudioPythonCommand` によるトーン・音声検知に対応しています（[docs/AUDIO.md](docs/AUDIO.md)）。
 - **ログ出力の使い分け**: `print` / `print2` / 警告・エラー / `logger` の例は [`SerialController/Commands/PythonCommands/LoggingSample.py`](SerialController/Commands/PythonCommands/LoggingSample.py) と [docs/LOG_VIEW.md](docs/LOG_VIEW.md) を参照してください。
 - **サブコマンド再利用（`self.use()`）**: `self.use(MyHelper)` で別コマンドクラスを親に紐づけて取得し、任意の公開メソッドを 1 行で呼び出せます（実行中はクラス単位でキャッシュ、`fresh=True` で新規生成）。
-- **Switch 2 画面判定・最速日付変更**: `ImageProcPythonCommand.switch2` でホーム画面カーソル・設定画面・日時読み取り（ダーク／ライト両対応）を利用できます。同梱の [`FastDateChangeSwitch2.py`](SerialController/Commands/PythonCommands/FastDateChangeSwitch2.py) / [`Switch2HomeCursorSample.py`](SerialController/Commands/PythonCommands/Switch2HomeCursorSample.py) と詳細は [docs/SWITCH2.md](docs/SWITCH2.md) を参照してください。
+- **Switch 2 画面判定・日付変更**: `ImageProcPythonCommand.switch2` でホーム画面カーソル・設定画面・日時読み取り（ダーク／ライト両対応）を利用できます。同梱の [`Switch2DateChange.py`](SerialController/Commands/PythonCommands/Switch2DateChange.py) / [`Switch2HomeCursorSample.py`](SerialController/Commands/PythonCommands/Switch2HomeCursorSample.py) と詳細は [docs/SWITCH2.md](docs/SWITCH2.md) を参照してください。
 - **Blockly / 外部 AI**: ヘッダ右上の **`🧩 Blockly`** からエディタを開けます（[docs/BLOCKLY_EDITOR.md](docs/BLOCKLY_EDITOR.md)）。Codex や Claude Code などから Blockly CLI で作品を作る手順は [docs/AI_AUTOMATION.md](docs/AI_AUTOMATION.md) にまとめています（本体への LLM 組込みは不要）。
 - **その他の同梱機能**: ソフトウェアキーボード入力の最短経路サンプル（SciPy 利用）、Pokémon HOME 連携のフォルム CSV（[`SerialController/db/poke_form_name.csv`](SerialController/db/poke_form_name.csv)）、マクロ記録、Discord 通知も利用できます。
 

@@ -1,6 +1,6 @@
-# Switch 2 画面判定・最速日付変更・サブコマンド再利用
+# Switch 2 画面判定・日付変更・サブコマンド再利用
 
-Nintendo Switch 2 向けの画面判定 API（`self.switch2`）、型付きサブコマンド呼び出し（`self.use()`）、および同梱コマンド [`FastDateChangeSwitch2.py`](../SerialController/Commands/PythonCommands/FastDateChangeSwitch2.py) / [`Switch2HomeCursorSample.py`](../SerialController/Commands/PythonCommands/Switch2HomeCursorSample.py) の仕様と使い方をまとめます。
+Nintendo Switch 2 向けの画面判定 API（`self.switch2`）、型付きサブコマンド呼び出し（`self.use()`）、および同梱コマンド [`Switch2DateChange.py`](../SerialController/Commands/PythonCommands/Switch2DateChange.py) / [`Switch2HomeCursorSample.py`](../SerialController/Commands/PythonCommands/Switch2HomeCursorSample.py) の仕様と使い方をまとめます。
 
 ## 概要と前提条件
 
@@ -27,14 +27,14 @@ def use(self, cmd_cls: type[_TCmd], *, fresh: bool = False) -> _TCmd
 
 ```python
 from Commands.PythonCommandBase import ImageProcPythonCommand
-from Commands.PythonCommands.FastDateChangeSwitch2 import FastDateChangeSwitch2
+from Commands.PythonCommands.Switch2DateChange import Switch2DateChange
 
 
 class MyRoutine(ImageProcPythonCommand):
     NAME = "日付変更を使う例"
 
     def do(self) -> None:
-        date_cmd = self.use(FastDateChangeSwitch2)
+        date_cmd = self.use(Switch2DateChange)
         ok = date_cmd.change_date_once(1)
         if not ok:
             print("日付変更に失敗しました")
@@ -90,13 +90,13 @@ class MyRoutine(ImageProcPythonCommand):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `name` | `online` | `game_chat` | `news` | `eshop` | `album` | `gameshare` | `controllers` | `virtual_game_card` | `settings` | `sleep` |
 
-## 同梱コマンド ①: `FastDateChangeSwitch2.py`（最速日付変更 Switch2）
+## 同梱コマンド ①: `Switch2DateChange.py`（Switch 2 日付変更）
 
-- **ファイル**: [`SerialController/Commands/PythonCommands/FastDateChangeSwitch2.py`](../SerialController/Commands/PythonCommands/FastDateChangeSwitch2.py)
-- **表示名（`NAME`）**: `最速日付変更 Switch2（OBS映像確認・自動復帰）`
+- **ファイル**: [`SerialController/Commands/PythonCommands/Switch2DateChange.py`](../SerialController/Commands/PythonCommands/Switch2DateChange.py)
+- **表示名（`NAME`）**: `Switch2 日付変更`（タグ: `Switch2`）
 - **画面遷移**: ホーム画面 → 設定 → 本体 → 日付と時刻 → 現在の日付と時刻 → 日付変更＆確定 → ホーム画面
 
-![最速日付変更の実行例（日付と時刻メニュー）](images/switch2-date-change.png)
+![日付変更の実行例（日付と時刻メニュー）](images/switch2-date-change.png)
 
 ホーム画面の開始位置（上段ユーザー・中段ゲーム・下段バー・スクロール位置）を自動検出し、`設定` アイコンへ遷移します。編集画面では年・月変更時の Switch 2 固有の日付クランプ（例: 1/31 → 月+1 で 2/28）を再現し、月末・うるう年・年末跨ぎや任意日時へのジャンプに対応します。
 
@@ -121,7 +121,7 @@ class MyRoutine(ImageProcPythonCommand):
 | `TARGET_TIME` | `None` | `MODE="target_date"` 時の `(時, 分)`（`None` なら時刻は維持） |
 | `MAX_RETRIES` | `3` | 画面遷移失敗時の自動復帰・再試行上限回数 |
 
-### 公開メソッド一覧（`self.use(FastDateChangeSwitch2)` 経由）
+### 公開メソッド一覧（`self.use(Switch2DateChange)` 経由）
 
 | メソッド | 主な引数 | 戻り値 | 用途 |
 | --- | --- | --- | --- |
@@ -134,14 +134,14 @@ class MyRoutine(ImageProcPythonCommand):
 
 ```python
 from Commands.PythonCommandBase import ImageProcPythonCommand
-from Commands.PythonCommands.FastDateChangeSwitch2 import FastDateChangeSwitch2
+from Commands.PythonCommands.Switch2DateChange import Switch2DateChange
 
 
 class DateSeqExample(ImageProcPythonCommand):
     NAME = "日付+1から-1連続の例"
 
     def do(self) -> None:
-        dc = self.use(FastDateChangeSwitch2)
+        dc = self.use(Switch2DateChange)
         # 「日付と時刻」画面に滞在したまま +1 日 → -1 日を実行し、最後にホームへ戻る
         dc.run_delta_sequence((1, -1), return_to_home=True)
         # 任意の日付（時刻維持）へジャンプする例
@@ -178,6 +178,6 @@ class DateSeqExample(ImageProcPythonCommand):
 
 - **Switch 1 は非対応**: アイコン座標・設定画面レイアウト・配色・日時表記が Switch 2 専用です。
 - **日本語 UI 前提**: OCR フォールバックおよび日時テンプレートは日本語 UI（`YYYY/MM/DD HH:MM`）を想定しています。
-- **自動取得 ON 時の挙動**: `FastDateChangeSwitch2` で「インターネットで時間をあわせる」が ON の場合、左下の白文字を Windows OCR で読み取った上で自動的に OFF へ切り替えて変更を行います。Windows OCR が利用できない環境では `read_dt_menu_datetime()` がフォールバックできず、ソフトウェア追跡値または失敗扱いになります。
-- **通信方式・遅延差の調整**: `legacy_text` やキャプチャ遅延の大きい環境（OBS 仮想カメラ経由等）で入力抜け・早期判定が起きる場合は、`FastDateChangeSwitch2` の `S1_STEP_S` / `RIGHT_SETTLE_WAIT_S` / `EDIT_VERT_REPEAT_S` / `CONFIRM_HOME_DIRECT_WAIT_S` などのクラス変数を大きめに調整してください。
+- **自動取得 ON 時の挙動**: `Switch2DateChange` で「インターネットで時間をあわせる」が ON の場合、左下の白文字を Windows OCR で読み取った上で自動的に OFF へ切り替えて変更を行います。Windows OCR が利用できない環境では `read_dt_menu_datetime()` がフォールバックできず、ソフトウェア追跡値または失敗扱いになります。
+- **通信方式・遅延差の調整**: `legacy_text` やキャプチャ遅延の大きい環境（OBS 仮想カメラ経由等）で入力抜け・早期判定が起きる場合は、`Switch2DateChange` の `S1_STEP_S` / `RIGHT_SETTLE_WAIT_S` / `EDIT_VERT_REPEAT_S` / `CONFIRM_HOME_DIRECT_WAIT_S` などのクラス変数を大きめに調整してください。
 - **モジュール変更時の注意**: `Commands/PythonCommands/` 配下はライブ再読込（`F5`）できますが、`pokecon/domain/switch_*.py` や `pokecon/runtime/switch2_handle.py` の変更はアプリ本体の再起動が必要です。

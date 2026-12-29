@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Switch 2 向け多機能・最速日付変更コマンド（OBS 仮想カメラ映像確認・OCR カレンダー対応）.
+"""Switch 2 向け日付変更コマンド（画面認識・カレンダー対応）.
 
 Switch 2 (OS 23.0.0) + Switch-bcon v0.19 有線 USB ProCon（COM3 1 Mbps）での
 実測チューニング済みタイミングを継承し、以下に対応した v4:
@@ -133,10 +133,11 @@ def build_edit_seq_from_deltas(
     return build_edit_plan_from_deltas(dy, dm, dd, dH, dM)[0]
 
 
-class FastDateChangeSwitch2(ImageProcPythonCommand):
-    """Switch 2 向け多機能・最速日付変更（OCR カレンダー・自動取得切替・自動復帰）."""
+class Switch2DateChange(ImageProcPythonCommand):
+    """Switch 2 向け日付変更コマンド（カレンダー計算・自動取得切替・自動復帰）."""
 
-    NAME = "最速日付変更 Switch2（OBS映像確認・自動復帰）"
+    NAME = "Switch2 日付変更"
+    TAGS = ["Switch2"]
 
     # 利用者調整用パラメータ
     # MODE: "step" | "sequence" | "target_date" | "auto_sync_on" | "auto_sync_off" | "resync_off"
